@@ -1,0 +1,8 @@
+.DS_Store
+.build/
+build/
+*.log
+*.xcuserstate
+xcuserdata/
+.swiftpm/
+docs/screenshots/*.tmp.png
