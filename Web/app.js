@@ -2184,7 +2184,8 @@ async function loadDevices() {
         </div>
         <div class="dev-btns">
           <button type="button" class="pill-btn sm" data-devact="rename">Rename</button>
-          ${!d.revoked ? `<button type="button" class="pill-btn sm destructive" data-devact="revoke">Revoke</button>` : ''}
+          ${!d.revoked ? `<button type="button" class="pill-btn sm" data-devact="revoke">Revoke</button>` : ''}
+          <button type="button" class="pill-btn sm destructive" data-devact="remove">Remove</button>
         </div>
       </div>`).join('');
     el.querySelectorAll('button[data-devact]').forEach(btn => {
@@ -2196,8 +2197,10 @@ async function loadDevices() {
           $('#renameinput').value = cur;
           renameDialog.showModal();
           setTimeout(() => $('#renameinput').select(), 30);
-        } else {
+        } else if (btn.dataset.devact === 'revoke') {
           api('/api/devices/revoke', { method: 'POST', body: JSON.stringify({ id }) }).then(() => loadDevices());
+        } else {
+          api('/api/devices/remove', { method: 'POST', body: JSON.stringify({ id }) }).then(() => loadDevices());
         }
       };
     });

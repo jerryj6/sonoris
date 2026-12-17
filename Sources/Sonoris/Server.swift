@@ -224,6 +224,14 @@ final class RelayServer: @unchecked Sendable {
             }
             return jsonResponse(await core.devicesJSON())
 
+        case "/api/devices/remove":
+            let body = try await req.bodyData
+            if let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+               let id = obj["id"] as? String {
+                await core.removeDevice(id: id)
+            }
+            return jsonResponse(await core.devicesJSON())
+
         case "/api/airplay":
             if req.method == .POST {
                 let body = try await req.bodyData

@@ -533,11 +533,10 @@ struct MainWindow: View {
                                     Button("Revoke") {
                                         core.revokeDevice(id: dev.id)
                                     }.controlSize(.small)
-                                } else {
-                                    Button("Remove") {
-                                        core.removeDevice(id: dev.id)
-                                    }.controlSize(.small)
                                 }
+                                Button("Remove") {
+                                    core.removeDevice(id: dev.id)
+                                }.controlSize(.small)
                             }
                             .padding(10)
                             .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
