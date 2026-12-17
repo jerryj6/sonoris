@@ -1,0 +1,31 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release-macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build Sonoris.app
+        run: SIGN_IDENTITY="-" ./build.sh
+
+      - name: Package release archive
+        run: |
+          ditto -c -k --sequesterRsrc --keepParent build/Sonoris.app build/Sonoris-macos-arm64.zip
+          shasum -a 256 build/Sonoris-macos-arm64.zip > build/Sonoris-macos-arm64.zip.sha256
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            build/Sonoris-macos-arm64.zip
+            build/Sonoris-macos-arm64.zip.sha256
+          generate_release_notes: true
