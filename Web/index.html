@@ -76,10 +76,10 @@
     <div class="sb-sep"></div>
     <div class="sb-label">Browse</div>
     <div class="sb-group">
-      <button class="sb-item" data-cat="playlists"><span>Playlists</span></button>
-      <button class="sb-item" data-cat="artists"><span>Artists</span></button>
-      <button class="sb-item" data-cat="albums"><span>Albums</span></button>
-      <button class="sb-item" data-cat="songs"><span>Songs</span></button>
+      <button class="sb-item" data-cat="playlists"><span class="sb-ic" data-catic="playlists"></span><span>Playlists</span></button>
+      <button class="sb-item" data-cat="artists"><span class="sb-ic" data-catic="artists"></span><span>Artists</span></button>
+      <button class="sb-item" data-cat="albums"><span class="sb-ic" data-catic="albums"></span><span>Albums</span></button>
+      <button class="sb-item" data-cat="songs"><span class="sb-ic" data-catic="songs"></span><span>Songs</span></button>
     </div>
   </aside>
 
@@ -251,49 +251,24 @@
               </div>
             </div>
             <div class="set-row col">
-              <span class="set-lab">Accent Color</span>
-              <div class="swatches" id="accentswatches"></div>
-            </div>
-          </div>
-
-          <div class="sechead">Liquid Glass</div>
-          <div class="grouped-card settings-card lg-tuner">
-            <div class="lg-preview-box" id="lgpreview">
-              <div class="lg-preview-bg" aria-hidden="true"></div>
-              <div class="lg-preview-lens glass-clear" id="lgpreviewlens">Liquid Glass</div>
-            </div>
-            <div class="set-row">
-              <span class="set-lab">Glass Preset</span>
-              <div class="seg" id="glassseg">
-                <div class="seg-thumb"></div>
-                <button type="button" data-glass="clear">Clear</button>
-                <button type="button" data-glass="regular">Regular</button>
-                <button type="button" data-glass="frosted">Frosted</button>
+              <div class="tuner-head">
+                <span class="set-lab">Accent Color</span>
+                <span class="tuner-val" id="accenthexlabel">#FC3C44</span>
               </div>
-            </div>
-            <div class="set-row col">
-              <div class="tuner-head"><span class="set-lab">Blur Radius</span><span class="tuner-val" id="lgval-blur">18 px</span></div>
-              <input type="range" id="lg-blur" min="0" max="40" step="1" value="18">
-            </div>
-            <div class="set-row col">
-              <div class="tuner-head"><span class="set-lab">Bezel Refraction</span><span class="tuner-val" id="lgval-refract">22</span></div>
-              <input type="range" id="lg-refract-sl" min="0" max="48" step="1" value="22">
-            </div>
-            <div class="set-row col">
-              <div class="tuner-head"><span class="set-lab">Chromatic Dispersion</span><span class="tuner-val" id="lgval-disp">5</span></div>
-              <input type="range" id="lg-disp-sl" min="0" max="14" step="0.5" value="5">
-            </div>
-            <div class="set-row col">
-              <div class="tuner-head"><span class="set-lab">Specular Rim</span><span class="tuner-val" id="lgval-rim">80%</span></div>
-              <input type="range" id="lg-rim-sl" min="0" max="100" step="2" value="80">
-            </div>
-            <div class="set-row col">
-              <div class="tuner-head"><span class="set-lab">Frost Opacity</span><span class="tuner-val" id="lgval-alpha">52%</span></div>
-              <input type="range" id="lg-alpha-sl" min="6" max="85" step="1" value="52">
-            </div>
-            <div class="set-row">
-              <span class="set-sub">Resets all glass physics to default values</span>
-              <button type="button" class="pill-btn sm" id="lgreset">Reset</button>
+              <div class="accent-controls">
+                <div class="swatches" id="accentswatches"></div>
+                <div class="accent-custom-row">
+                  <label class="color-wheel-btn" title="Pick any color">
+                    <input type="color" id="accentpicker" value="#fc3c44" aria-label="Custom accent color picker">
+                    <span class="color-wheel-ring" id="accentwheelring"></span>
+                    <span>Spectrum</span>
+                  </label>
+                  <div class="hex-input-wrap">
+                    <span class="hex-hash">#</span>
+                    <input type="text" id="accenthex" maxlength="7" value="FC3C44" placeholder="FC3C44" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Accent hex color">
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
 

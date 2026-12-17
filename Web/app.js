@@ -55,20 +55,7 @@ function toast(msg, ms = 2500) {
   toastT = setTimeout(() => { t.style.opacity = 0; setTimeout(() => { t.hidden = true; }, 320); }, ms);
 }
 
-/* ============ Procedural Liquid Glass Engine & Chromatic Refraction ============ */
-const GLASS_DEFAULTS = {
-  clear:   { preset: 'clear',   blur: 6,  refract: 28, disp: 7,   rim: 92, alpha: 18 },
-  regular: { preset: 'regular', blur: 18, refract: 22, disp: 5,   rim: 80, alpha: 52 },
-  frosted: { preset: 'frosted', blur: 32, refract: 12, disp: 2.5, rim: 64, alpha: 74 },
-};
-let glassPref = (() => {
-  try {
-    const saved = JSON.parse(localStorage.getItem('sonoris_glass_v1') || 'null');
-    if (saved && typeof saved.blur === 'number') return saved;
-  } catch {}
-  return { ...GLASS_DEFAULTS.regular };
-})();
-
+/* ============ Procedural Liquid Glass Chromatic Refraction ============ */
 function buildLiquidDisplacementMap() {
   const imgEl = $('#lg-disp-map');
   if (!imgEl) return;
@@ -102,49 +89,12 @@ function buildLiquidDisplacementMap() {
   }
   ctx.putImageData(img, 0, 0);
   imgEl.setAttribute('href', c.toDataURL('image/png'));
+  $('#lg-disp-r')?.setAttribute('scale', '24.0');
+  $('#lg-disp-g')?.setAttribute('scale', '19.0');
+  $('#lg-disp-b')?.setAttribute('scale', '14.0');
   if (CSS.supports && CSS.supports('backdrop-filter', 'url(#lg-refract) blur(2px)')) {
     document.documentElement.classList.add('has-backdrop-svg');
   }
-}
-
-function applyGlassSettings(save = false) {
-  const root = document.documentElement;
-  root.style.setProperty('--lg-blur', `${glassPref.blur}px`);
-  root.style.setProperty('--lg-alpha', (glassPref.alpha / 100).toFixed(2));
-  root.style.setProperty('--lg-rim', (glassPref.rim / 100).toFixed(2));
-
-  const base = Number(glassPref.refract) || 0;
-  const disp = Number(glassPref.disp) || 0;
-  $('#lg-disp-r')?.setAttribute('scale', (base + disp).toFixed(1));
-  $('#lg-disp-g')?.setAttribute('scale', base.toFixed(1));
-  $('#lg-disp-b')?.setAttribute('scale', Math.max(0, base - disp).toFixed(1));
-
-  // Toggle clear vs regular class on floating bars when 'clear' preset is active
-  const isClear = glassPref.preset === 'clear';
-  ['#tabbar', '#minibar'].forEach(sel => {
-    const el = $(sel);
-    if (!el) return;
-    el.classList.toggle('glass-clear', isClear);
-    el.classList.toggle('glass-regular', !isClear);
-  });
-
-  if ($('#lgval-blur')) {
-    $('#lgval-blur').textContent = `${glassPref.blur} px`;
-    $('#lgval-refract').textContent = `${glassPref.refract}`;
-    $('#lgval-disp').textContent = `${glassPref.disp}`;
-    $('#lgval-rim').textContent = `${glassPref.rim}%`;
-    $('#lgval-alpha').textContent = `${glassPref.alpha}%`;
-    const syncSl = (id, v) => { const el = $(id); if (el) { el.value = v; setFill(el); } };
-    syncSl('#lg-blur', glassPref.blur);
-    syncSl('#lg-refract-sl', glassPref.refract);
-    syncSl('#lg-disp-sl', glassPref.disp);
-    syncSl('#lg-rim-sl', glassPref.rim);
-    syncSl('#lg-alpha-sl', glassPref.alpha);
-    syncSeg($('#glassseg'), glassPref.preset, 'glass');
-  }
-  if (seekGL) seekGL.dirty = true;
-  if (volGL) volGL.dirty = true;
-  if (save) localStorage.setItem('sonoris_glass_v1', JSON.stringify(glassPref));
 }
 
 /* ============ WebGL Liquid Glass Slider (from uikit.even.how / Entrain) ============ */
@@ -252,8 +202,6 @@ class LiquidSliderGL {
       this.fraction += dFrac * (this.dragging ? 0.55 : 0.28);
       this.pressed += dPress * 0.24;
       this.dirty = Math.abs(dFrac) > 0.0005 || Math.abs(dPress) > 0.001;
-      const rgbStr = getComputedStyle(document.documentElement).getPropertyValue('--accent-rgb') || '252,60,68';
-      const rgb = rgbStr.split(',').map(n => Math.max(0, Math.min(1, Number(n.trim()) / 255)));
       const dark = isDarkMode() ? 1 : 0;
       const gl = this.gl;
       gl.viewport(0, 0, this.canvas.width, this.canvas.height);
@@ -263,7 +211,7 @@ class LiquidSliderGL {
       gl.uniform1f(this.u.pos, (this.fraction - 0.5) * Math.max(10, this.width - 36));
       gl.uniform1f(this.u.press, this.pressed);
       gl.uniform1f(this.u.dark, dark);
-      gl.uniform3f(this.u.accent, rgb[0] ?? 1, rgb[1] ?? 0.23, rgb[2] ?? 0.27);
+      gl.uniform3f(this.u.accent, accentRGBNorm[0], accentRGBNorm[1], accentRGBNorm[2]);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     }
   };
@@ -271,17 +219,43 @@ class LiquidSliderGL {
 
 let seekGL = null, volGL = null;
 
-/* ============ Theme & Accent Customization ============ */
+/* ============ Theme & Full Accent Color Customization ============ */
 const ACCENTS = [
-  { id: 'crimson', label: 'Apple Red', hex: '#fc3c44', rgb: '252, 60, 68' },
-  { id: 'cobalt',  label: 'Cobalt',    hex: '#007aff', rgb: '0, 122, 255' },
-  { id: 'violet',  label: 'Violet',    hex: '#8b5cf6', rgb: '139, 92, 246' },
-  { id: 'emerald', label: 'Emerald',   hex: '#10b981', rgb: '16, 185, 129' },
-  { id: 'amber',   label: 'Amber',     hex: '#f59e0b', rgb: '245, 158, 11' },
-  { id: 'rose',    label: 'Rose',      hex: '#ec4899', rgb: '236, 72, 153' },
+  { id: 'crimson', label: 'Apple Red', hex: '#FC3C44' },
+  { id: 'cobalt',  label: 'Cobalt',    hex: '#007AFF' },
+  { id: 'violet',  label: 'Violet',    hex: '#8B5CF6' },
+  { id: 'emerald', label: 'Emerald',   hex: '#10B981' },
+  { id: 'amber',   label: 'Amber',     hex: '#F59E0B' },
+  { id: 'rose',    label: 'Rose',      hex: '#EC4899' },
 ];
 let themePref = localStorage.getItem('sonoris_theme') || 'system';
-let accentPref = localStorage.getItem('sonoris_accent') || 'crimson';
+let accentPref = localStorage.getItem('sonoris_accent') || '#FC3C44';
+let accentRGBNorm = [252 / 255, 60 / 255, 68 / 255];
+
+function normalizeHex(val) {
+  const raw = String(val || '').trim();
+  const preset = ACCENTS.find(a => a.id === raw.toLowerCase());
+  if (preset) return preset.hex;
+  const clean = raw.replace(/^#/, '');
+  if (/^[0-9a-fA-F]{6}$/.test(clean)) return '#' + clean.toUpperCase();
+  if (/^[0-9a-fA-F]{3}$/.test(clean)) {
+    return '#' + clean.split('').map(c => c + c).join('').toUpperCase();
+  }
+  return null;
+}
+
+function hexToRGB(hex) {
+  const h = hex.replace('#', '');
+  return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
+}
+
+function relativeLuminance(r, g, b) {
+  const lin = c => {
+    const s = c / 255;
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+}
 
 function isDarkMode() {
   if (themePref === 'dark') return true;
@@ -292,14 +266,23 @@ function applyAppearance() {
   const root = document.documentElement;
   if (themePref === 'system') root.removeAttribute('data-theme');
   else root.setAttribute('data-theme', themePref);
-  const acc = ACCENTS.find(a => a.id === accentPref) || ACCENTS[0];
-  root.style.setProperty('--accent', acc.hex);
-  root.style.setProperty('--accent-rgb', acc.rgb);
-  root.style.setProperty('--accentsoft', `rgba(${acc.rgb}, 0.16)`);
+  const hex = normalizeHex(accentPref) || '#FC3C44';
+  const [r, g, b] = hexToRGB(hex);
+  accentRGBNorm = [r / 255, g / 255, b / 255];
+  const lum = relativeLuminance(r, g, b);
+  const ink = lum > 0.56 ? '#111114' : '#ffffff';
+  root.style.setProperty('--accent', hex);
+  root.style.setProperty('--accent-rgb', `${r}, ${g}, ${b}`);
+  root.style.setProperty('--accent-ink', ink);
+  root.style.setProperty('--accentsoft', `rgba(${r}, ${g}, ${b}, 0.16)`);
   document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]')
     .content = isDarkMode() ? 'black-translucent' : 'default';
   syncSeg($('#themeseg'), themePref, 'theme');
-  $$('#accentswatches .swatch').forEach(b => b.classList.toggle('on', b.dataset.acc === accentPref));
+  $$('#accentswatches .swatch').forEach(sw => sw.classList.toggle('on', sw.dataset.hex === hex));
+  if ($('#accentpicker')) $('#accentpicker').value = hex.toLowerCase();
+  if ($('#accenthex') && document.activeElement !== $('#accenthex')) $('#accenthex').value = hex.slice(1);
+  if ($('#accenthexlabel')) $('#accenthexlabel').textContent = hex;
+  if ($('#accentwheelring')) $('#accentwheelring').style.boxShadow = `inset 0 0 0 2px ${hex}, 0 1px 4px rgba(0, 0, 0, 0.2)`;
   if (seekGL) seekGL.dirty = true;
   if (volGL) volGL.dirty = true;
 }
@@ -524,6 +507,19 @@ function updateMediaSession(t) {
 
 /* ============ Player Rendering ============ */
 let localPosTimer = null;
+let lastTitleSig = '';
+let seekLockUntil = 0;
+let volLockUntil = 0;
+
+function ensurePosTimer() {
+  if (localPosTimer) return;
+  localPosTimer = setInterval(() => {
+    if (scrubbing) return;
+    if (S.s.state === 'playing' && S.tr) S.s.pos = Math.min(S.s.pos + 0.25, S.tr.d + 1);
+    renderSeek();
+  }, 250);
+}
+
 function renderPlayer() {
   const t = S.tr, s = S.s;
   $('#minibar').hidden = false;
@@ -532,14 +528,18 @@ function renderPlayer() {
 
   const npName = $('#npname');
   const titleText = t ? t.n : '—';
-  npName.innerHTML = `<span>${esc(titleText)}</span>`;
-  npName.classList.remove('marquee');
-  requestAnimationFrame(() => {
-    if (npName.scrollWidth > npName.clientWidth + 6) {
-      npName.innerHTML = `<span>${esc(titleText)} &nbsp;&nbsp;&nbsp;&nbsp; ${esc(titleText)}</span>`;
-      npName.classList.add('marquee');
-    }
-  });
+  const titleSig = `${t ? t.id : ''}|${titleText}`;
+  if (titleSig !== lastTitleSig) {
+    lastTitleSig = titleSig;
+    npName.innerHTML = `<span>${esc(titleText)}</span>`;
+    npName.classList.remove('marquee');
+    requestAnimationFrame(() => {
+      if (npName.scrollWidth > npName.clientWidth + 6) {
+        npName.innerHTML = `<span>${esc(titleText)} &nbsp;&nbsp;&nbsp;&nbsp; ${esc(titleText)}</span>`;
+        npName.classList.add('marquee');
+      }
+    });
+  }
   const npSub = $('#npsub');
   npSub.textContent = t ? `${t.a} — ${t.al}` : '';
   npSub.classList.toggle('clickable', !!t);
@@ -567,18 +567,14 @@ function renderPlayer() {
   $('#npmute').classList.toggle('muted', !!s.mute);
 
   const vol = $('#npvol');
-  if (!held(vol)) {
+  if (!held(vol) && Date.now() > volLockUntil) {
     vol.value = s.mute ? 0 : s.vol;
     setFill(vol);
     volGL?.sync();
   }
 
-  clearInterval(localPosTimer);
-  localPosTimer = setInterval(() => {
-    if (scrubbing) return;
-    if (S.s.state === 'playing' && S.tr) S.s.pos = Math.min(S.s.pos + 0.25, S.tr.d + 1);
-    renderSeek();
-  }, 250);
+  ensurePosTimer();
+  renderSeek();
 }
 
 function renderPlaybackState() {
@@ -616,7 +612,11 @@ function renderSeek() {
   if (t) {
     const frac = t.d ? Math.min(1, pos / t.d) : 0;
     const showFull = t.d > 0 && (t.d - pos) <= 0.8;
-    if (!held(sl)) { sl.value = showFull ? 1000 : frac * 1000; setFill(sl); seekGL?.sync(); }
+    if (!held(sl) && Date.now() > seekLockUntil) {
+      sl.value = showFull ? 1000 : frac * 1000;
+      setFill(sl);
+      seekGL?.sync();
+    }
     $('#npelapsed').textContent = fmtT(showFull ? t.d : pos);
     $('#npremain').textContent = '-' + fmtT(Math.max(0, showFull ? 0 : t.d - pos));
   } else {
@@ -641,9 +641,16 @@ document.addEventListener('input', e => {
 });
 
 /* ============ Up Next & Drag-to-Reorder ============ */
-function renderQueue() {
+let lastQueueSig = '';
+let queueDragging = false;
+function renderQueue(force = false) {
+  if (queueDragging && !force) return;
   const q = S.q, list = $('#npqueue'), src = $('#qsource');
-  const curKey = tkeyOf(S.tr);
+  const curKey = tkeyOf(S.tr) || '';
+  const qSig = `${curKey}|${q?.active ? 1 : 0}|${q?.index ?? -1}|${q?.label || ''}|${(q?.ids || []).slice(0, 65).join(',')}`;
+  if (!force && qSig === lastQueueSig) return;
+  lastQueueSig = qSig;
+
   let html = '';
   if (curKey && S.tr) {
     html += `<div class="q-sec">Now Playing</div>
@@ -682,7 +689,7 @@ function renderQueue() {
     playKey(r.dataset.key, q ? q.ids : [r.dataset.key], q ? q.label : '');
   });
   bindQueueDrag(list);
-  markPlayingRows();
+  markPlayingRows(true);
 }
 
 function bindQueueDrag(list) {
@@ -691,11 +698,16 @@ function bindQueueDrag(list) {
       e.preventDefault(); e.stopPropagation();
       const row = grip.closest('.qrow');
       if (!row) return;
+      queueDragging = true;
+      const qScroll = $('#qscroll');
+      if (qScroll) qScroll.style.overflowY = 'hidden';
       const fromIdx = Number(row.dataset.qidx);
       const rows = [...list.querySelectorAll('.qrow[data-qidx]')];
       row.classList.add('dragging-row');
       const startY = e.clientY;
       let targetIdx = fromIdx;
+
+      const clearDropMarks = () => rows.forEach(r => r.classList.remove('drop-before', 'drop-after'));
 
       const onMove = ev => {
         const dy = ev.clientY - startY;
@@ -703,11 +715,15 @@ function bindQueueDrag(list) {
         row.style.zIndex = '5';
         const rRect = row.getBoundingClientRect();
         const midY = rRect.top + rRect.height / 2;
+        clearDropMarks();
+        targetIdx = fromIdx;
         for (const other of rows) {
           if (other === row) continue;
           const oRect = other.getBoundingClientRect();
           if (midY > oRect.top && midY < oRect.bottom) {
             targetIdx = Number(other.dataset.qidx);
+            other.classList.add(targetIdx < fromIdx ? 'drop-before' : 'drop-after');
+            break;
           }
         }
       };
@@ -715,10 +731,18 @@ function bindQueueDrag(list) {
         window.removeEventListener('pointermove', onMove);
         window.removeEventListener('pointerup', onUp);
         window.removeEventListener('pointercancel', onUp);
+        queueDragging = false;
+        if (qScroll) qScroll.style.overflowY = '';
+        clearDropMarks();
         row.classList.remove('dragging-row');
         row.style.transform = '';
         row.style.zIndex = '';
-        if (targetIdx !== fromIdx) {
+        if (targetIdx !== fromIdx && S.q?.ids) {
+          const [moved] = S.q.ids.splice(fromIdx, 1);
+          if (moved !== undefined) {
+            S.q.ids.splice(targetIdx, 0, moved);
+            renderQueue(true);
+          }
           api('/api/queue/reorder', { method: 'POST', body: JSON.stringify({ from: fromIdx, to: targetIdx }) })
             .catch(() => toast('Reorder failed'));
         }
@@ -730,9 +754,13 @@ function bindQueueDrag(list) {
   });
 }
 
-function markPlayingRows() {
-  const curID = S.tr?.id;
+let lastCurMarkSig = '';
+function markPlayingRows(force = false) {
+  const curID = S.tr?.id || '';
   const playing = S.s.state === 'playing';
+  const sig = `${curID}|${playing ? 1 : 0}`;
+  if (!force && sig === lastCurMarkSig) return;
+  lastCurMarkSig = sig;
   $$('.row[data-key]').forEach(r => {
     const k = r.dataset.key;
     const cur_row = !!curID && (k.split('|')[1] === curID);
@@ -826,6 +854,7 @@ function closeQueue() {
 let scrubbing = false;
 $('#npseek').addEventListener('input', e => {
   scrubbing = true;
+  seekLockUntil = Date.now() + 1400;
   if (S.tr) {
     const pos = (e.target.value / 1000) * S.tr.d;
     $('#npelapsed').textContent = fmtT(pos);
@@ -833,6 +862,7 @@ $('#npseek').addEventListener('input', e => {
   }
 });
 $('#npseek').addEventListener('change', e => {
+  seekLockUntil = Date.now() + 1400;
   if (S.tr) {
     S.s.pos = (e.target.value / 1000) * S.tr.d;
     control('seek', S.s.pos);
@@ -842,8 +872,14 @@ $('#npseek').addEventListener('change', e => {
 });
 let volT = null;
 $('#npvol').addEventListener('input', e => {
+  const val = +e.target.value;
+  S.s.vol = val;
+  S.s.mute = val === 0;
+  volLockUntil = Date.now() + 1000;
+  $('#npmute').innerHTML = IC.speaker(S.s.mute);
+  $('#npmute').classList.toggle('muted', S.s.mute);
   clearTimeout(volT);
-  volT = setTimeout(() => control('volume', +e.target.value), 90);
+  volT = setTimeout(() => control('volume', val), 80);
 });
 
 /* ============ Action Sheet ============ */
@@ -909,7 +945,13 @@ document.addEventListener('touchstart', e => {
 }, { passive: true });
 document.addEventListener('touchmove', () => clearTimeout(lpT), { passive: true });
 document.addEventListener('touchend', () => clearTimeout(lpT), { passive: true });
-document.addEventListener('contextmenu', e => { if (e.target.closest('.row')) e.preventDefault(); });
+document.addEventListener('contextmenu', e => {
+  const r = e.target.closest('.row[data-key], .row[data-cat]');
+  if (!r) return;
+  e.preventDefault();
+  if (r.dataset.cat !== undefined) openCatSheet(lastCat[+r.dataset.cat]);
+  else openSheet(r);
+});
 
 document.addEventListener('click', e => {
   const b = e.target.closest('.more');
@@ -965,7 +1007,7 @@ $$('#sheet .sheet-btn').forEach(b => b.onclick = () => {
 (() => {
   const sheet = $('#npsheet');
   const artWrap = $('#npart')?.closest('.np-artwrap');
-  let startY = 0, isDrag = false, dy = 0;
+  let startY = 0, startT = 0, isDrag = false, dy = 0;
   let artSX = 0, artSY = 0, artSwipe = false;
   if (artWrap) {
     artWrap.addEventListener('touchstart', e => {
@@ -983,8 +1025,8 @@ $$('#sheet .sheet-btn').forEach(b => b.onclick = () => {
     }, { passive: true });
   }
   sheet.addEventListener('touchstart', e => {
-    if (e.target.closest('.np-seek,.np-volume,#npqbtn,#npmore,#npfav,#npeq,#npeqpill')) return;
-    startY = e.touches[0].clientY; isDrag = true; dy = 0;
+    if (e.target.closest('.np-seek,.np-volume,#npqbtn,#npmore,#npfav,#npeq,#npeqpill,#npairplay')) return;
+    startY = e.touches[0].clientY; startT = performance.now(); isDrag = true; dy = 0;
     sheet.style.transition = 'none';
   }, { passive: true });
   sheet.addEventListener('touchmove', e => {
@@ -995,9 +1037,11 @@ $$('#sheet .sheet-btn').forEach(b => b.onclick = () => {
   sheet.addEventListener('touchend', () => {
     if (!isDrag) return;
     isDrag = false;
+    const elapsed = Math.max(16, performance.now() - startT);
+    const vel = dy / elapsed;
     sheet.style.transition = '';
     sheet.style.transform = '';
-    if (dy > 110) sheet.classList.remove('open');
+    if (dy > 95 || (dy > 28 && vel > 0.45)) sheet.classList.remove('open');
   });
 })();
 
@@ -1357,7 +1401,7 @@ function renderHome() {
     const qbtn = $('#playquickmix');
     if (qbtn) qbtn.onclick = () => keys.length && playKey(keys[0], keys, 'Quick Mix');
   }
-  markPlayingRows();
+  markPlayingRows(true);
 }
 
 function groupAlbums(scope = libScope) {
@@ -1476,7 +1520,7 @@ function renderCat(c) {
       playKey(r.dataset.key, keys, 'Songs');
     });
   }
-  markPlayingRows();
+  markPlayingRows(true);
 }
 
 function songRow(k, extra = '') {
@@ -1595,7 +1639,7 @@ function renderTrackRows(el, keys, { numbered }) {
     if (e.target.closest('.more')) return;
     playKey(r.dataset.key, keys, $('#detailtitle').textContent);
   });
-  markPlayingRows();
+  markPlayingRows(true);
 }
 
 /* ============ Search (All Tracks + Apple Music Catalog) ============ */
@@ -1718,9 +1762,15 @@ async function runSearch() {
     saveRecentSearch(q);
     playKey(r.dataset.key, hits, '"' + q + '"');
   });
-  markPlayingRows();
+  markPlayingRows(true);
 
   catAbort?.abort();
+  if (q.length < 2) {
+    if (spin) spin.hidden = true;
+    catw.hidden = true;
+    emptyEl.hidden = hits.length > 0;
+    return;
+  }
   const ac = new AbortController(); catAbort = ac;
   catw.hidden = false;
   if (spin) spin.hidden = false;
@@ -1759,7 +1809,7 @@ async function runSearch() {
       }
     });
     emptyEl.hidden = hits.length > 0 || res.length > 0;
-    markPlayingRows();
+    markPlayingRows(true);
   } catch (err) {
     if (err.name !== 'AbortError') {
       if (spin) spin.hidden = true;
@@ -1820,6 +1870,7 @@ function renderEQGraph(bands) {
   `;
 }
 
+let lastEQListSig = '';
 function renderEQ() {
   if (!eqState) return;
   $('#eqon').checked = !!eqState.enabled;
@@ -1834,25 +1885,32 @@ function renderEQ() {
 
   const cats = ['All', ...new Set(profiles.map(p => p.category))];
   const catsEl = $('#eqcats');
-  catsEl.innerHTML = cats.map(c => `<button type="button" class="eq-chip ${c === eqCatFilter ? 'on' : ''}" data-cat="${esc(c)}">${esc(c)}</button>`).join('');
-  catsEl.querySelectorAll('.eq-chip').forEach(b => b.onclick = () => { eqCatFilter = b.dataset.cat; renderEQ(); });
-
   const filtered = eqCatFilter === 'All' ? profiles : profiles.filter(p => p.category === eqCatFilter);
+  const listSig = `${eqCatFilter}|${profiles.map(p => p.id).join(',')}`;
   const pre = $('#eqpresets');
-  pre.innerHTML = filtered.map(p => `
-    <div class="row ${p.id === eqState.preset ? 'sel' : ''}" data-p="${esc(p.id)}">
-      <div class="rmeta">
-        <div class="rt">${esc(p.name)}</div>
-        <div class="rs">${esc(p.description)}</div>
-        <div class="tag-line">${esc((p.tags || []).slice(0, 4).join(' · '))}</div>
-      </div>
-      <span class="check">${IC.check}</span>
-    </div>`).join('');
-  pre.querySelectorAll('.row').forEach(r => r.onclick = () => {
-    eqState.preset = r.dataset.p; renderEQ();
-    api('/api/eq', { method: 'POST', body: JSON.stringify({ preset: r.dataset.p }) })
-      .then(d => { eqState = d; renderEQ(); }).catch(() => toast('EQ update failed'));
-  });
+
+  if (listSig !== lastEQListSig) {
+    lastEQListSig = listSig;
+    catsEl.innerHTML = cats.map(c => `<button type="button" class="eq-chip ${c === eqCatFilter ? 'on' : ''}" data-cat="${esc(c)}">${esc(c)}</button>`).join('');
+    catsEl.querySelectorAll('.eq-chip').forEach(b => b.onclick = () => { eqCatFilter = b.dataset.cat; renderEQ(); });
+
+    pre.innerHTML = filtered.map(p => `
+      <div class="row ${p.id === eqState.preset ? 'sel' : ''}" data-p="${esc(p.id)}">
+        <div class="rmeta">
+          <div class="rt">${esc(p.name)}</div>
+          <div class="rs">${esc(p.description)}</div>
+          <div class="tag-line">${esc((p.tags || []).slice(0, 4).join(' · '))}</div>
+        </div>
+        <span class="check">${IC.check}</span>
+      </div>`).join('');
+    pre.querySelectorAll('.row').forEach(r => r.onclick = () => {
+      eqState.preset = r.dataset.p; renderEQ();
+      api('/api/eq', { method: 'POST', body: JSON.stringify({ preset: r.dataset.p }) })
+        .then(d => { eqState = d; renderEQ(); }).catch(() => toast('EQ update failed'));
+    });
+  } else {
+    pre.querySelectorAll('.row').forEach(r => r.classList.toggle('sel', r.dataset.p === eqState.preset));
+  }
 
   const preamp = $('#eqpreamp');
   if (!held(preamp)) { preamp.value = eqState.preamp; setFill(preamp); }
@@ -1929,60 +1987,40 @@ $('#eqpreamp').addEventListener('input', e => {
 });
 
 /* ============ Settings, Themes & Connected Devices ============ */
+function setAccentColor(val, save = true) {
+  const hex = normalizeHex(val);
+  if (!hex) return false;
+  accentPref = hex;
+  if (save) localStorage.setItem('sonoris_accent', accentPref);
+  applyAppearance();
+  return true;
+}
+
 function renderSettings() {
   const sw = $('#accentswatches');
-  sw.innerHTML = ACCENTS.map(a => `<button type="button" class="swatch ${a.id === accentPref ? 'on' : ''}" data-acc="${a.id}" style="background:${a.hex}" aria-label="${esc(a.label)}"></button>`).join('');
-  sw.querySelectorAll('.swatch').forEach(b => b.onclick = () => {
-    accentPref = b.dataset.acc;
-    localStorage.setItem('sonoris_accent', accentPref);
-    applyAppearance();
-  });
+  const activeHex = normalizeHex(accentPref) || '#FC3C44';
+  sw.innerHTML = ACCENTS.map(a => `<button type="button" class="swatch ${a.hex === activeHex ? 'on' : ''}" data-hex="${a.hex}" style="background:${a.hex}" aria-label="${esc(a.label)}"></button>`).join('');
+  sw.querySelectorAll('.swatch').forEach(b => b.onclick = () => setAccentColor(b.dataset.hex));
   syncSeg($('#themeseg'), themePref, 'theme');
-  applyGlassSettings(false);
+  applyAppearance();
   renderHomeEditor($('#homeeditorlist'));
   $('#libstat').textContent = `${plural(dedupedTracks().length, 'song')} · ${plural(lib.playlists.length, 'playlist')}`;
 }
-$('#glassseg').addEventListener('click', e => {
-  const b = e.target.closest('button[data-glass]');
-  if (!b) return;
-  const preset = GLASS_DEFAULTS[b.dataset.glass];
-  if (preset) {
-    glassPref = { ...preset };
-    applyGlassSettings(true);
-  }
+
+$('#accentpicker')?.addEventListener('input', e => setAccentColor(e.target.value));
+$('#accentpicker')?.addEventListener('change', e => setAccentColor(e.target.value));
+$('#accenthex')?.addEventListener('input', e => {
+  const wrap = e.target.closest('.hex-input-wrap');
+  const ok = setAccentColor(e.target.value);
+  wrap?.classList.toggle('invalid', !ok && e.target.value.trim().length > 0);
 });
-const bindGlassSlider = (id, key) => {
-  const el = $(id);
-  if (!el) return;
-  el.addEventListener('input', () => {
-    glassPref[key] = Number(el.value);
-    applyGlassSettings(true);
-  });
-};
-bindGlassSlider('#lg-blur', 'blur');
-bindGlassSlider('#lg-refract-sl', 'refract');
-bindGlassSlider('#lg-disp-sl', 'disp');
-bindGlassSlider('#lg-rim-sl', 'rim');
-bindGlassSlider('#lg-alpha-sl', 'alpha');
-$('#lgreset').onclick = () => {
-  glassPref = { ...GLASS_DEFAULTS.regular };
-  applyGlassSettings(true);
-  toast('Liquid Glass reset');
-};
-(() => {
-  const lens = $('#lgpreviewlens');
-  if (!lens) return;
-  let down = false, sx = 0, ox = 0;
-  lens.addEventListener('pointerdown', e => { down = true; sx = e.clientX - ox; lens.setPointerCapture(e.pointerId); });
-  lens.addEventListener('pointermove', e => {
-    if (!down) return;
-    ox = Math.max(-95, Math.min(95, e.clientX - sx));
-    lens.style.transform = `translateX(${ox}px) scale(1.05)`;
-  });
-  const end = () => { down = false; lens.style.transform = `translateX(${ox}px)`; };
-  lens.addEventListener('pointerup', end);
-  lens.addEventListener('pointercancel', end);
-})();
+$('#accenthex')?.addEventListener('keydown', e => {
+  if (e.key === 'Enter') { e.preventDefault(); e.target.blur(); }
+});
+$('#accenthex')?.addEventListener('blur', e => {
+  e.target.closest('.hex-input-wrap')?.classList.remove('invalid');
+  e.target.value = (normalizeHex(accentPref) || '#FC3C44').slice(1);
+});
 $('#themeseg').addEventListener('click', e => {
   const b = e.target.closest('button[data-theme]');
   if (!b) return;
@@ -2169,7 +2207,7 @@ async function loadDevices() {
 /* ============ Desktop Keyboard Shortcuts ============ */
 document.addEventListener('keydown', e => {
   if ($('#auth') && !$('#auth').hidden) return;
-  if (homeDialog.open || renameDialog.open) return;
+  if (homeDialog.open || renameDialog.open || airplayDialog.open) return;
   if (e.target.closest('input, textarea, select, [contenteditable]')) {
     if (e.key === 'Escape') e.target.blur();
     return;
@@ -2226,11 +2264,27 @@ async function boot() {
   }
 }
 
+function populateSidebarIcons() {
+  const map = {
+    '#sb-ic-lib': '<svg viewBox="0 0 24 24" width="18" height="18"><rect x="4" y="4" width="12" height="12" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M8.5 20h9A2.5 2.5 0 0 0 20 17.5v-9" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>',
+    '#sb-ic-search': '<svg viewBox="0 0 24 24" width="18" height="18"><circle cx="10.5" cy="10.5" r="6" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M15 15l4.5 4.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
+    '#sb-ic-eq': '<svg viewBox="0 0 24 24" width="18" height="18"><path d="M5 4v5.4M5 13.4V20M12 4v1.4M12 9.4V20M19 4v9.4M19 17.4V20" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="5" cy="11.4" r="2.1" fill="currentColor"/><circle cx="12" cy="7.4" r="2.1" fill="currentColor"/><circle cx="19" cy="15.4" r="2.1" fill="currentColor"/></svg>',
+    '#sb-ic-settings': '<svg viewBox="0 0 24 24" width="18" height="18"><circle cx="12" cy="12" r="3.2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 3.5v2.2M12 18.3v2.2M3.5 12h2.2M18.3 12h2.2M6 6l1.6 1.6M16.4 16.4 18 18M18 6l-1.6 1.6M7.6 16.4 6 18" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
+  };
+  Object.entries(map).forEach(([sel, svg]) => { const el = $(sel); if (el) el.innerHTML = svg; });
+  const catMap = { playlists: IC.catPlaylists, artists: IC.catArtists, albums: IC.catAlbums, songs: IC.catSongs };
+  $$('[data-catic]').forEach(el => { el.innerHTML = catMap[el.dataset.catic] || ''; });
+}
+
 buildLiquidDisplacementMap();
-applyGlassSettings(false);
+populateSidebarIcons();
 applyAppearance();
 seekGL = new LiquidSliderGL($('#npseek-shell'), $('#npseek'));
 volGL = new LiquidSliderGL($('#npvol-shell'), $('#npvol'));
+if ($('#tabbar')) {
+  new ResizeObserver(() => positionTabLens(TABS.indexOf(activeTab), false)).observe($('#tabbar'));
+  document.fonts?.ready?.then(() => positionTabLens(TABS.indexOf(activeTab), false));
+}
 
 if (KEY) boot();
 else showAuth();
