@@ -892,17 +892,30 @@ input[type=range]::-moz-range-thumb {
   bottom: 4px;
   left: 4px;
   border-radius: 9999px;
-  background: var(--seg-thumb);
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.12), inset 0 1px 0.5px var(--glass-rim-hi);
+  background:
+    radial-gradient(circle at var(--sheen-x, 50%) 25%, rgba(255, 255, 255, 0.55), transparent 62%),
+    var(--seg-thumb);
+  box-shadow:
+    0 3px 12px rgba(0, 0, 0, 0.14),
+    inset 0 1px 0.75px var(--glass-rim-hi),
+    inset 0 -1px 0.75px var(--glass-rim-lo);
   pointer-events: none;
-  transition: transform .32s cubic-bezier(.22, .9, .3, 1), width .28s ease, background .2s;
+  transition: transform .34s cubic-bezier(.22, 1.12, .32, 1), width .28s ease, background .2s, box-shadow .22s;
 }
 #tabbar.dragging #tab-lens {
   transition: none;
-  transform: var(--drag-x, translateX(0)) scale(1.06, 1.15);
-  background: var(--glass-clear-fill);
-  filter: url(#lg-refract);
-  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.22), inset 0 1px 1px var(--glass-rim-hi);
+  transform: var(--drag-x, translateX(0)) scale(var(--drag-sx, 1.08), var(--drag-sy, 1.18));
+  background:
+    radial-gradient(circle at var(--sheen-x, 50%) 22%, rgba(255, 255, 255, 0.42), transparent 58%),
+    var(--glass-clear-fill);
+  -webkit-backdrop-filter: blur(2px) saturate(195%) brightness(1.06);
+  backdrop-filter: url(#lg-refract) blur(2px) saturate(195%) brightness(1.06);
+  box-shadow:
+    0 14px 32px rgba(0, 0, 0, 0.24),
+    inset 0 1.5px 1.5px var(--glass-rim-hi),
+    inset 0 -1px 1.5px var(--glass-rim-lo),
+    inset 1px 0 2px rgba(255, 110, 120, 0.22),
+    inset -1px 0 2px rgba(100, 185, 255, 0.22);
 }
 #tabbar button {
   position: relative;

@@ -59,13 +59,14 @@ function toast(msg, ms = 2500) {
 function buildLiquidDisplacementMap() {
   const imgEl = $('#lg-disp-map');
   if (!imgEl) return;
-  const w = 160, h = 160;
+  const w = 192, h = 192;
   const c = document.createElement('canvas');
   c.width = w; c.height = h;
   const ctx = c.getContext('2d');
   const img = ctx.createImageData(w, h);
   const d = img.data;
-  const r = 36;
+  const r = 46;
+  const bevel = 36;
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
       const px = x - w / 2, py = y - h / 2;
@@ -73,24 +74,26 @@ function buildLiquidDisplacementMap() {
       const qx = Math.abs(px) - bx, qy = Math.abs(py) - by;
       const sdf = Math.min(Math.max(qx, qy), 0) + Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) - r;
       let dx = 0, dy = 0;
-      if (sdf < 0 && sdf > -28) {
-        const t = 1 - (-sdf / 28);
-        const mag = Math.pow(t, 1.65);
-        const len = Math.hypot(px, py) || 1;
-        dx = -(px / len) * mag;
-        dy = -(py / len) * mag;
+      if (sdf < 0 && sdf > -bevel) {
+        const t = 1 - (-sdf / bevel);
+        const mag = Math.pow(t, 1.45);
+        const nx = qx > 0 ? Math.sign(px) * (qx / (Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) || 1)) : (qx > qy ? Math.sign(px) : 0);
+        const ny = qy > 0 ? Math.sign(py) * (qy / (Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) || 1)) : (qy >= qx ? Math.sign(py) : 0);
+        const nLen = Math.hypot(nx, ny) || 1;
+        dx = -(nx / nLen) * mag;
+        dy = -(ny / nLen) * mag;
       }
       const idx = (y * w + x) * 4;
-      d[idx] = Math.max(0, Math.min(255, Math.round(128 + dx * 120)));
-      d[idx + 1] = Math.max(0, Math.min(255, Math.round(128 + dy * 120)));
+      d[idx] = Math.max(0, Math.min(255, Math.round(128 + dx * 124)));
+      d[idx + 1] = Math.max(0, Math.min(255, Math.round(128 + dy * 124)));
       d[idx + 2] = 128;
       d[idx + 3] = 255;
     }
   }
   ctx.putImageData(img, 0, 0);
   imgEl.setAttribute('href', c.toDataURL('image/png'));
-  $('#lg-disp-r')?.setAttribute('scale', '24.0');
-  $('#lg-disp-g')?.setAttribute('scale', '19.0');
+  $('#lg-disp-r')?.setAttribute('scale', '28.0');
+  $('#lg-disp-g')?.setAttribute('scale', '21.0');
   $('#lg-disp-b')?.setAttribute('scale', '14.0');
   if (CSS.supports && CSS.supports('backdrop-filter', 'url(#lg-refract) blur(2px)')) {
     document.documentElement.classList.add('has-backdrop-svg');
@@ -128,35 +131,46 @@ class LiquidSliderGL {
       vec4 scene(vec2 p){
         float railD = length(vec2(max(abs(p.x)-(size.x*.5-6.),0.), p.y));
         float track = 1.-smoothstep(2.1, 3.1, railD);
-        vec3 rail = mix(vec3(.78,.79,.82), vec3(.30,.31,.34), dark);
+        vec3 rail = mix(vec3(.78,.79,.82), vec3(.32,.33,.36), dark);
         float fillM = 1.-smoothstep(pos-1., pos+1., p.x);
         vec3 col = mix(rail, accent, fillM);
-        return vec4(col, track * mix(.75, .88, fillM));
+        float alpha = track * mix(.72, .94, fillM);
+        return vec4(col * track, alpha);
       }
       void main(){
         vec2 p = (uv-.5)*size;
-        vec2 halfS = mix(vec2(16.,10.), vec2(21.,13.), press);
+        vec2 halfS = mix(vec2(17.,10.5), vec2(22.,13.5), press);
         vec2 loc = p - vec2(pos, 0.);
         float d = rounded(loc, halfS, halfS.y);
         vec4 base = scene(p);
-        float sh = exp(-max(rounded(loc-vec2(0.,-2.5), halfS, halfS.y),0.)*.28)*(1.-smoothstep(0.,1.,-d));
-        base.rgb *= 1.-sh*.18;
-        base.a = max(base.a, sh*.25);
+        float sh = exp(-max(rounded(loc-vec2(0.,-2.5), halfS, halfS.y),0.)*.30)*(1.-smoothstep(0.,1.,-d));
+        base.rgb *= 1.-sh*.16;
+        base.a = max(base.a, sh*.22);
         if (d < 1.2) {
           float inside = max(-d, 0.);
-          float bevel = 1.-smoothstep(0., 8., inside);
+          float bevel = 1.-smoothstep(0., 8.5, inside);
           float e = 0.6;
           vec2 n = vec2(rounded(loc+vec2(e,0.),halfS,halfS.y)-rounded(loc-vec2(e,0.),halfS,halfS.y),
                         rounded(loc+vec2(0.,e),halfS,halfS.y)-rounded(loc-vec2(0.,e),halfS,halfS.y));
-          vec4 refr = scene(p - n*bevel*5.0 - loc*0.05);
-          vec3 tint = mix(vec3(1.0), vec3(0.94,0.96,0.99), dark);
-          vec3 glass = mix(refr.rgb, tint, mix(0.32, 0.97, 1.0 - press));
-          float rim = 1.-smoothstep(0.3, 1.8, inside);
+          // Spectral RGB chromatic dispersion along the curved bevel while active/pressed
+          vec4 refrR = scene(p - n*bevel*7.2 - loc*0.08);
+          vec4 refrG = scene(p - n*bevel*5.6 - loc*0.06);
+          vec4 refrB = scene(p - n*bevel*4.1 - loc*0.04);
+          vec3 refrRGB = vec3(refrR.r, refrG.g, refrB.b);
+          float refrA = clamp((refrR.a + refrG.a + refrB.a) / 3.0, 0., 1.);
+          // Crisp pure-white pill at rest; translucent liquid glass lens when pressed
+          vec3 tintRest = vec3(1.0);
+          vec3 tintGlass = mix(vec3(0.98, 0.99, 1.0), vec3(0.90, 0.94, 1.0), dark);
+          vec3 dispersed = mix(tintGlass * 0.88, refrRGB, refrA);
+          float dispersionTint = bevel * press * 0.16;
+          dispersed += vec3(max(0., n.x)*dispersionTint, 0., max(0., -n.x)*dispersionTint);
+          vec3 glass = mix(tintRest, dispersed, press * 0.88);
+          float rim = 1.-smoothstep(0.25, 1.9, inside);
           float topArc = clamp(.5 + n.y*.5, 0., 1.);
-          glass += vec3(rim * (.18 + .40*topArc));
-          float cov = 1.-smoothstep(-.8, .8, d);
+          glass += vec3(rim * mix(0.0, 0.24 + 0.44*topArc, press));
+          float cov = 1.-smoothstep(-.75, .75, d);
           base.rgb = mix(base.rgb, glass, cov);
-          base.a = mix(base.a, mix(.98, .76, press), cov);
+          base.a = mix(base.a, mix(1.0, mix(0.46, 0.78, refrA) + rim * 0.24, press), cov);
         }
         gl_FragColor = vec4(base.rgb * base.a, base.a);
       }`;
@@ -450,9 +464,14 @@ $('#connbar').onclick = () => {
 
 /* ============ State Application ============ */
 let lastTrackKey = '';
+let playStateLockUntil = 0;
 function onState(m) {
   const prevState = S.s.state;
-  S.s = m.s || S.s;
+  const incoming = m.s || S.s;
+  if (Date.now() < playStateLockUntil) {
+    incoming.state = S.s.state;
+  }
+  S.s = incoming;
   S.tr = m.tr;
   S.q = m.q;
   const key = tkeyOf(S.tr) || '';
@@ -793,6 +812,7 @@ const playKey = (key, ids, label, catalog = null) => {
 };
 
 function togglePlaypause() {
+  playStateLockUntil = Date.now() + 1100;
   S.s.state = S.s.state === 'playing' ? 'paused' : 'playing';
   renderPlaybackState();
   control('playpause');
@@ -1063,7 +1083,7 @@ function positionTabLens(idx, animate = true) {
 
 (() => {
   const bar = $('#tabbar'), lens = $('#tab-lens');
-  let draggingBar = false, startX = 0, moved = false, activePointer = null;
+  let draggingBar = false, startX = 0, lastX = 0, lastT = 0, moved = false, activePointer = null;
   bar.querySelectorAll('button[data-tab]').forEach(btn => {
     btn.addEventListener('click', () => {
       if (!moved) switchTab(btn.dataset.tab);
@@ -1072,11 +1092,15 @@ function positionTabLens(idx, animate = true) {
   bar.addEventListener('pointerdown', e => {
     const b = e.target.closest('button[data-tab]');
     if (!b) return;
-    draggingBar = true; moved = false; startX = e.clientX; activePointer = e.pointerId;
+    draggingBar = true; moved = false; startX = e.clientX; lastX = e.clientX; lastT = performance.now(); activePointer = e.pointerId;
   });
   bar.addEventListener('pointermove', e => {
     if (!draggingBar) return;
-    if (Math.abs(e.clientX - startX) > 8) {
+    const now = performance.now();
+    const dt = Math.max(8, now - lastT);
+    const vx = (e.clientX - lastX) / dt;
+    lastX = e.clientX; lastT = now;
+    if (Math.abs(e.clientX - startX) > 6) {
       if (!moved) {
         moved = true;
         try { bar.setPointerCapture(activePointer); } catch {}
@@ -1085,13 +1109,22 @@ function positionTabLens(idx, animate = true) {
       const rect = bar.getBoundingClientRect();
       const lw = lens.offsetWidth || (rect.width / 4);
       const x = Math.max(0, Math.min(rect.width - lw - 8, e.clientX - rect.left - lw / 2));
+      const speed = Math.min(1, Math.abs(vx) * 0.45);
+      const sx = (1.07 + speed * 0.14).toFixed(3);
+      const sy = (1.18 - speed * 0.08).toFixed(3);
+      const sheenX = Math.max(12, Math.min(88, 50 + vx * 18)).toFixed(1);
       bar.style.setProperty('--drag-x', `translateX(${x}px)`);
+      bar.style.setProperty('--drag-sx', sx);
+      bar.style.setProperty('--drag-sy', sy);
+      bar.style.setProperty('--sheen-x', `${sheenX}%`);
     }
   });
   const finishBar = e => {
     if (!draggingBar) return;
     draggingBar = false;
     bar.classList.remove('dragging');
+    bar.style.removeProperty('--drag-sx');
+    bar.style.removeProperty('--drag-sy');
     if (moved) {
       const rect = bar.getBoundingClientRect();
       const frac = Math.max(0, Math.min(0.999, (e.clientX - rect.left) / rect.width));
@@ -2089,18 +2122,89 @@ function apIconFor(kind) {
 
 let streamOn = false;
 let streamMeta = { permissionOK: true, format: '48 kHz / 24-bit Lossless WAV' };
+let streamCtx = null;
+let streamAbort = null;
 
 function stopPhoneStream(unmuteMac = true) {
+  streamOn = false;
+  if (streamAbort) { try { streamAbort.abort(); } catch {} streamAbort = null; }
+  if (streamCtx) { try { streamCtx.close(); } catch {} streamCtx = null; }
   const au = $('#liveaudio');
   if (au) { au.pause(); au.removeAttribute('src'); au.load(); }
-  streamOn = false;
   $('#npairplay')?.classList.remove('on');
   if (unmuteMac && S.s.mute) control('mute', 0);
 }
 
+async function pumpLosslessPCM(ctx, signal) {
+  const res = await fetch(`/stream?key=${encodeURIComponent(KEY)}&t=${Date.now()}`, {
+    headers: authHeaders(),
+    signal,
+    cache: 'no-store'
+  });
+  if (!res.ok || !res.body) throw new Error('stream failed');
+  const reader = res.body.getReader();
+  let headerLeft = 44;
+  let leftover = new Uint8Array(0);
+  const SAMPLES_PER_CHUNK = 4096; // ~85ms at 48 kHz
+  const FRAME_BYTES = 6;          // stereo 24-bit signed LE
+  const CHUNK_BYTES = SAMPLES_PER_CHUNK * FRAME_BYTES;
+  let nextTime = ctx.currentTime + 0.16;
+
+  const scheduleFrames = (bytes) => {
+    const frames = Math.floor(bytes.length / FRAME_BYTES);
+    if (!frames || !streamOn) return;
+    const buf = ctx.createBuffer(2, frames, 48000);
+    const chL = buf.getChannelData(0);
+    const chR = buf.getChannelData(1);
+    const inv = 1 / 8388608.0;
+    for (let i = 0; i < frames; i++) {
+      const o = i * 6;
+      let l = bytes[o] | (bytes[o + 1] << 8) | (bytes[o + 2] << 16);
+      if (l & 0x800000) l |= ~0xFFFFFF;
+      let r = bytes[o + 3] | (bytes[o + 4] << 8) | (bytes[o + 5] << 16);
+      if (r & 0x800000) r |= ~0xFFFFFF;
+      chL[i] = l * inv;
+      chR[i] = r * inv;
+    }
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.connect(ctx.destination);
+    const now = ctx.currentTime;
+    if (nextTime < now + 0.02 || nextTime > now + 0.65) {
+      nextTime = now + 0.14;
+    }
+    src.start(nextTime);
+    nextTime += buf.duration;
+  };
+
+  while (streamOn) {
+    const { done, value } = await reader.read();
+    if (done || !value) break;
+    let chunk = value;
+    if (headerLeft > 0) {
+      if (chunk.length <= headerLeft) { headerLeft -= chunk.length; continue; }
+      chunk = chunk.subarray(headerLeft);
+      headerLeft = 0;
+    }
+    if (leftover.length) {
+      const merged = new Uint8Array(leftover.length + chunk.length);
+      merged.set(leftover, 0);
+      merged.set(chunk, leftover.length);
+      chunk = merged;
+      leftover = new Uint8Array(0);
+    }
+    let off = 0;
+    while (off + CHUNK_BYTES <= chunk.length) {
+      scheduleFrames(chunk.subarray(off, off + CHUNK_BYTES));
+      off += CHUNK_BYTES;
+    }
+    if (off < chunk.length) {
+      leftover = chunk.slice(off);
+    }
+  }
+}
+
 function togglePhoneStream() {
-  const au = $('#liveaudio');
-  if (!au) return;
   if (streamOn) {
     stopPhoneStream(true);
     loadAirPlay($('#airplaysettings'));
@@ -2110,21 +2214,38 @@ function togglePhoneStream() {
   }
   if (!streamMeta.permissionOK) {
     api('/api/stream', { method: 'POST', body: JSON.stringify({ requestPermission: true }) }).catch(() => {});
-    toast('Grant Screen & System Audio Recording on your Mac');
+    toast('Enable Screen & System Audio Recording for Sonoris in System Settings');
     return;
   }
-  au.src = `/stream?key=${encodeURIComponent(KEY)}&t=${Date.now()}`;
-  au.play().then(() => {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) {
+    toast('Web Audio API unsupported on this browser');
+    return;
+  }
+  try {
+    const ctx = new AC({ sampleRate: 48000 });
+    ctx.resume?.().catch(() => {});
+    const ac = new AbortController();
+    streamCtx = ctx;
+    streamAbort = ac;
     streamOn = true;
     $('#npairplay')?.classList.add('on');
     control('mute', 1);
     loadAirPlay($('#airplaysettings'));
     loadAirPlay($('#airplaymodalbody'));
     toast('Streaming 48 kHz / 24-bit Lossless to This Device');
-  }).catch(() => {
+    pumpLosslessPCM(ctx, ac.signal).catch(err => {
+      if (err?.name !== 'AbortError' && streamOn) {
+        stopPhoneStream(true);
+        loadAirPlay($('#airplaysettings'));
+        loadAirPlay($('#airplaymodalbody'));
+        toast('Lossless stream interrupted');
+      }
+    });
+  } catch {
     stopPhoneStream(false);
-    toast('Tap again to start lossless audio stream');
-  });
+    toast('Could not start lossless audio stream');
+  }
 }
 
 function renderAirPlayList(el, list) {

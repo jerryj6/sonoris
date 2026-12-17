@@ -146,8 +146,10 @@ final class RelayCore: NSObject, ObservableObject, NetServiceDelegate {
     private var lastHandoff = Date.distantPast
     private var seekGraceUntil = Date.distantPast
     private var volumeGraceUntil = Date.distantPast
+    private var stateGraceUntil = Date.distantPast
     private var optimisticPosition: Double = 0
     private var optimisticVolume: Int = 50
+    private var optimisticState: PlayState = .stopped
     private var lastBroadcastTrackID = ""
     private var lastBroadcastState: PlayState = .stopped
     private var handoffKey = ""
@@ -546,9 +548,10 @@ final class RelayCore: NSObject, ObservableObject, NetServiceDelegate {
         if hadError && !automationDenied { automationDenied = true }
         if snap.connected && automationDenied { automationDenied = false }
 
-        // Prevent slider snap-back during active grace windows
+        // Prevent slider & play-state snap-back during active grace windows
         if Date() < seekGraceUntil { snap.position = optimisticPosition }
         if Date() < volumeGraceUntil { snap.volume = optimisticVolume }
+        if Date() < stateGraceUntil { snap.state = optimisticState }
 
         let curCatalogMeta: CatalogMeta? = {
             if let q = queue, q.active, let k = q.ids[safe: q.index], k.hasPrefix("cat|") {
@@ -1249,6 +1252,26 @@ final class RelayCore: NSObject, ObservableObject, NetServiceDelegate {
         queue = PlayQueue(label: label, ids: finalIDs,
                           index: max(0, finalIDs.firstIndex(of: key) ?? 0), active: true)
         mismatched = 0
+        optimisticState = .playing
+        stateGraceUntil = Date().addingTimeInterval(2.0)
+        optimisticPosition = 0
+        seekGraceUntil = Date().addingTimeInterval(1.5)
+        snapshot.state = .playing
+        snapshot.position = 0
+        if let m = tracks[key] ?? tracks["library|\(splitKey(key).1)"] {
+            let (pl, id) = splitKey(key)
+            snapshot.track = Track(
+                id: id, playlistID: pl, name: m.n, artist: m.a,
+                album: m.al, albumArtist: m.aa, genre: m.g,
+                duration: m.d, trackNumber: m.tn, discNumber: m.dn, favorited: false
+            )
+        } else if let catalog {
+            snapshot.track = Track(
+                id: catalog.id, playlistID: "cat", name: catalog.n, artist: catalog.a,
+                album: catalog.al, albumArtist: catalog.a, genre: catalog.genre ?? "",
+                duration: catalog.d, trackNumber: 1, discNumber: 1, favorited: false
+            )
+        }
         fireHandoff(key: key)
         pushState(force: true)
     }
@@ -1330,7 +1353,13 @@ final class RelayCore: NSObject, ObservableObject, NetServiceDelegate {
         }
         do {
             switch action {
-            case "playpause": try await task { try self.music.playpause() }
+            case "playpause":
+                let nextState: PlayState = (snapshot.state == .playing ? .paused : .playing)
+                optimisticState = nextState
+                stateGraceUntil = Date().addingTimeInterval(1.1)
+                snapshot.state = nextState
+                pushState(force: true)
+                try await task { try self.music.playpause() }
             case "next":
                 if let q = queue, q.active {
                     let nextIdx: Int?
@@ -1364,8 +1393,18 @@ final class RelayCore: NSObject, ObservableObject, NetServiceDelegate {
                 } else {
                     try await task { try self.music.previous() }
                 }
-            case "play": try await task { try self.music.play() }
-            case "pause": try await task { try self.music.pause() }
+            case "play":
+                optimisticState = .playing
+                stateGraceUntil = Date().addingTimeInterval(1.1)
+                snapshot.state = .playing
+                pushState(force: true)
+                try await task { try self.music.play() }
+            case "pause":
+                optimisticState = .paused
+                stateGraceUntil = Date().addingTimeInterval(1.1)
+                snapshot.state = .paused
+                pushState(force: true)
+                try await task { try self.music.pause() }
             case "seek":
                 let pos = max(0, value ?? 0)
                 optimisticPosition = pos

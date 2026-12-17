@@ -1,6 +1,7 @@
 import Foundation
 import AppKit
 import ApplicationServices
+import CoreAudio
 import iTunesLibrary
 
 // MARK: - Models
@@ -46,6 +47,7 @@ struct AirPlayDeviceInfo: Codable, Sendable {
     var selected: Bool
     var available: Bool
     var volume: Int
+    var source: String = "airplay"
 }
 
 struct Track: Codable, Sendable {
@@ -198,7 +200,7 @@ final class MusicController: @unchecked Sendable {
                                   volume: 0, mute: false, shuffle: false, repeat: .off,
                                   track: nil, eqEnabled: false)
         do {
-            let d = try `as`.execute(Self.pollScript)
+            let d = try `as`.executeBackground(Self.pollScript, cacheable: true)
             if let s = d.stringValue, s == "stopped" {
                 snap.state = .stopped; snap.connected = true
                 return snap
@@ -245,15 +247,15 @@ final class MusicController: @unchecked Sendable {
 
     // MARK: - Controls
 
-    private func tell(_ body: String) throws {
-        _ = try `as`.execute("tell application \"Music\"\n\(body)\nend tell")
+    private func tell(_ body: String, cacheable: Bool = false) throws {
+        _ = try `as`.execute("tell application \"Music\"\n\(body)\nend tell", priority: true, cacheable: cacheable)
     }
 
-    func playpause() throws { try tell("playpause") }
-    func next() throws { try tell("next track") }
-    func previous() throws { try tell("previous track") }
-    func play() throws { try tell("play") }
-    func pause() throws { try tell("pause") }
+    func playpause() throws { try tell("playpause", cacheable: true) }
+    func next() throws { try tell("next track", cacheable: true) }
+    func previous() throws { try tell("previous track", cacheable: true) }
+    func play() throws { try tell("play", cacheable: true) }
+    func pause() throws { try tell("pause", cacheable: true) }
     func seek(_ seconds: Double) throws { try tell("set player position to \(max(0, seconds))") }
     func setVolume(_ v: Int) throws {
         let clamped = max(0, min(100, v))
@@ -827,7 +829,7 @@ final class MusicController: @unchecked Sendable {
         end tell
         """
         do {
-            let d = try `as`.execute(script)
+            let d = try `as`.executeBackground(script, cacheable: false)
             guard let data = d.atIndex(1)?.data, !data.isEmpty else { return nil }
             var fmt: ArtFormat = .unknown
             if let code = AppleScript.code(d, at: 2) {
@@ -876,7 +878,7 @@ final class MusicController: @unchecked Sendable {
             return out
         end tell
         """
-        guard let d = try? `as`.execute(script) else { return [] }
+        guard let d = try? `as`.executeBackground(script, cacheable: true) else { return [] }
         var ids = Set<String>()
         let n = d.numberOfItems
         if n > 0 {
@@ -889,45 +891,174 @@ final class MusicController: @unchecked Sendable {
         return ids
     }
 
-    // MARK: - AirPlay & Output Devices
+    // MARK: - CoreAudio System Output & Music.app AirPlay Devices
+
+    private func coreAudioOutputDevices() -> [(id: AudioDeviceID, name: String, kind: String, isDefault: Bool)] {
+        let sys = AudioObjectID(kAudioObjectSystemObject)
+        var devAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDevices,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var dataSize: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(sys, &devAddr, 0, nil, &dataSize) == noErr,
+              dataSize > 0 else { return [] }
+        let count = Int(dataSize) / MemoryLayout<AudioDeviceID>.size
+        var deviceIDs = [AudioDeviceID](repeating: AudioDeviceID(kAudioObjectUnknown), count: count)
+        let getErr = deviceIDs.withUnsafeMutableBytes { buf in
+            AudioObjectGetPropertyData(sys, &devAddr, 0, nil, &dataSize, buf.baseAddress!)
+        }
+        guard getErr == noErr else { return [] }
+
+        var defaultDev = AudioDeviceID(kAudioObjectUnknown)
+        var defSize = UInt32(MemoryLayout<AudioDeviceID>.size)
+        var defAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        _ = AudioObjectGetPropertyData(sys, &defAddr, 0, nil, &defSize, &defaultDev)
+
+        var out: [(id: AudioDeviceID, name: String, kind: String, isDefault: Bool)] = []
+        for devID in deviceIDs where devID != AudioDeviceID(kAudioObjectUnknown) {
+            var streamAddr = AudioObjectPropertyAddress(
+                mSelector: kAudioDevicePropertyStreamConfiguration,
+                mScope: kAudioDevicePropertyScopeOutput,
+                mElement: kAudioObjectPropertyElementMain
+            )
+            var streamSize: UInt32 = 0
+            guard AudioObjectGetPropertyDataSize(devID, &streamAddr, 0, nil, &streamSize) == noErr,
+                  streamSize > 0 else { continue }
+            let rawBuf = UnsafeMutableRawPointer.allocate(byteCount: max(1, Int(streamSize)), alignment: MemoryLayout<AudioBufferList>.alignment)
+            defer { rawBuf.deallocate() }
+            guard AudioObjectGetPropertyData(devID, &streamAddr, 0, nil, &streamSize, rawBuf) == noErr else { continue }
+            let abl = UnsafeMutableAudioBufferListPointer(rawBuf.assumingMemoryBound(to: AudioBufferList.self))
+            let outChannels = abl.reduce(0) { $0 + Int($1.mNumberChannels) }
+            guard outChannels > 0 else { continue }
+
+            var nameAddr = AudioObjectPropertyAddress(
+                mSelector: kAudioObjectPropertyName,
+                mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMain
+            )
+            var cfName: Unmanaged<CFString>?
+            var nameSize = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+            let nameErr = withUnsafeMutablePointer(to: &cfName) { ptr in
+                AudioObjectGetPropertyData(devID, &nameAddr, 0, nil, &nameSize, ptr)
+            }
+            let name = (nameErr == noErr ? (cfName?.takeRetainedValue() as String?) : nil)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !name.isEmpty else { continue }
+
+            var transport: UInt32 = 0
+            var trSize = UInt32(MemoryLayout<UInt32>.size)
+            var trAddr = AudioObjectPropertyAddress(
+                mSelector: kAudioDevicePropertyTransportType,
+                mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMain
+            )
+            _ = AudioObjectGetPropertyData(devID, &trAddr, 0, nil, &trSize, &transport)
+
+            let kind: String
+            switch transport {
+            case kAudioDeviceTransportTypeBuiltIn: kind = "Built-in Speaker"
+            case kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE: kind = "Bluetooth"
+            case kAudioDeviceTransportTypeUSB: kind = "USB Audio"
+            case kAudioDeviceTransportTypeAirPlay: kind = "AirPlay"
+            case kAudioDeviceTransportTypeHDMI, kAudioDeviceTransportTypeDisplayPort: kind = "Display Audio"
+            default: kind = "Speaker"
+            }
+
+            out.append((id: devID, name: name, kind: kind, isDefault: devID == defaultDev))
+        }
+        return out
+    }
+
+    @discardableResult
+    private func setCoreAudioDefaultOutput(deviceID: AudioDeviceID) -> Bool {
+        var devID = deviceID
+        var defAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        return AudioObjectSetPropertyData(AudioObjectID(kAudioObjectSystemObject), &defAddr, 0, nil, size, &devID) == noErr
+    }
 
     func airPlayDevices() -> [AirPlayDeviceInfo] {
-        guard isRunning() else { return [] }
-        let script = """
-        use framework "Foundation"
-        tell application "Music"
-            set rows to {}
-            repeat with d in (every AirPlay device)
-                try
-                    set nm to (name of d) as text
-                    set kd to (kind of d as text)
-                    set sel to (selected of d)
-                    set ava to (available of d)
-                    set vol to (sound volume of d)
-                    set end of rows to {nm, kd, sel, ava, vol}
-                end try
-            end repeat
-        end tell
-        set dat to current application's NSJSONSerialization's dataWithJSONObject:rows options:0 |error|:(missing value)
-        return (current application's NSString's alloc()'s initWithData:dat encoding:(current application's NSUTF8StringEncoding)) as text
-        """
-        guard let d = try? `as`.execute(script),
-              let json = d.stringValue,
-              let data = json.data(using: .utf8),
-              let arr = try? JSONSerialization.jsonObject(with: data) as? [[Any]] else { return [] }
-        return arr.compactMap { row in
-            guard row.count >= 5, let nm = row[0] as? String, !nm.isEmpty else { return nil }
-            return AirPlayDeviceInfo(
-                name: nm,
-                kind: (row[1] as? String) ?? "speaker",
-                selected: (row[2] as? NSNumber)?.boolValue ?? false,
-                available: (row[3] as? NSNumber)?.boolValue ?? true,
-                volume: (row[4] as? NSNumber)?.intValue ?? 100
+        let sysDevices = coreAudioOutputDevices()
+        var apList: [AirPlayDeviceInfo] = []
+        if isRunning() {
+            let script = """
+            use framework "Foundation"
+            tell application "Music"
+                set rows to {}
+                repeat with d in (every AirPlay device)
+                    try
+                        set nm to (name of d) as text
+                        set kd to (kind of d as text)
+                        set sel to (selected of d)
+                        set ava to (available of d)
+                        set vol to (sound volume of d)
+                        set end of rows to {nm, kd, sel, ava, vol}
+                    end try
+                end repeat
+            end tell
+            set dat to current application's NSJSONSerialization's dataWithJSONObject:rows options:0 |error|:(missing value)
+            return (current application's NSString's alloc()'s initWithData:dat encoding:(current application's NSUTF8StringEncoding)) as text
+            """
+            if let d = try? `as`.executeBackground(script, cacheable: true),
+               let json = d.stringValue,
+               let data = json.data(using: .utf8),
+               let arr = try? JSONSerialization.jsonObject(with: data) as? [[Any]] {
+                apList = arr.compactMap { row in
+                    guard row.count >= 5, let nm = row[0] as? String, !nm.isEmpty else { return nil }
+                    return AirPlayDeviceInfo(
+                        name: nm,
+                        kind: (row[1] as? String) ?? "speaker",
+                        selected: (row[2] as? NSNumber)?.boolValue ?? false,
+                        available: (row[3] as? NSNumber)?.boolValue ?? true,
+                        volume: (row[4] as? NSNumber)?.intValue ?? 100,
+                        source: "airplay"
+                    )
+                }
+            }
+        }
+
+        let externalAirPlaySelected = apList.contains { $0.selected && $0.kind.lowercased() != "computer" }
+        var combined: [AirPlayDeviceInfo] = sysDevices.map { dev in
+            AirPlayDeviceInfo(
+                name: dev.name,
+                kind: dev.kind,
+                selected: !externalAirPlaySelected && dev.isDefault,
+                available: true,
+                volume: 100,
+                source: "system"
             )
         }
+        let sysNames = Set(combined.map { $0.name.lowercased() })
+        for ap in apList {
+            if !sysDevices.isEmpty && ap.kind.lowercased() == "computer" { continue }
+            if sysNames.contains(ap.name.lowercased()) && ap.kind.lowercased() == "computer" { continue }
+            combined.append(ap)
+        }
+        return combined
     }
 
     func setAirPlayDevice(name: String, selected: Bool, exclusive: Bool = false) throws {
+        if let sys = coreAudioOutputDevices().first(where: { $0.name == name }) {
+            _ = setCoreAudioDefaultOutput(deviceID: sys.id)
+            if isRunning() {
+                try? tell("""
+                try
+                    set compDev to (first AirPlay device whose kind is computer)
+                    set current AirPlay devices to {compDev}
+                end try
+                """)
+            }
+            return
+        }
         let safe = name.replacingOccurrences(of: "\"", with: "")
         if exclusive {
             try tell("""
@@ -956,7 +1087,7 @@ final class MusicController: @unchecked Sendable {
         end tell
         """
         do {
-            let d = try `as`.execute(script)
+            let d = try `as`.executeBackground(script, cacheable: true)
             let enabled = AppleScript.bool(d, at: 1) ?? false
             let preamp = AppleScript.double(d, at: 2) ?? 0
             let bands = (3...12).map { AppleScript.double(d, at: $0) ?? 0 }
