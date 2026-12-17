@@ -352,6 +352,18 @@ img { -webkit-user-drag: none; }
   transition: transform .18s cubic-bezier(.2, .85, .2, 1), box-shadow .18s ease;
 }
 .album-cell:active img, .album-cell:active .art-ph { transform: scale(0.96); }
+.album-cell .art-ph { display: flex; align-items: center; justify-content: center; color: var(--sub2); }
+.at { font-size: 14.5px; font-weight: 600; margin-top: 7px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.aa { font-size: 13px; color: var(--sub); margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.h-strip {
+  display: flex;
+  gap: 12px;
+  overflow-x: auto;
+  padding: 4px 16px 12px;
+  scrollbar-width: none;
+}
+.h-strip::-webkit-scrollbar { display: none; }
 .h-card {
   width: 138px;
   flex: none;

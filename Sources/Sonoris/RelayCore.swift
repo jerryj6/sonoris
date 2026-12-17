@@ -817,6 +817,20 @@ final class RelayCore: NSObject, ObservableObject, NetServiceDelegate {
             return Self.demoArtwork(trackID: trackID, maxDim: width)
         }
         let w = [96, 160, 300, 600, 1200].first(where: { $0 >= width }) ?? 600
+        if trackID == "__playlist__" {
+            let pKey = "plart|\(playlist)|\(w)" as NSString
+            if let d = artCache.object(forKey: pKey) { return d as Data }
+            let pFile = artDir.appendingPathComponent("pl_\(abs(pKey.hashValue)).jpg")
+            if let d = try? Data(contentsOf: pFile) {
+                artCache.setObject(d as NSData, forKey: pKey)
+                return d
+            }
+            let raw = await Task.detached { self.music.playlistArtwork(forPlaylistID: playlist)?.0 }.value
+            guard let bytes = raw, let jpg = Self.jpegData(from: bytes, maxDim: w) else { return nil }
+            artCache.setObject(jpg as NSData, forKey: pKey)
+            try? jpg.write(to: pFile, options: .atomic)
+            return jpg
+        }
         let meta = tracks["\(playlist)|\(trackID)"]
             ?? tracks["library|\(trackID)"]
             ?? tracks.values.first(where: { $0.i == trackID })

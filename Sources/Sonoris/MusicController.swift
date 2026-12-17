@@ -25,6 +25,7 @@ struct PlaylistMeta: Codable, Sendable {
     var n: String       // name
     var t: [String]     // track persistent IDs (within this playlist)
     var s: Bool = false // smart playlist flag
+    var ca: Bool = false // custom or curated playlist artwork
 }
 
 struct CatalogMeta: Codable, Sendable {
@@ -553,6 +554,7 @@ final class MusicController: @unchecked Sendable {
             itemMetaByID[pid] = meta
         }
 
+        let customArtIDs = playlistIDsWithArtwork()
         for pl in lib.allPlaylists {
             let pid = String(format: "%016llX", pl.persistentID.uint64Value)
             if pl.isMaster || pl.distinguishedKind == .kindMusic {
@@ -596,7 +598,13 @@ final class MusicController: @unchecked Sendable {
                 trackIDs.append(tid)
             }
             if !trackIDs.isEmpty {
-                playlistsOut.append(PlaylistMeta(i: pid, n: displayName, t: trackIDs, s: pl.distinguishedKind.rawValue == 52))
+                playlistsOut.append(PlaylistMeta(
+                    i: pid,
+                    n: displayName,
+                    t: trackIDs,
+                    s: pl.distinguishedKind.rawValue == 52,
+                    ca: customArtIDs.contains(pid)
+                ))
             }
         }
 
@@ -847,6 +855,38 @@ final class MusicController: @unchecked Sendable {
         }
         let safeP = playlistID.replacingOccurrences(of: "\"", with: "")
         return artworkData(trackRef: "first track of (first playlist whose persistent ID is \"\(safeP)\") whose persistent ID is \"\(safeID)\"")
+    }
+
+    func playlistArtwork(forPlaylistID pid: String) -> (Data, ArtFormat)? {
+        let safeP = pid.replacingOccurrences(of: "\"", with: "")
+        return artworkData(trackRef: "(first playlist whose persistent ID is \"\(safeP)\")")
+    }
+
+    func playlistIDsWithArtwork() -> Set<String> {
+        guard isRunning() else { return [] }
+        let script = """
+        tell application "Music"
+            set out to {}
+            repeat with p in user playlists
+                try
+                    set a to artwork 1 of p
+                    set end of out to (persistent ID of p as text)
+                end try
+            end repeat
+            return out
+        end tell
+        """
+        guard let d = try? `as`.execute(script) else { return [] }
+        var ids = Set<String>()
+        let n = d.numberOfItems
+        if n > 0 {
+            for idx in 1...n {
+                if let s = d.atIndex(idx)?.stringValue, !s.isEmpty {
+                    ids.insert(s)
+                }
+            }
+        }
+        return ids
     }
 
     // MARK: - AirPlay & Output Devices

@@ -1480,7 +1480,9 @@ function renderCat(c) {
     el.innerHTML = `<div class="rows grouped-card">` + lib.playlists.map((p, i) => {
       const mKeys = playlistArtKeys(p);
       let art = THUMB;
-      if (mKeys.length >= 4) {
+      if (p.ca) {
+        art = `<img loading="lazy" decoding="async" src="${artURL(p.i, '__playlist__', 96)}" alt="">`;
+      } else if (mKeys.length >= 4) {
         art = `<span class="mosaic">` + mKeys.map(mk => {
           const [pl, id] = mk.split('|');
           return `<img loading="lazy" decoding="async" src="${artURL(pl, id, 96)}" alt="">`;
@@ -1588,8 +1590,12 @@ function openPlaylist(p) {
   const tracks = p.t.map(id => `${p.i}|${id}`);
   const cleanName = (p.n || '').replace(/[\u200B-\u200D\uFEFF]/g, '').trim() || 'Playlist';
   const dur = fmtTotalDur(totalDurationOf(tracks));
-  const mKeys = playlistArtKeys(p);
-  heroSetup(cleanName, p.s ? 'Smart Playlist' : 'Playlist', `${plural(tracks.length, 'song')} · ${dur}`, tracks[0], null, mKeys);
+  if (p.ca) {
+    heroSetup(cleanName, p.s ? 'Smart Playlist' : 'Playlist', `${plural(tracks.length, 'song')} · ${dur}`, `${p.i}|__playlist__`, null, null);
+  } else {
+    const mKeys = playlistArtKeys(p);
+    heroSetup(cleanName, p.s ? 'Smart Playlist' : 'Playlist', `${plural(tracks.length, 'song')} · ${dur}`, tracks[0], null, mKeys);
+  }
   $('#detailplay').onclick = () => tracks.length && playKey(tracks[0], tracks, cleanName);
   $('#detailshuffle').onclick = () => { if (!tracks.length) return; const s = tracks.slice().sort(() => Math.random() - .5); playKey(s[0], s, cleanName); };
   renderTrackRows($('#detailbody'), tracks, { numbered: false });
