@@ -529,11 +529,6 @@ struct MainWindow: View {
                                     ui.editingDeviceID = dev.id
                                     ui.editingName = dev.name
                                 }.controlSize(.small)
-                                if !dev.revoked {
-                                    Button("Revoke") {
-                                        core.revokeDevice(id: dev.id)
-                                    }.controlSize(.small)
-                                }
                                 Button("Remove") {
                                     core.removeDevice(id: dev.id)
                                 }.controlSize(.small)

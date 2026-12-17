@@ -113,6 +113,7 @@ final class RelayCore: NSObject, ObservableObject, NetServiceDelegate {
     @Published var activeURL: String = ""
     @Published var pairingCode: String = ""
     @Published var devices: [DeviceRecord] = []
+    private var revokedDeviceIDs: Set<String> = []
 
     var accessKey: String {
         if let k = UserDefaults.standard.string(forKey: "sonorisKey"), !k.isEmpty { return k }
@@ -384,10 +385,12 @@ final class RelayCore: NSObject, ObservableObject, NetServiceDelegate {
     // MARK: - Devices Registry
 
     private func loadDevices() {
+        if let saved = UserDefaults.standard.stringArray(forKey: "sonoris.revokedDeviceIDs") {
+            revokedDeviceIDs = Set(saved)
+        }
         guard let data = UserDefaults.standard.data(forKey: "sonoris.devices"),
-              var list = try? JSONDecoder().decode([DeviceRecord].self, from: data) else { return }
-        for i in list.indices { list[i].online = false }
-        devices = list
+              let list = try? JSONDecoder().decode([DeviceRecord].self, from: data) else { return }
+        devices = list.filter { !$0.revoked && !revokedDeviceIDs.contains($0.id) }
     }
 
     private func saveDevices() {
@@ -396,9 +399,19 @@ final class RelayCore: NSObject, ObservableObject, NetServiceDelegate {
         }
     }
 
+    private func saveRevokedDevices() {
+        UserDefaults.standard.set(Array(revokedDeviceIDs), forKey: "sonoris.revokedDeviceIDs")
+    }
+
     func isDeviceRevoked(_ id: String?) -> Bool {
         guard let id, !id.isEmpty else { return false }
-        return devices.first(where: { $0.id == id })?.revoked ?? false
+        return revokedDeviceIDs.contains(id) || (devices.first(where: { $0.id == id })?.revoked ?? false)
+    }
+
+    func unrevokeDevice(_ id: String) {
+        if revokedDeviceIDs.remove(id) != nil {
+            saveRevokedDevices()
+        }
     }
 
     func touchDevice(id: String?, name: String?, userAgent: String?, ip: String?, pwa: Bool?, online: Bool? = nil) {
@@ -459,14 +472,12 @@ final class RelayCore: NSObject, ObservableObject, NetServiceDelegate {
     }
 
     func revokeDevice(id: String) {
-        guard let idx = devices.firstIndex(where: { $0.id == id }) else { return }
-        devices[idx].revoked = true
-        devices[idx].online = false
-        saveDevices()
-        Task { await hub.disconnectDevice(id) }
+        removeDevice(id: id)
     }
 
     func removeDevice(id: String) {
+        revokedDeviceIDs.insert(id)
+        saveRevokedDevices()
         devices.removeAll { $0.id == id }
         saveDevices()
         Task { await hub.disconnectDevice(id) }

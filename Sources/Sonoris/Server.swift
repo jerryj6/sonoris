@@ -76,6 +76,7 @@ final class RelayServer: @unchecked Sendable {
                     let dID = (obj["deviceId"] as? String) ?? deviceID ?? UUID().uuidString
                     let dName = (obj["deviceName"] as? String) ?? deviceName
                     let dPWA = (obj["pwa"] as? Bool) ?? isPWA
+                    await core.unrevokeDevice(dID)
                     await core.touchDevice(id: dID, name: dName, userAgent: ua, ip: ip, pwa: dPWA, online: nil)
                     await core.rotatePairingCode()
                     let payload = ["ok": true, "key": key, "deviceId": dID] as [String: Any]
