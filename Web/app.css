@@ -249,12 +249,20 @@ img { -webkit-user-drag: none; }
 .nav-progressive::before {
   content: "";
   position: absolute;
-  inset: 0 0 -18px 0;
-  background: linear-gradient(to bottom, var(--nav-fade) 40%, transparent 100%);
-  -webkit-backdrop-filter: blur(22px) saturate(160%);
-  backdrop-filter: blur(22px) saturate(160%);
-  -webkit-mask-image: linear-gradient(to bottom, #000 66%, transparent 100%);
-  mask-image: linear-gradient(to bottom, #000 66%, transparent 100%);
+  top: calc(var(--sat) * -1);
+  left: 0;
+  right: 0;
+  bottom: -26px;
+  background: linear-gradient(
+    to bottom,
+    var(--bg) 0%,
+    color-mix(in srgb, var(--bg) 82%, transparent) 48%,
+    transparent 100%
+  );
+  -webkit-backdrop-filter: blur(22px) saturate(165%);
+  backdrop-filter: blur(22px) saturate(165%);
+  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 44%, rgba(0, 0, 0, 0.65) 72%, transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 0%, #000 44%, rgba(0, 0, 0, 0.65) 72%, transparent 100%);
   z-index: -1;
   pointer-events: none;
 }
@@ -809,6 +817,7 @@ input[type=range]::-moz-range-thumb {
 }
 
 /* WebGL Liquid Glass Slider Shell (Now Playing Seek & Volume) */
+.np-seek, .np-volume { overflow: visible; }
 .liquid-slider-shell {
   position: relative;
   flex: 1;
@@ -816,13 +825,14 @@ input[type=range]::-moz-range-thumb {
   height: 44px;
   display: flex;
   align-items: center;
+  overflow: visible;
 }
 .liquid-slider-gl {
   position: absolute;
-  top: 0;
-  left: 0;
-  width: 100%;
-  height: 100%;
+  top: -10px;
+  left: -14px;
+  width: calc(100% + 28px);
+  height: calc(100% + 20px);
   display: none;
   pointer-events: none;
 }
@@ -893,29 +903,44 @@ input[type=range]::-moz-range-thumb {
   left: 4px;
   border-radius: 9999px;
   background:
-    radial-gradient(circle at var(--sheen-x, 50%) 25%, rgba(255, 255, 255, 0.55), transparent 62%),
-    var(--seg-thumb);
+    radial-gradient(circle at var(--sheen-x, 50%) 24%, rgba(255, 255, 255, 0.56), transparent 64%),
+    rgba(255, 255, 255, 0.46);
+  -webkit-backdrop-filter: blur(8px) saturate(185%);
+  backdrop-filter: blur(8px) saturate(185%);
   box-shadow:
-    0 3px 12px rgba(0, 0, 0, 0.14),
+    0 3px 12px rgba(0, 0, 0, 0.12),
     inset 0 1px 0.75px var(--glass-rim-hi),
     inset 0 -1px 0.75px var(--glass-rim-lo);
   pointer-events: none;
-  transition: transform .34s cubic-bezier(.22, 1.12, .32, 1), width .28s ease, background .2s, box-shadow .22s;
+  transition: transform .36s cubic-bezier(.22, 1.18, .32, 1), width .28s ease, background .18s, box-shadow .2s;
 }
-#tabbar.dragging #tab-lens {
-  transition: none;
-  transform: var(--drag-x, translateX(0)) scale(var(--drag-sx, 1.08), var(--drag-sy, 1.18));
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) #tab-lens {
+    background:
+      radial-gradient(circle at var(--sheen-x, 50%) 24%, rgba(255, 255, 255, 0.24), transparent 64%),
+      rgba(255, 255, 255, 0.16);
+  }
+}
+:root[data-theme="dark"] #tab-lens {
   background:
-    radial-gradient(circle at var(--sheen-x, 50%) 22%, rgba(255, 255, 255, 0.42), transparent 58%),
-    var(--glass-clear-fill);
-  -webkit-backdrop-filter: blur(2px) saturate(195%) brightness(1.06);
-  backdrop-filter: url(#lg-refract) blur(2px) saturate(195%) brightness(1.06);
+    radial-gradient(circle at var(--sheen-x, 50%) 24%, rgba(255, 255, 255, 0.24), transparent 64%),
+    rgba(255, 255, 255, 0.16);
+}
+#tabbar.pressed #tab-lens,
+#tabbar.dragging #tab-lens {
+  transition: background .12s ease, box-shadow .12s ease;
+  transform: var(--drag-x, translateX(0)) scale(var(--drag-sx, 1.08), var(--drag-sy, 1.24));
+  background:
+    radial-gradient(circle at var(--sheen-x, 50%) 20%, rgba(255, 255, 255, 0.48), transparent 56%),
+    rgba(255, 255, 255, 0.16);
+  -webkit-backdrop-filter: blur(1.5px) saturate(210%) brightness(1.06);
+  backdrop-filter: url(#lg-refract) blur(1.5px) saturate(210%) brightness(1.06);
   box-shadow:
-    0 14px 32px rgba(0, 0, 0, 0.24),
+    0 16px 34px rgba(0, 0, 0, 0.24),
     inset 0 1.5px 1.5px var(--glass-rim-hi),
     inset 0 -1px 1.5px var(--glass-rim-lo),
-    inset 1px 0 2px rgba(255, 110, 120, 0.22),
-    inset -1px 0 2px rgba(100, 185, 255, 0.22);
+    inset 1.5px 0 2.5px rgba(255, 110, 120, 0.26),
+    inset -1.5px 0 2.5px rgba(100, 185, 255, 0.26);
 }
 #tabbar button {
   position: relative;
@@ -1093,6 +1118,10 @@ input[type=range]::-moz-range-thumb {
 .q-sub { font-size: 13.5px; color: var(--sub); padding: 2px 20px 8px; }
 .q-scroll { padding-top: 4px; padding-bottom: calc(40px + var(--sab)); }
 .q-sec { font-size: 13.5px; font-weight: 600; color: var(--sub); padding: 14px 20px 4px; }
+.q-sec-row { display: flex; align-items: center; justify-content: space-between; padding: 12px 20px 4px; }
+.q-sec-row .q-sec { padding: 0; }
+.q-clear-btn { height: 28px; padding: 0 12px; font-size: 12.5px; font-weight: 600; color: var(--accent); background: var(--accentsoft); border-radius: 9999px; }
+.q-clear-btn:active { transform: scale(0.95); }
 .qrow.cur .eqbars { display: inline-flex; flex: none; }
 .qrow .grip { color: var(--sub2); display: flex; flex: none; padding: 8px; touch-action: none; cursor: grab; }
 .qrow.dragging-row { opacity: 0.88; background: var(--card); box-shadow: 0 10px 28px rgba(0, 0, 0, 0.18); border-radius: 14px; position: relative; }
@@ -1166,7 +1195,9 @@ input[type=range]::-moz-range-thumb {
 /* ============ Settings & Devices ============ */
 .settings-card { padding: 4px 16px; }
 .set-row-col { flex-direction: column; align-items: stretch; }
+.install-guide { width: 100%; }
 .install-guide summary {
+  width: 100%;
   font-size: 15.5px;
   font-weight: 600;
   color: var(--accent);
@@ -1175,9 +1206,12 @@ input[type=range]::-moz-range-thumb {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 10px;
+  padding: 2px 0;
 }
-.install-guide summary::after { content: "›"; font-size: 20px; transform: rotate(90deg); transition: transform .2s; }
-.install-guide[open] summary::after { transform: rotate(-90deg); }
+.install-guide summary::-webkit-details-marker { display: none; }
+.install-chev { color: var(--sub2); transition: transform .22s ease; flex: none; }
+.install-guide[open] .install-chev { transform: rotate(90deg); }
 .install-guide ol {
   margin: 10px 0 2px 18px;
   padding: 0;

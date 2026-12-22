@@ -147,9 +147,27 @@ final class RelayCore: NSObject, ObservableObject, NetServiceDelegate {
     private var seekGraceUntil = Date.distantPast
     private var volumeGraceUntil = Date.distantPast
     private var stateGraceUntil = Date.distantPast
+    private var trackGraceUntil = Date.distantPast
     private var optimisticPosition: Double = 0
     private var optimisticVolume: Int = 50
     private var optimisticState: PlayState = .stopped
+    private var optimisticTrack: Track? = nil
+    private var distObserver: NSObjectProtocol?
+    private var lastPushWake = Date.distantPast
+    private var fadeActiveTrackID = ""
+    private var fadeResetTask: Task<Void, Never>?
+
+    var autoMixMode: String {
+        get { UserDefaults.standard.string(forKey: "sonorisAutoMixMode") ?? "off" }
+        set { UserDefaults.standard.set(newValue, forKey: "sonorisAutoMixMode") }
+    }
+    var crossfadeSec: Int {
+        get {
+            let v = UserDefaults.standard.integer(forKey: "sonorisCrossfadeSec")
+            return v >= 2 && v <= 12 ? v : 6
+        }
+        set { UserDefaults.standard.set(max(2, min(12, newValue)), forKey: "sonorisCrossfadeSec") }
+    }
     private var lastBroadcastTrackID = ""
     private var lastBroadcastState: PlayState = .stopped
     private var handoffKey = ""
@@ -197,9 +215,23 @@ final class RelayCore: NSObject, ObservableObject, NetServiceDelegate {
             return
         }
 
+        distObserver = DistributedNotificationCenter.default().addObserver(
+            forName: NSNotification.Name("com.apple.Music.playerInfo"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let now = Date()
+                if now.timeIntervalSince(self.lastPushWake) < 0.08 { return }
+                self.lastPushWake = now
+                _ = await self.tick()
+            }
+        }
+
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
-                let delay = await self?.tick() ?? 1.0
+                let delay = await self?.tick() ?? 1.2
                 try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             }
         }
@@ -548,10 +580,20 @@ final class RelayCore: NSObject, ObservableObject, NetServiceDelegate {
         if hadError && !automationDenied { automationDenied = true }
         if snap.connected && automationDenied { automationDenied = false }
 
-        // Prevent slider & play-state snap-back during active grace windows
+        // Prevent slider, play-state, and track snap-back during active grace windows
         if Date() < seekGraceUntil { snap.position = optimisticPosition }
         if Date() < volumeGraceUntil { snap.volume = optimisticVolume }
         if Date() < stateGraceUntil { snap.state = optimisticState }
+        if Date() < trackGraceUntil, let opt = optimisticTrack {
+            if let cur = snap.track, (cur.id == opt.id || cur.name == opt.name) {
+                trackGraceUntil = .distantPast
+                optimisticTrack = nil
+            } else {
+                snap.track = opt
+                snap.state = .playing
+                if snap.position <= 0 { snap.position = optimisticPosition }
+            }
+        }
 
         let curCatalogMeta: CatalogMeta? = {
             if let q = queue, q.active, let k = q.ids[safe: q.index], k.hasPrefix("cat|") {
@@ -575,7 +617,7 @@ final class RelayCore: NSObject, ObservableObject, NetServiceDelegate {
             activePreviewTrack = nil
         }
 
-        var nextDelay: TimeInterval = snap.state == .playing ? 0.65 : 1.0
+        var nextDelay: TimeInterval = snap.state == .playing ? 1.2 : 2.2
         if let q = queue, q.active {
             if Date().timeIntervalSince(lastHandoff) >= 3.5 {
                 reconcileQueue(snap, q: q)
@@ -584,10 +626,44 @@ final class RelayCore: NSObject, ObservableObject, NetServiceDelegate {
                 let hasNext = (q.index + 1 < q.ids.count) || (snap.repeat == .all && !q.ids.isEmpty) || snap.shuffle
                 if hasNext {
                     let remaining = t.duration - snap.position
-                    if remaining < 5 { nextDelay = 0.3 }
-                    if remaining > 0 && remaining < 0.85 {
-                        advanceQueueAtBoundary(snap: snap, q: q)
-                        nextDelay = 0.6
+                    let mode = autoMixMode
+                    let fadeDur: Double
+                    if mode == "crossfade" {
+                        fadeDur = Double(crossfadeSec)
+                    } else if mode == "automix" {
+                        let g = t.genre.lowercased()
+                        if g.contains("electronic") || g.contains("dance") || g.contains("house") || g.contains("ambient") || g.contains("techno") {
+                            fadeDur = 7.0
+                        } else if g.contains("classical") || g.contains("acoustic") || g.contains("jazz") {
+                            fadeDur = 3.0
+                        } else {
+                            fadeDur = 5.0
+                        }
+                    } else {
+                        fadeDur = 0
+                    }
+
+                    if fadeDur > 0 && t.duration >= 40 && remaining <= fadeDur && remaining > 0.7 {
+                        let frac = max(0, min(1, remaining / fadeDur))
+                        let targetVol = Int((18.0 + 82.0 * frac).rounded())
+                        fadeActiveTrackID = t.id
+                        Task.detached { try? self.music.setMusicSoundVolume(targetVol) }
+                        nextDelay = 0.25
+                        if remaining <= 1.1 {
+                            advanceQueueAtBoundary(snap: snap, q: q)
+                            rampMusicVolumeBackIn()
+                            nextDelay = 0.6
+                        }
+                    } else {
+                        if fadeActiveTrackID != "" && fadeActiveTrackID != t.id {
+                            fadeActiveTrackID = ""
+                            rampMusicVolumeBackIn()
+                        }
+                        if remaining < 5 { nextDelay = 0.3 }
+                        if remaining > 0 && remaining < 0.85 {
+                            advanceQueueAtBoundary(snap: snap, q: q)
+                            nextDelay = 0.6
+                        }
                     }
                 }
             }
@@ -734,7 +810,9 @@ final class RelayCore: NSObject, ObservableObject, NetServiceDelegate {
                 "autoEQ": eqAutoEnabled,
                 "eqProfile": eq.preset,
                 "eqProfileName": eq.profileName,
-                "eqReason": eq.autoReason
+                "eqReason": eq.autoReason,
+                "autoMix": autoMixMode,
+                "crossfadeSec": crossfadeSec
             ],
             "clients": clientCount
         ]
@@ -1272,7 +1350,58 @@ final class RelayCore: NSObject, ObservableObject, NetServiceDelegate {
                 duration: catalog.d, trackNumber: 1, discNumber: 1, favorited: false
             )
         }
+        optimisticTrack = snapshot.track
+        trackGraceUntil = Date().addingTimeInterval(4.5)
+        if !fadeActiveTrackID.isEmpty {
+            fadeActiveTrackID = ""
+            Task.detached { try? self.music.setMusicSoundVolume(100) }
+        }
         fireHandoff(key: key)
+        pushState(force: true)
+    }
+
+    private func rampMusicVolumeBackIn() {
+        fadeResetTask?.cancel()
+        fadeResetTask = Task.detached { [weak self] in
+            guard let self else { return }
+            for v in [30, 50, 72, 88, 100] {
+                if Task.isCancelled { return }
+                try? self.music.setMusicSoundVolume(v)
+                try? await Task.sleep(nanoseconds: 240_000_000)
+            }
+        }
+    }
+
+    func autoMixJSON() -> String {
+        let d = (try? JSONSerialization.data(withJSONObject: [
+            "mode": autoMixMode,
+            "seconds": crossfadeSec
+        ])) ?? Data("{\"mode\":\"off\",\"seconds\":6}".utf8)
+        return String(data: d, encoding: .utf8) ?? "{\"mode\":\"off\",\"seconds\":6}"
+    }
+
+    func setAutoMix(mode: String?, seconds: Int?) -> String {
+        if let mode, ["off", "crossfade", "automix"].contains(mode) {
+            autoMixMode = mode
+            if mode == "off" {
+                fadeActiveTrackID = ""
+                fadeResetTask?.cancel()
+                Task.detached { try? self.music.setMusicSoundVolume(100) }
+            }
+        }
+        if let seconds {
+            crossfadeSec = seconds
+        }
+        pushState(force: true)
+        return autoMixJSON()
+    }
+
+    func clearQueue() {
+        if let q = queue, q.active, q.ids.indices.contains(q.index), snapshot.track != nil {
+            queue = PlayQueue(label: q.label, ids: [q.ids[q.index]], index: 0, active: true)
+        } else {
+            queue = nil
+        }
         pushState(force: true)
     }
 

@@ -129,7 +129,8 @@ class LiquidSliderGL {
       varying vec2 uv; uniform vec2 size; uniform float pos; uniform float press; uniform float dark; uniform vec3 accent;
       float rounded(vec2 p, vec2 b, float r){ vec2 q=abs(p)-b+r; return min(max(q.x,q.y),0.)+length(max(q,0.))-r; }
       vec4 scene(vec2 p){
-        float railD = length(vec2(max(abs(p.x)-(size.x*.5-6.),0.), p.y));
+        float padX = 14.0;
+        float railD = length(vec2(max(abs(p.x)-(size.x*.5-padX-6.),0.), p.y));
         float track = 1.-smoothstep(2.1, 3.1, railD);
         vec3 rail = mix(vec3(.78,.79,.82), vec3(.32,.33,.36), dark);
         float fillM = 1.-smoothstep(pos-1., pos+1., p.x);
@@ -222,7 +223,7 @@ class LiquidSliderGL {
       gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
       gl.useProgram(this.prog);
       gl.uniform2f(this.u.size, this.width, this.height);
-      gl.uniform1f(this.u.pos, (this.fraction - 0.5) * Math.max(10, this.width - 36));
+      gl.uniform1f(this.u.pos, (this.fraction - 0.5) * Math.max(10, this.width - 28 - 36));
       gl.uniform1f(this.u.press, this.pressed);
       gl.uniform1f(this.u.dark, dark);
       gl.uniform3f(this.u.accent, accentRGBNorm[0], accentRGBNorm[1], accentRGBNorm[2]);
@@ -465,6 +466,7 @@ $('#connbar').onclick = () => {
 /* ============ State Application ============ */
 let lastTrackKey = '';
 let playStateLockUntil = 0;
+let trackLockUntil = 0;
 function onState(m) {
   const prevState = S.s.state;
   const incoming = m.s || S.s;
@@ -472,7 +474,14 @@ function onState(m) {
     incoming.state = S.s.state;
   }
   S.s = incoming;
-  S.tr = m.tr;
+  if (Date.now() < trackLockUntil && S.tr) {
+    if (m.tr && (m.tr.id === S.tr.id || m.tr.n === S.tr.n)) {
+      trackLockUntil = 0;
+      S.tr = m.tr;
+    }
+  } else {
+    S.tr = m.tr;
+  }
   S.q = m.q;
   const key = tkeyOf(S.tr) || '';
   if (key !== lastTrackKey) { lastTrackKey = key; onTrackChange(); }
@@ -514,6 +523,14 @@ function updateMediaSession(t) {
       navigator.mediaSession.metadata = new MediaMetadata({
         title: t.n, artist: t.a, album: t.al,
         artwork: [{ src: artURL(t.pl, t.id, 600), sizes: '600x600', type: 'image/jpeg' }],
+      });
+    }
+    navigator.mediaSession.playbackState = S.s.state === 'playing' ? 'playing' : (S.s.state === 'paused' ? 'paused' : 'none');
+    if (t && t.d > 0 && navigator.mediaSession.setPositionState) {
+      navigator.mediaSession.setPositionState({
+        duration: Math.max(0.1, t.d),
+        playbackRate: S.s.state === 'playing' ? 1 : 0,
+        position: Math.max(0, Math.min(t.d, S.s.pos || 0))
       });
     }
     navigator.mediaSession.setActionHandler('play', () => control('play'));
@@ -594,6 +611,8 @@ function renderPlayer() {
 
   ensurePosTimer();
   renderSeek();
+  syncAutoMixUI();
+  updateMediaSession(t);
 }
 
 function renderPlaybackState() {
@@ -697,12 +716,28 @@ function renderQueue(force = false) {
         <div class="rmeta"><div class="rt">${esc(title)}</div><div class="rs">${esc(sub)}</div></div>
         <span class="grip" aria-label="Reorder">${IC.grip}</span></div>`);
     });
-    if (nextRows.length) html += `<div class="q-sec">Playing Next</div>` + nextRows.join('');
+    if (nextRows.length) {
+      html += `<div class="q-sec-row"><div class="q-sec">Playing Next</div><button type="button" class="q-clear-btn" id="qclear">Clear</button></div>` + nextRows.join('');
+    }
   } else if (!curKey) {
     src.textContent = '';
     html = `<div class="q-hint">Start a song, album, or playlist — your queue appears here.</div>`;
   }
   list.innerHTML = html;
+  const clearBtn = $('#qclear');
+  if (clearBtn) {
+    clearBtn.onclick = e => {
+      e.stopPropagation();
+      if (S.q && S.tr) {
+        S.q = { ...S.q, ids: [curKey], index: 0, active: true };
+      } else {
+        S.q = null;
+      }
+      renderQueue(true);
+      api('/api/queue/clear', { method: 'POST' }).catch(() => toast('Could not clear queue'));
+      toast('Queue cleared');
+    };
+  }
   list.querySelectorAll('.row').forEach(r => r.onclick = e => {
     if (e.target.closest('.more, .grip') || r.classList.contains('cur')) return;
     playKey(r.dataset.key, q ? q.ids : [r.dataset.key], q ? q.label : '');
@@ -801,14 +836,19 @@ const control = (action, value, key) =>
 const playKey = (key, ids, label, catalog = null) => {
   const m = meta(key);
   if (m) {
-    $('#minititle').textContent = m.n;
-    $('#minisub').textContent = `${m.a || ''} · Starting…`;
     const [pl, id] = key.split('|');
-    const mini = $('#miniart'); resetImg(mini); mini.src = artURL(pl, id, 96);
-    $('#mininote').classList.remove('show');
+    S.tr = { id, pl, n: m.n, a: m.a || '', al: m.al || '', aa: m.aa || '', d: m.d || 0, g: m.g || '', fav: false };
+    S.s.state = 'playing';
+    S.s.pos = 0;
+    playStateLockUntil = Date.now() + 2000;
+    trackLockUntil = Date.now() + 4500;
+    lastTrackKey = key;
+    onTrackChange();
+    renderPlayer();
+    $('#minisub').textContent = `${m.a || ''} · Starting…`;
   }
   return api('/api/play', { method: 'POST', body: JSON.stringify({ key, ids, label, catalog }) })
-    .catch(() => { renderPlayer(); toast('Play failed'); });
+    .catch(() => { trackLockUntil = 0; playStateLockUntil = 0; renderPlayer(); toast('Play failed'); });
 };
 
 function togglePlaypause() {
@@ -1083,16 +1123,39 @@ function positionTabLens(idx, animate = true) {
 
 (() => {
   const bar = $('#tabbar'), lens = $('#tab-lens');
+  const tabBtns = () => [...bar.querySelectorAll('button[data-tab]')];
   let draggingBar = false, startX = 0, lastX = 0, lastT = 0, moved = false, activePointer = null;
-  bar.querySelectorAll('button[data-tab]').forEach(btn => {
-    btn.addEventListener('click', () => {
-      if (!moved) switchTab(btn.dataset.tab);
-    });
-  });
+
+  const updateLensDrag = (clientX, vx) => {
+    const rect = bar.getBoundingClientRect();
+    const lw = lens.offsetWidth || (rect.width / TABS.length);
+    const x = Math.max(0, Math.min(rect.width - lw - 8, clientX - rect.left - lw / 2));
+    const speed = Math.min(1, Math.abs(vx) * 0.45);
+    const sx = (1.08 + speed * 0.14).toFixed(3);
+    const sy = (1.24 - speed * 0.08).toFixed(3);
+    const sheenX = Math.max(10, Math.min(90, 50 + vx * 20)).toFixed(1);
+    bar.style.setProperty('--drag-x', `translateX(${x}px)`);
+    bar.style.setProperty('--drag-sx', sx);
+    bar.style.setProperty('--drag-sy', sy);
+    bar.style.setProperty('--sheen-x', `${sheenX}%`);
+
+    const frac = Math.max(0, Math.min(0.999, (clientX - rect.left) / rect.width));
+    const hoverIdx = Math.floor(frac * TABS.length);
+    tabBtns().forEach((b, i) => b.classList.toggle('on', i === hoverIdx));
+  };
+
   bar.addEventListener('pointerdown', e => {
     const b = e.target.closest('button[data-tab]');
     if (!b) return;
-    draggingBar = true; moved = false; startX = e.clientX; lastX = e.clientX; lastT = performance.now(); activePointer = e.pointerId;
+    draggingBar = true;
+    moved = false;
+    startX = e.clientX;
+    lastX = e.clientX;
+    lastT = performance.now();
+    activePointer = e.pointerId;
+    try { bar.setPointerCapture(activePointer); } catch {}
+    bar.classList.add('pressed');
+    updateLensDrag(e.clientX, 0);
   });
   bar.addEventListener('pointermove', e => {
     if (!draggingBar) return;
@@ -1100,38 +1163,27 @@ function positionTabLens(idx, animate = true) {
     const dt = Math.max(8, now - lastT);
     const vx = (e.clientX - lastX) / dt;
     lastX = e.clientX; lastT = now;
-    if (Math.abs(e.clientX - startX) > 6) {
-      if (!moved) {
-        moved = true;
-        try { bar.setPointerCapture(activePointer); } catch {}
-        bar.classList.add('dragging');
-      }
-      const rect = bar.getBoundingClientRect();
-      const lw = lens.offsetWidth || (rect.width / 4);
-      const x = Math.max(0, Math.min(rect.width - lw - 8, e.clientX - rect.left - lw / 2));
-      const speed = Math.min(1, Math.abs(vx) * 0.45);
-      const sx = (1.07 + speed * 0.14).toFixed(3);
-      const sy = (1.18 - speed * 0.08).toFixed(3);
-      const sheenX = Math.max(12, Math.min(88, 50 + vx * 18)).toFixed(1);
-      bar.style.setProperty('--drag-x', `translateX(${x}px)`);
-      bar.style.setProperty('--drag-sx', sx);
-      bar.style.setProperty('--drag-sy', sy);
-      bar.style.setProperty('--sheen-x', `${sheenX}%`);
+    if (Math.abs(e.clientX - startX) > 4) {
+      moved = true;
+      bar.classList.add('dragging');
     }
+    updateLensDrag(e.clientX, vx);
   });
+  bar.addEventListener('touchmove', e => {
+    if (draggingBar) e.preventDefault();
+  }, { passive: false });
+
   const finishBar = e => {
     if (!draggingBar) return;
     draggingBar = false;
-    bar.classList.remove('dragging');
+    bar.classList.remove('pressed', 'dragging');
     bar.style.removeProperty('--drag-sx');
     bar.style.removeProperty('--drag-sy');
-    if (moved) {
-      const rect = bar.getBoundingClientRect();
-      const frac = Math.max(0, Math.min(0.999, (e.clientX - rect.left) / rect.width));
-      const idx = Math.floor(frac * TABS.length);
-      if (idx >= 0 && TABS[idx]) switchTab(TABS[idx]);
-      setTimeout(() => { moved = false; }, 50);
-    }
+    const rect = bar.getBoundingClientRect();
+    const frac = Math.max(0, Math.min(0.999, (e.clientX - rect.left) / rect.width));
+    const idx = Math.floor(frac * TABS.length);
+    if (idx >= 0 && TABS[idx]) switchTab(TABS[idx]);
+    moved = false;
   };
   bar.addEventListener('pointerup', finishBar);
   bar.addEventListener('pointercancel', finishBar);
@@ -1780,15 +1832,66 @@ $('#searchcancel').onclick = () => {
 
 async function runSearch() {
   const q = $('#searchinput').value.trim();
-  const hint = $('#searchhint'), locWrap = $('#searchlocalwrap'), loc = $('#searchlocal'), catw = $('#searchcatwrap'), emptyEl = $('#searchempty'), spin = $('#searchspin');
+  const hint = $('#searchhint'), plWrap = $('#searchplwrap'), plEl = $('#searchpl'),
+        artWrap = $('#searchartwrap'), artEl = $('#searchart'),
+        albWrap = $('#searchalbwrap'), albEl = $('#searchalb'),
+        locWrap = $('#searchlocalwrap'), loc = $('#searchlocal'),
+        catw = $('#searchcatwrap'), emptyEl = $('#searchempty'), spin = $('#searchspin');
   if (!q) {
     if (spin) spin.hidden = true;
-    hint.hidden = false; locWrap.hidden = true; catw.hidden = true; emptyEl.hidden = true;
+    hint.hidden = false;
+    plWrap.hidden = true; artWrap.hidden = true; albWrap.hidden = true;
+    locWrap.hidden = true; catw.hidden = true; emptyEl.hidden = true;
     renderRecentSearches();
     return;
   }
   hint.hidden = true;
   const lq = q.toLowerCase();
+
+  // Playlists
+  const plHits = lib.playlists.filter(p => (p.n || '').toLowerCase().includes(lq)).slice(0, 8);
+  plWrap.hidden = !plHits.length;
+  plEl.innerHTML = plHits.map((p, i) => {
+    const cleanName = (p.n || '').replace(/[\u200B-\u200D\uFEFF]/g, '').trim() || 'Playlist';
+    const art = p.ca
+      ? `<img loading="lazy" decoding="async" src="${artURL(p.i, '__playlist__', 96)}" alt="">`
+      : (p.t[0] ? `<img loading="lazy" decoding="async" src="${artURL(p.i, p.t[0], 96)}" alt="">` : THUMB);
+    return `<div class="row" data-pl="${i}">${art}<div class="rmeta"><div class="rt">${esc(cleanName)}</div><div class="rs">${plural(p.t.length, 'song')}</div></div><div class="rchev">${IC.chev}</div></div>`;
+  }).join('');
+  plEl.querySelectorAll('.row').forEach(r => r.onclick = () => {
+    saveRecentSearch(q);
+    switchTab('library');
+    openPlaylist(plHits[+r.dataset.pl]);
+  });
+
+  // Artists
+  const artHits = groupArtists('all').filter(a => (a.n || '').toLowerCase().includes(lq)).slice(0, 8);
+  artWrap.hidden = !artHits.length;
+  artEl.innerHTML = artHits.map((a, i) => {
+    const [pl, id] = a.keys[0].split('|');
+    return `<div class="row" data-art="${i}"><img loading="lazy" decoding="async" src="${artURL(pl, id, 96)}" alt=""><div class="rmeta"><div class="rt">${esc(a.n)}</div><div class="rs">${plural(a.keys.length, 'song')}</div></div><div class="rchev">${IC.chev}</div></div>`;
+  }).join('');
+  artEl.querySelectorAll('.row').forEach(r => r.onclick = () => {
+    saveRecentSearch(q);
+    switchTab('library');
+    openArtist(artHits[+r.dataset.art]);
+  });
+
+  // Albums
+  const albHits = groupAlbums('all').filter(a => (a.al + ' ' + a.aa).toLowerCase().includes(lq)).slice(0, 12);
+  albWrap.hidden = !albHits.length;
+  albEl.innerHTML = albHits.map((a, i) => {
+    const first = a.keys.find(k => k.startsWith('library|')) || a.keys[0];
+    const [pl, id] = first.split('|');
+    return `<div class="h-card" data-alb="${i}"><img loading="lazy" decoding="async" src="${artURL(pl, id, 300)}" alt=""><div class="at">${esc(a.al)}</div><div class="aa">${esc(a.aa)}</div></div>`;
+  }).join('');
+  albEl.querySelectorAll('.h-card').forEach(c => c.onclick = () => {
+    saveRecentSearch(q);
+    switchTab('library');
+    openAlbum(albHits[+c.dataset.alb]);
+  });
+
+  // Songs
   const hits = dedupedTracks().filter(k => {
     const m = lib.tracks[k];
     return (m.n + ' ' + m.a + ' ' + m.al).toLowerCase().includes(lq);
@@ -1803,11 +1906,12 @@ async function runSearch() {
   });
   markPlayingRows(true);
 
+  const anyLocal = plHits.length || artHits.length || albHits.length || hits.length;
   catAbort?.abort();
   if (q.length < 2) {
     if (spin) spin.hidden = true;
     catw.hidden = true;
-    emptyEl.hidden = hits.length > 0;
+    emptyEl.hidden = anyLocal > 0;
     return;
   }
   const ac = new AbortController(); catAbort = ac;
@@ -1847,13 +1951,13 @@ async function runSearch() {
         }
       }
     });
-    emptyEl.hidden = hits.length > 0 || res.length > 0;
+    emptyEl.hidden = anyLocal > 0 || res.length > 0;
     markPlayingRows(true);
   } catch (err) {
     if (err.name !== 'AbortError') {
       if (spin) spin.hidden = true;
       catw.hidden = true;
-      emptyEl.hidden = hits.length > 0;
+      emptyEl.hidden = anyLocal > 0;
     }
   }
 }
@@ -2121,87 +2225,63 @@ function apIconFor(kind) {
 }
 
 let streamOn = false;
-let streamMeta = { permissionOK: true, format: '48 kHz / 24-bit Lossless WAV' };
+let streamMeta = { permissionOK: true, format: '48 kHz / 16-bit Binary WS PCM (1536 kbps)' };
 let streamCtx = null;
-let streamAbort = null;
+let streamWS = null;
+let streamDest = null;
+let streamDrops = 0;
+let lastStreamSeq = -1;
+
+function syncAutoMixUI() {
+  const mode = S.s.autoMix || 'off';
+  const sec = Number(S.s.crossfadeSec) || 6;
+  const qBtn = $('#qautomix');
+  if (qBtn) qBtn.classList.toggle('on', mode !== 'off');
+  syncSeg($('#automixseg'), mode, 'am');
+  const cfRow = $('#crossfaderow');
+  if (cfRow) cfRow.hidden = mode !== 'crossfade';
+  const cfSl = $('#crossfadesec');
+  if (cfSl && !held(cfSl)) { cfSl.value = sec; setFill(cfSl); }
+  const cfVal = $('#crossfadeval');
+  if (cfVal) cfVal.textContent = `${sec} s`;
+}
+
+function updateAutoMix(payload) {
+  if (payload.mode) S.s.autoMix = payload.mode;
+  if (payload.seconds !== undefined) S.s.crossfadeSec = payload.seconds;
+  syncAutoMixUI();
+  api('/api/automix', { method: 'POST', body: JSON.stringify(payload) })
+    .then(d => { S.s.autoMix = d.mode; S.s.crossfadeSec = d.seconds; syncAutoMixUI(); })
+    .catch(() => toast('Transition update failed'));
+}
+
+$('#qautomix')?.addEventListener('click', () => {
+  const next = (S.s.autoMix || 'off') === 'off' ? 'automix' : 'off';
+  updateAutoMix({ mode: next });
+  toast(next === 'automix' ? 'AutoMix On' : 'AutoMix Off');
+});
+$('#automixseg')?.addEventListener('click', e => {
+  const b = e.target.closest('button[data-am]');
+  if (!b) return;
+  updateAutoMix({ mode: b.dataset.am });
+});
+let cfTimer = null;
+$('#crossfadesec')?.addEventListener('input', e => {
+  const v = Number(e.target.value);
+  $('#crossfadeval').textContent = `${v} s`;
+  clearTimeout(cfTimer);
+  cfTimer = setTimeout(() => updateAutoMix({ seconds: v }), 120);
+});
 
 function stopPhoneStream(unmuteMac = true) {
   streamOn = false;
-  if (streamAbort) { try { streamAbort.abort(); } catch {} streamAbort = null; }
+  if (streamWS) { try { streamWS.close(); } catch {} streamWS = null; }
   if (streamCtx) { try { streamCtx.close(); } catch {} streamCtx = null; }
+  streamDest = null;
   const au = $('#liveaudio');
-  if (au) { au.pause(); au.removeAttribute('src'); au.load(); }
+  if (au) { au.pause(); au.srcObject = null; au.removeAttribute('src'); }
   $('#npairplay')?.classList.remove('on');
   if (unmuteMac && S.s.mute) control('mute', 0);
-}
-
-async function pumpLosslessPCM(ctx, signal) {
-  const res = await fetch(`/stream?key=${encodeURIComponent(KEY)}&t=${Date.now()}`, {
-    headers: authHeaders(),
-    signal,
-    cache: 'no-store'
-  });
-  if (!res.ok || !res.body) throw new Error('stream failed');
-  const reader = res.body.getReader();
-  let headerLeft = 44;
-  let leftover = new Uint8Array(0);
-  const SAMPLES_PER_CHUNK = 4096; // ~85ms at 48 kHz
-  const FRAME_BYTES = 6;          // stereo 24-bit signed LE
-  const CHUNK_BYTES = SAMPLES_PER_CHUNK * FRAME_BYTES;
-  let nextTime = ctx.currentTime + 0.16;
-
-  const scheduleFrames = (bytes) => {
-    const frames = Math.floor(bytes.length / FRAME_BYTES);
-    if (!frames || !streamOn) return;
-    const buf = ctx.createBuffer(2, frames, 48000);
-    const chL = buf.getChannelData(0);
-    const chR = buf.getChannelData(1);
-    const inv = 1 / 8388608.0;
-    for (let i = 0; i < frames; i++) {
-      const o = i * 6;
-      let l = bytes[o] | (bytes[o + 1] << 8) | (bytes[o + 2] << 16);
-      if (l & 0x800000) l |= ~0xFFFFFF;
-      let r = bytes[o + 3] | (bytes[o + 4] << 8) | (bytes[o + 5] << 16);
-      if (r & 0x800000) r |= ~0xFFFFFF;
-      chL[i] = l * inv;
-      chR[i] = r * inv;
-    }
-    const src = ctx.createBufferSource();
-    src.buffer = buf;
-    src.connect(ctx.destination);
-    const now = ctx.currentTime;
-    if (nextTime < now + 0.02 || nextTime > now + 0.65) {
-      nextTime = now + 0.14;
-    }
-    src.start(nextTime);
-    nextTime += buf.duration;
-  };
-
-  while (streamOn) {
-    const { done, value } = await reader.read();
-    if (done || !value) break;
-    let chunk = value;
-    if (headerLeft > 0) {
-      if (chunk.length <= headerLeft) { headerLeft -= chunk.length; continue; }
-      chunk = chunk.subarray(headerLeft);
-      headerLeft = 0;
-    }
-    if (leftover.length) {
-      const merged = new Uint8Array(leftover.length + chunk.length);
-      merged.set(leftover, 0);
-      merged.set(chunk, leftover.length);
-      chunk = merged;
-      leftover = new Uint8Array(0);
-    }
-    let off = 0;
-    while (off + CHUNK_BYTES <= chunk.length) {
-      scheduleFrames(chunk.subarray(off, off + CHUNK_BYTES));
-      off += CHUNK_BYTES;
-    }
-    if (off < chunk.length) {
-      leftover = chunk.slice(off);
-    }
-  }
 }
 
 function togglePhoneStream() {
@@ -2223,28 +2303,79 @@ function togglePhoneStream() {
     return;
   }
   try {
+    // Route Web Audio -> MediaStreamDestination -> <audio> inside tap gesture
+    // so iOS Safari keeps playback alive in background & Lock Screen.
     const ctx = new AC({ sampleRate: 48000 });
     ctx.resume?.().catch(() => {});
-    const ac = new AbortController();
+    const dest = ctx.createMediaStreamDestination();
+    const au = $('#liveaudio');
+    if (au) {
+      au.srcObject = dest.stream;
+      au.play?.().catch(() => {});
+    }
+
+    const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+    const wsA = new WebSocket(`${proto}://${location.host}/ws-audio?key=${encodeURIComponent(KEY)}`);
+    wsA.binaryType = 'arraybuffer';
+
     streamCtx = ctx;
-    streamAbort = ac;
+    streamDest = dest;
+    streamWS = wsA;
     streamOn = true;
+    lastStreamSeq = -1;
+    streamDrops = 0;
+
+    let nextTime = ctx.currentTime + 0.1;
+    wsA.onmessage = ev => {
+      if (!streamOn || !(ev.data instanceof ArrayBuffer) || ev.data.byteLength < 8) return;
+      const view = new DataView(ev.data);
+      const seq = view.getUint32(0, true);
+      if (lastStreamSeq >= 0 && seq !== ((lastStreamSeq + 1) >>> 0)) {
+        streamDrops += Math.max(1, ((seq - lastStreamSeq - 1) >>> 0));
+      }
+      lastStreamSeq = seq;
+
+      const pcmBytes = ev.data.byteLength - 4;
+      const frames = pcmBytes >> 2; // 4 bytes/frame (stereo 16-bit LE)
+      if (!frames) return;
+      const buf = ctx.createBuffer(2, frames, 48000);
+      const chL = buf.getChannelData(0);
+      const chR = buf.getChannelData(1);
+      const inv = 1 / 32768.0;
+      for (let i = 0; i < frames; i++) {
+        const off = 4 + (i << 2);
+        chL[i] = view.getInt16(off, true) * inv;
+        chR[i] = view.getInt16(off + 2, true) * inv;
+      }
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.connect(dest);
+      const now = ctx.currentTime;
+      if (nextTime < now + 0.015 || nextTime > now + 0.35) {
+        nextTime = now + 0.08;
+      }
+      src.start(nextTime);
+      nextTime += buf.duration;
+    };
+    wsA.onclose = () => {
+      if (streamOn) {
+        stopPhoneStream(true);
+        loadAirPlay($('#airplaysettings'));
+        loadAirPlay($('#airplaymodalbody'));
+        toast('Audio stream closed');
+      }
+    };
+    wsA.onerror = () => wsA.close();
+
     $('#npairplay')?.classList.add('on');
     control('mute', 1);
     loadAirPlay($('#airplaysettings'));
     loadAirPlay($('#airplaymodalbody'));
-    toast('Streaming 48 kHz / 24-bit Lossless to This Device');
-    pumpLosslessPCM(ctx, ac.signal).catch(err => {
-      if (err?.name !== 'AbortError' && streamOn) {
-        stopPhoneStream(true);
-        loadAirPlay($('#airplaysettings'));
-        loadAirPlay($('#airplaymodalbody'));
-        toast('Lossless stream interrupted');
-      }
-    });
+    updateMediaSession(S.tr);
+    toast('Streaming low-latency audio to This Device');
   } catch {
     stopPhoneStream(false);
-    toast('Could not start lossless audio stream');
+    toast('Could not start audio stream');
   }
 }
 
@@ -2396,13 +2527,16 @@ function populateSidebarIcons() {
     '#sb-ic-lib': '<svg viewBox="0 0 24 24" width="18" height="18"><rect x="4" y="4" width="12" height="12" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M8.5 20h9A2.5 2.5 0 0 0 20 17.5v-9" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>',
     '#sb-ic-search': '<svg viewBox="0 0 24 24" width="18" height="18"><circle cx="10.5" cy="10.5" r="6" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M15 15l4.5 4.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
     '#sb-ic-eq': '<svg viewBox="0 0 24 24" width="18" height="18"><path d="M5 4v5.4M5 13.4V20M12 4v1.4M12 9.4V20M19 4v9.4M19 17.4V20" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="5" cy="11.4" r="2.1" fill="currentColor"/><circle cx="12" cy="7.4" r="2.1" fill="currentColor"/><circle cx="19" cy="15.4" r="2.1" fill="currentColor"/></svg>',
-    '#sb-ic-settings': '<svg viewBox="0 0 24 24" width="18" height="18"><circle cx="12" cy="12" r="3.2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 3.5v2.2M12 18.3v2.2M3.5 12h2.2M18.3 12h2.2M6 6l1.6 1.6M16.4 16.4 18 18M18 6l-1.6 1.6M7.6 16.4 6 18" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
+    '#sb-ic-settings': '<svg viewBox="0 0 24 24" width="18" height="18"><path d="M19.14 12.94c.04-.31.06-.63.06-.94s-.02-.63-.06-.94l2.03-1.58a.5.5 0 0 0 .12-.61l-1.92-3.32a.5.5 0 0 0-.59-.22l-2.39.96a7.1 7.1 0 0 0-1.62-.94l-.36-2.54a.49.49 0 0 0-.48-.41h-3.84a.49.49 0 0 0-.48.41l-.36 2.54a7.1 7.1 0 0 0-1.62.94l-2.39-.96a.5.5 0 0 0-.59.22L2.74 8.87a.5.5 0 0 0 .12.61l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94l-2.03 1.58a.5.5 0 0 0-.12.61l1.92 3.32c.12.22.37.3.59.22l2.39-.96c.5.38 1.04.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.48-.41l.36-2.54c.58-.24 1.12-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32a.5.5 0 0 0-.12-.61l-2.03-1.58ZM12 15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>',
   };
   Object.entries(map).forEach(([sel, svg]) => { const el = $(sel); if (el) el.innerHTML = svg; });
   const catMap = { playlists: IC.catPlaylists, artists: IC.catArtists, albums: IC.catAlbums, songs: IC.catSongs };
   $$('[data-catic]').forEach(el => { el.innerHTML = catMap[el.dataset.catic] || ''; });
 }
 
+if ($('#installrow') && IS_PWA()) {
+  $('#installrow').hidden = true;
+}
 buildLiquidDisplacementMap();
 populateSidebarIcons();
 applyAppearance();

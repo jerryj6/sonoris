@@ -2,6 +2,7 @@ import Foundation
 import AppKit
 import ApplicationServices
 import CoreAudio
+import AudioToolbox
 import iTunesLibrary
 
 // MARK: - Models
@@ -127,6 +128,51 @@ final class MusicController: @unchecked Sendable {
 
     // MARK: - Poll
 
+    private static let fastHandlersScript = """
+    on playLibTrack(tid)
+        tell application "Music" to play (first track of library playlist 1 whose persistent ID is tid)
+    end playLibTrack
+
+    on playPlaylistTrack(pid, tid)
+        tell application "Music"
+            try
+                set pl to first playlist whose persistent ID is pid
+                play (first track of pl whose persistent ID is tid)
+            on error
+                play (first track of library playlist 1 whose persistent ID is tid)
+            end try
+        end tell
+    end playPlaylistTrack
+
+    on seekTo(sec)
+        tell application "Music" to set player position to sec
+    end seekTo
+
+    on setMusicSoundVolume(v)
+        tell application "Music" to set sound volume to v
+    end setMusicSoundVolume
+
+    on setFavCurrent(flag)
+        tell application "Music" to set favorited of current track to flag
+    end setFavCurrent
+
+    on setShuffleFlag(flag)
+        tell application "Music" to set shuffle enabled to flag
+    end setShuffleFlag
+
+    on setRepeatMode(modeInt)
+        tell application "Music"
+            if modeInt is 1 then
+                set song repeat to one
+            else if modeInt is 2 then
+                set song repeat to all
+            else
+                set song repeat to off
+            end if
+        end tell
+    end setRepeatMode
+    """
+
     private static let pollScript = """
     tell application "Music"
         set out to {}
@@ -139,16 +185,6 @@ final class MusicController: @unchecked Sendable {
             set pos to player position
         on error
             set pos to 0
-        end try
-        try
-            set vol to output volume of (get volume settings)
-        on error
-            set vol to 50
-        end try
-        try
-            set mt to output muted of (get volume settings)
-        on error
-            set mt to false
         end try
         try
             set sh to shuffle enabled
@@ -165,7 +201,7 @@ final class MusicController: @unchecked Sendable {
         on error
             set eqOn to false
         end try
-        set out to {s, pos, vol, mt, sh, rp, eqOn}
+        set out to {s, pos, sh, rp, eqOn}
         try
             set t to current track
             set g to ""
@@ -190,17 +226,94 @@ final class MusicController: @unchecked Sendable {
     end tell
     """
 
+    // MARK: - Sub-millisecond CoreAudio System Volume & Mute
+
+    private func defaultOutputDeviceID() -> AudioDeviceID {
+        var dev = AudioDeviceID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        _ = AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &dev)
+        return dev
+    }
+
+    func systemVolume() -> (volume: Int, muted: Bool)? {
+        let dev = defaultOutputDeviceID()
+        guard dev != AudioDeviceID(kAudioObjectUnknown) else { return nil }
+        var volAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwareServiceDeviceProperty_VirtualMainVolume,
+            mScope: kAudioDevicePropertyScopeOutput,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var vol: Float32 = 0
+        var volSize = UInt32(MemoryLayout<Float32>.size)
+        let volOK = AudioObjectGetPropertyData(dev, &volAddr, 0, nil, &volSize, &vol) == noErr
+        let pct = volOK ? max(0, min(100, Int((vol * 100.0).rounded()))) : 50
+
+        var muteAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyMute,
+            mScope: kAudioDevicePropertyScopeOutput,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var muted: UInt32 = 0
+        var muteSize = UInt32(MemoryLayout<UInt32>.size)
+        if AudioObjectGetPropertyData(dev, &muteAddr, 0, nil, &muteSize, &muted) != noErr {
+            muteAddr.mElement = 1
+            _ = AudioObjectGetPropertyData(dev, &muteAddr, 0, nil, &muteSize, &muted)
+        }
+        return (pct, muted != 0)
+    }
+
+    @discardableResult
+    func setSystemVolume(_ v: Int) -> Bool {
+        let dev = defaultOutputDeviceID()
+        guard dev != AudioDeviceID(kAudioObjectUnknown) else { return false }
+        let clamped = max(0, min(100, v))
+        var f = Float32(clamped) / 100.0
+        let size = UInt32(MemoryLayout<Float32>.size)
+        var volAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwareServiceDeviceProperty_VirtualMainVolume,
+            mScope: kAudioDevicePropertyScopeOutput,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        guard AudioObjectSetPropertyData(dev, &volAddr, 0, nil, size, &f) == noErr else { return false }
+        if clamped > 0 { _ = setSystemMute(false) }
+        return true
+    }
+
+    @discardableResult
+    func setSystemMute(_ m: Bool) -> Bool {
+        let dev = defaultOutputDeviceID()
+        guard dev != AudioDeviceID(kAudioObjectUnknown) else { return false }
+        var val: UInt32 = m ? 1 : 0
+        let size = UInt32(MemoryLayout<UInt32>.size)
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyMute,
+            mScope: kAudioDevicePropertyScopeOutput,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        if AudioObjectSetPropertyData(dev, &addr, 0, nil, size, &val) == noErr { return true }
+        addr.mElement = 1
+        return AudioObjectSetPropertyData(dev, &addr, 0, nil, size, &val) == noErr
+    }
+
     func poll() -> PlayerSnapshot {
+        let sysVol = systemVolume()
         guard isRunning() else {
             return PlayerSnapshot(connected: false, state: .stopped, position: 0,
-                                  volume: 0, mute: false, shuffle: false, repeat: .off,
+                                  volume: sysVol?.volume ?? 0, mute: sysVol?.muted ?? false,
+                                  shuffle: false, repeat: .off,
                                   track: nil, eqEnabled: false)
         }
         var snap = PlayerSnapshot(connected: true, state: .stopped, position: 0,
-                                  volume: 0, mute: false, shuffle: false, repeat: .off,
+                                  volume: sysVol?.volume ?? 0, mute: sysVol?.muted ?? false,
+                                  shuffle: false, repeat: .off,
                                   track: nil, eqEnabled: false)
         do {
-            let d = try `as`.executeBackground(Self.pollScript, cacheable: true)
+            let d = try `as`.executeBackground(Self.pollScript, cacheable: true, label: "as.poll")
             if let s = d.stringValue, s == "stopped" {
                 snap.state = .stopped; snap.connected = true
                 return snap
@@ -214,30 +327,28 @@ final class MusicController: @unchecked Sendable {
             default: snap.state = .stopped
             }
             snap.position = AppleScript.double(d, at: 2) ?? 0
-            snap.volume = AppleScript.int(d, at: 3) ?? 0
-            snap.mute = AppleScript.bool(d, at: 4) ?? false
-            snap.shuffle = AppleScript.bool(d, at: 5) ?? false
-            switch AppleScript.osTypeString(AppleScript.code(d, at: 6) ?? 0) {
+            snap.shuffle = AppleScript.bool(d, at: 3) ?? false
+            switch AppleScript.osTypeString(AppleScript.code(d, at: 4) ?? 0) {
             case "kRp1": snap.repeat = .one
             case "kAll": snap.repeat = .all
             default: snap.repeat = .off
             }
-            snap.eqEnabled = AppleScript.bool(d, at: 7) ?? false
+            snap.eqEnabled = AppleScript.bool(d, at: 5) ?? false
 
-            let tid = AppleScript.string(d, at: 8) ?? ""
+            let tid = AppleScript.string(d, at: 6) ?? ""
             if !tid.isEmpty {
                 snap.track = Track(
                     id: tid,
-                    playlistID: AppleScript.string(d, at: 17) ?? "",
-                    name: AppleScript.string(d, at: 9) ?? "",
-                    artist: AppleScript.string(d, at: 10) ?? "",
-                    album: AppleScript.string(d, at: 11) ?? "",
-                    albumArtist: AppleScript.string(d, at: 12) ?? "",
-                    genre: AppleScript.string(d, at: 16) ?? "",
-                    duration: AppleScript.double(d, at: 13) ?? 0,
-                    trackNumber: AppleScript.int(d, at: 14) ?? 0,
-                    discNumber: AppleScript.int(d, at: 15) ?? 0,
-                    favorited: AppleScript.bool(d, at: 18) ?? false)
+                    playlistID: AppleScript.string(d, at: 15) ?? "",
+                    name: AppleScript.string(d, at: 7) ?? "",
+                    artist: AppleScript.string(d, at: 8) ?? "",
+                    album: AppleScript.string(d, at: 9) ?? "",
+                    albumArtist: AppleScript.string(d, at: 10) ?? "",
+                    genre: AppleScript.string(d, at: 14) ?? "",
+                    duration: AppleScript.double(d, at: 11) ?? 0,
+                    trackNumber: AppleScript.int(d, at: 12) ?? 0,
+                    discNumber: AppleScript.int(d, at: 13) ?? 0,
+                    favorited: AppleScript.bool(d, at: 16) ?? false)
             }
         } catch {
             snap.connected = false
@@ -256,19 +367,29 @@ final class MusicController: @unchecked Sendable {
     func previous() throws { try tell("previous track", cacheable: true) }
     func play() throws { try tell("play", cacheable: true) }
     func pause() throws { try tell("pause", cacheable: true) }
-    func seek(_ seconds: Double) throws { try tell("set player position to \(max(0, seconds))") }
+    func seek(_ seconds: Double) throws {
+        let s = max(0, seconds)
+        _ = try `as`.callHandler("seekTo", args: [NSAppleEventDescriptor(double: s)], inSource: Self.fastHandlersScript, priority: true)
+    }
     func setVolume(_ v: Int) throws {
         let clamped = max(0, min(100, v))
+        if setSystemVolume(clamped) {
+            return
+        }
         let unmute = clamped > 0 ? " without output muted" : ""
-        _ = try `as`.execute("""
-        set volume output volume \(clamped)\(unmute)
-        tell application "Music" to set sound volume to 100
-        """)
+        _ = try `as`.execute("set volume output volume \(clamped)\(unmute)", label: "as.setVolume")
+    }
+    func setMusicSoundVolume(_ v: Int) throws {
+        let clamped = max(0, min(100, v))
+        _ = try `as`.callHandler("setMusicSoundVolume", args: [NSAppleEventDescriptor(int32: Int32(clamped))], inSource: Self.fastHandlersScript, priority: false)
     }
     func setMute(_ m: Bool) throws {
-        _ = try `as`.execute("set volume \(m ? "with" : "without") output muted")
+        if setSystemMute(m) { return }
+        _ = try `as`.execute("set volume \(m ? "with" : "without") output muted", label: "as.setMute")
     }
-    func setFavorite(_ f: Bool) throws { try tell("set favorited of current track to \(f)") }
+    func setFavorite(_ f: Bool) throws {
+        _ = try `as`.callHandler("setFavCurrent", args: [NSAppleEventDescriptor(boolean: f)], inSource: Self.fastHandlersScript, priority: true)
+    }
 
     func setFavorite(trackID: String, inPlaylist playlistID: String, _ f: Bool) throws {
         let safeID = trackID.replacingOccurrences(of: "\"", with: "")
@@ -280,33 +401,37 @@ final class MusicController: @unchecked Sendable {
         }
     }
 
-    func setShuffle(_ s: Bool) throws { try tell("set shuffle enabled to \(s)") }
+    func setShuffle(_ s: Bool) throws {
+        _ = try `as`.callHandler("setShuffleFlag", args: [NSAppleEventDescriptor(boolean: s)], inSource: Self.fastHandlersScript, priority: true)
+    }
 
     func setRepeat(_ r: RepeatMode) throws {
-        let code: String
+        let modeInt: Int32
         switch r {
-        case .off: code = "«constant eRptkRpO»"
-        case .one: code = "«constant eRptkRp1»"
-        case .all: code = "«constant eRptkAll»"
+        case .off: modeInt = 0
+        case .one: modeInt = 1
+        case .all: modeInt = 2
         }
-        try tell("set song repeat to \(code)")
+        _ = try `as`.callHandler("setRepeatMode", args: [NSAppleEventDescriptor(int32: modeInt)], inSource: Self.fastHandlersScript, priority: true)
     }
 
     func playTrack(id: String, inPlaylist playlistID: String) throws {
         let safeID = id.replacingOccurrences(of: "\"", with: "")
         if playlistID == "library" || playlistID.isEmpty {
-            try tell("play (first track of library playlist 1 whose persistent ID is \"\(safeID)\")")
+            _ = try `as`.callHandler(
+                "playLibTrack",
+                args: [NSAppleEventDescriptor(string: safeID)],
+                inSource: Self.fastHandlersScript,
+                priority: true
+            )
         } else {
             let safeP = playlistID.replacingOccurrences(of: "\"", with: "")
-            do {
-                try tell("""
-                set pl to first playlist whose persistent ID is "\(safeP)"
-                play (first track of pl whose persistent ID is "\(safeID)")
-                """)
-            } catch {
-                // Fallback: search library playlist 1 if playlist reference moved
-                try tell("play (first track of library playlist 1 whose persistent ID is \"\(safeID)\")")
-            }
+            _ = try `as`.callHandler(
+                "playPlaylistTrack",
+                args: [NSAppleEventDescriptor(string: safeP), NSAppleEventDescriptor(string: safeID)],
+                inSource: Self.fastHandlersScript,
+                priority: true
+            )
         }
     }
 

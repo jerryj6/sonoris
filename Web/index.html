@@ -167,8 +167,20 @@
             <p>Search your library, playlists, and the Apple Music catalog.</p>
             <div id="searchrecent" class="recent-chips" hidden></div>
           </div>
+          <div id="searchplwrap" hidden>
+            <div class="sechead">Playlists</div>
+            <div id="searchpl" class="rows grouped-card"></div>
+          </div>
+          <div id="searchartwrap" hidden>
+            <div class="sechead">Artists</div>
+            <div id="searchart" class="rows grouped-card"></div>
+          </div>
+          <div id="searchalbwrap" hidden>
+            <div class="sechead">Albums</div>
+            <div id="searchalb" class="h-strip"></div>
+          </div>
           <div id="searchlocalwrap" hidden>
-            <div class="sechead">In Your Library</div>
+            <div class="sechead">Songs</div>
             <div id="searchlocal" class="rows grouped-card"></div>
           </div>
           <div id="searchcatwrap" hidden>
@@ -275,6 +287,23 @@
           <div class="sechead">Playback Output</div>
           <div class="grouped-card settings-card" id="airplaysettings"></div>
 
+          <div class="sechead">Song Transitions</div>
+          <div class="grouped-card settings-card">
+            <div class="set-row">
+              <span class="set-lab">Transition</span>
+              <div class="seg" id="automixseg">
+                <div class="seg-thumb"></div>
+                <button type="button" data-am="off">Off</button>
+                <button type="button" data-am="crossfade">Fade</button>
+                <button type="button" data-am="automix">AutoMix</button>
+              </div>
+            </div>
+            <div class="set-row col" id="crossfaderow" hidden>
+              <div class="tuner-head"><span class="set-lab">Crossfade Duration</span><span class="tuner-val" id="crossfadeval">6 s</span></div>
+              <input type="range" id="crossfadesec" min="2" max="12" step="1" value="6" aria-label="Crossfade duration">
+            </div>
+          </div>
+
           <div class="sechead">Home Screen</div>
           <div class="grouped-card settings-card" id="homeeditorlist"></div>
 
@@ -303,9 +332,12 @@
               </div>
               <button type="button" class="pill-btn sm destructive" id="unpairbtn">Unpair</button>
             </div>
-            <div class="set-row set-row-col">
+            <div class="set-row set-row-col" id="installrow">
               <details class="install-guide">
-                <summary>Install on iPhone</summary>
+                <summary>
+                  <span>Install on iPhone</span>
+                  <svg class="install-chev" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M9 5l7 7-7 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                </summary>
                 <ol>
                   <li>Open this Sonoris URL in <strong>Safari</strong> on your iPhone (same Wi-Fi or Tailscale).</li>
                   <li>Tap the <strong>Share</strong> icon, then choose <strong>Add to Home Screen</strong>.</li>
@@ -346,7 +378,7 @@
         <span>EQ</span>
       </button>
       <button data-tab="settings">
-        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 3.5v2.2M12 18.3v2.2M3.5 12h2.2M18.3 12h2.2M6 6l1.6 1.6M16.4 16.4 18 18M18 6l-1.6 1.6M7.6 16.4 6 18" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        <svg viewBox="0 0 24 24"><path d="M19.14 12.94c.04-.31.06-.63.06-.94s-.02-.63-.06-.94l2.03-1.58a.5.5 0 0 0 .12-.61l-1.92-3.32a.5.5 0 0 0-.59-.22l-2.39.96a7.1 7.1 0 0 0-1.62-.94l-.36-2.54a.49.49 0 0 0-.48-.41h-3.84a.49.49 0 0 0-.48.41l-.36 2.54a7.1 7.1 0 0 0-1.62.94l-2.39-.96a.5.5 0 0 0-.59.22L2.74 8.87a.5.5 0 0 0 .12.61l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94l-2.03 1.58a.5.5 0 0 0-.12.61l1.92 3.32c.12.22.37.3.59.22l2.39-.96c.5.38 1.04.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.48-.41l.36-2.54c.58-.24 1.12-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32a.5.5 0 0 0-.12-.61l-2.03-1.58ZM12 15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
         <span>Settings</span>
       </button>
     </nav>
@@ -406,6 +438,7 @@
         <div class="q-toggles">
           <button id="qshuffle" class="glass-circle sm q-toggle" aria-label="Shuffle"><svg viewBox="0 0 24 24" width="20" height="20"><path d="M3 7h4l10 10h4m0 0-2.5-2.5M21 17l-2.5 2.5M3 17h4l2.5-2.5M13.5 9.5 17 6h4m0 0-2.5-2.5M21 6l-2.5 2.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
           <button id="qrepeat" class="glass-circle sm q-toggle" aria-label="Repeat"><svg viewBox="0 0 24 24" width="20" height="20"><path d="M17 4l3 3-3 3M7 20l-3-3 3-3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M20 7H8a4 4 0 0 0-4 4v1M4 17h12a4 4 0 0 0 4-4v-1" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><text id="nprepeat1" x="9.4" y="14.6" font-size="7" fill="currentColor" style="display:none">1</text></svg></button>
+          <button id="qautomix" class="glass-circle sm q-toggle" aria-label="AutoMix / Crossfade" title="AutoMix / Crossfade"><svg viewBox="0 0 24 24" width="19" height="19"><path d="M18.178 8c5.096 0 5.096 8 0 8-5.095 0-7.133-8-12.739-8-4.585 0-4.585 8 0 8 5.606 0 7.644-8 12.74-8Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
         </div>
       </header>
       <div class="q-sub" id="qsource"></div>

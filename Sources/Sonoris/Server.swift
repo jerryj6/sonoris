@@ -256,8 +256,42 @@ final class RelayServer: @unchecked Sendable {
             }
             let demo = await core.isDemoMode
             let perm = AudioStreamer.hasPermission() || demo
-            let clients = AudioStreamer.shared.activeClientCount
-            return jsonResponse("{\"active\":\(clients > 0),\"clients\":\(clients),\"permissionOK\":\(perm),\"format\":\"48 kHz / 24-bit Lossless WAV\",\"bitrateKbps\":2304}")
+            var st = AudioStreamer.shared.stats()
+            st["permissionOK"] = perm
+            let data = (try? JSONSerialization.data(withJSONObject: st)) ?? Data("{\"active\":false}".utf8)
+            return jsonResponse(String(data: data, encoding: .utf8) ?? "{\"active\":false}")
+
+        case "/api/queue/clear":
+            await core.clearQueue()
+            return jsonResponse("{\"ok\":true}")
+
+        case "/api/automix":
+            if req.method == .POST {
+                let body = try await req.bodyData
+                if let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any] {
+                    let mode = obj["mode"] as? String
+                    let seconds = (obj["seconds"] as? NSNumber)?.intValue
+                    return jsonResponse(await core.setAutoMix(mode: mode, seconds: seconds))
+                }
+            }
+            return jsonResponse(await core.autoMixJSON())
+
+        case "/api/perf":
+            let payload: [String: Any] = [
+                "appleScript": PerfMetrics.shared.snapshotDict(),
+                "audioStream": AudioStreamer.shared.stats()
+            ]
+            let data = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data("{}".utf8)
+            return jsonResponse(String(data: data, encoding: .utf8) ?? "{}")
+
+        case "/ws-audio":
+            let demo = await core.isDemoMode
+            let wsHandler = WebSocketHTTPHandler(
+                handler: MessageFrameWSHandler(
+                    handler: AudioStreamWSHandler(demoMode: demo)
+                )
+            )
+            return try await wsHandler.handleRequest(req)
 
         case "/stream":
             let demo = await core.isDemoMode
@@ -392,5 +426,27 @@ struct RelayWSHandler: WSMessageHandler {
             cont.finish()
         }
         return stream
+    }
+}
+
+struct AudioStreamWSHandler: WSMessageHandler {
+    let demoMode: Bool
+
+    func makeMessages(for client: AsyncStream<WSMessage>) async throws -> AsyncStream<WSMessage> {
+        let (outStream, outCont) = AsyncStream<WSMessage>.makeStream(bufferingPolicy: .bufferingNewest(32))
+        let sub = AudioStreamer.shared.subscribePCM16(demoMode: demoMode)
+        Task {
+            let pumpTask = Task {
+                for await pkt in sub.stream {
+                    outCont.yield(.data(pkt))
+                }
+                outCont.finish()
+            }
+            for await _ in client { }
+            pumpTask.cancel()
+            AudioStreamer.shared.unsubscribe(sub.id)
+            outCont.finish()
+        }
+        return outStream
     }
 }
