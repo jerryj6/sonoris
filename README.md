@@ -1,7 +1,7 @@
 <div align="center">
   <img src="assets/AppIcon.png" width="88" height="88" alt="Sonoris app icon">
   <h1>Sonoris</h1>
-  <p><strong>Hands-off Apple Music remote, unified queue, Smart Auto-EQ, and 384 kbps live audio streaming for macOS — served as a Liquid Glass iOS PWA.</strong></p>
+  <p><strong>Hands-off Apple Music remote, unified queue, Smart Auto-EQ, and 384 kbps live audio streaming for macOS.</strong></p>
 
   <p>
     <img src="https://img.shields.io/github/v/release/jerryj6/sonoris?style=flat-square&color=FC3C44&label=Release" alt="Release">
@@ -32,19 +32,19 @@
 </p>
 
 <p align="center">
-  <sub>Actual browser captures at a 390 × 844 CSS-pixel mobile viewport running in <code>--demo</code> fixture mode, not device mockups. <a href="docs/screenshots/pairing.png">Pairing gate screenshot</a>.</sub>
+  <sub>Live captures at 390 × 844 in <code>--demo</code> mode, not device mockups. <a href="docs/screenshots/pairing.png">Pairing gate</a>.</sub>
 </p>
 
 ## What it does
 
-Sonoris sits in your macOS menu bar and hosts a gzipped HTTP + bidirectional WebSocket server on `:7777` so your iPhone, iPad, or desktop browser over **Wi-Fi**, **Bonjour (`.local`)**, or **Tailscale** can control `Music.app` across the room in under 100 ms.
+Sonoris lives in your macOS menu bar and hosts a gzipped HTTP + WebSocket remote on `:7777` over **Wi-Fi**, **Bonjour (`.local`)**, or **Tailscale** — giving any iPhone, iPad, or desktop browser sub-100 ms control of `Music.app`.
 
 | Surface | Capabilities |
 | --- | --- |
-| **Mac Host** | Guided Setup window (Automation, Accessibility & Screen Recording checks, zero-subprocess network picker, QR + 6-digit PIN, Copy Access Key, Launch at login), Connected Devices panel, Now Playing overview |
-| **Library & Search** | Fast `ITLibrary` indexing with deduplicated `tracks[tid]` payload, `Library` vs `All + Playlists` scope, custom playlist covers + 2×2 mosaics, Favorites strip, chunked `Songs` list, unified search across playlists, artists, albums, songs & Apple Music catalog |
-| **Queue & Transitions** | Unified queue with Play Next / Play Last, drag-to-reorder, Clear Queue, Shuffle/Repeat, and genre-aware AutoMix or 2–12 s Crossfade transitions |
-| **Liquid Glass PWA** | Floating morphing pill tab bar with draggable refractive lens, progressive-blur headers, mini-player progress hairline, desktop 2-column Now Playing with demand-driven WebGL sliders, full hex + spectrum accent color picker (`--accent-ink`), keyboard shortcuts, and 1-click device removal |
+| **Mac Host** | Guided Setup window (permissions, network URLs, QR + 6-digit PIN, access key, launch at login), Connected Devices, and Now Playing |
+| **Library & Search** | Fast `ITLibrary` indexing, `Library` vs `All + Playlists` scope, custom playlist covers + 2×2 mosaics, Favorites strip, chunked `Songs` list, and unified search across playlists, artists, albums, songs & Apple Music catalog |
+| **Queue & Transitions** | Unified queue with Play Next / Play Last, drag-to-reorder, Clear Queue, Shuffle/Repeat, and genre-aware AutoMix or 2–12 s Crossfade |
+| **Web Remote (PWA)** | Floating morphing pill tab bar with draggable refractive lens, progressive-blur headers, mini-player progress hairline, desktop 2-column Now Playing with demand-driven WebGL sliders, hex + spectrum accent picker, keyboard shortcuts, and 1-click device removal |
 
 ## Permissions & Scope Notes
 
@@ -53,7 +53,7 @@ Sonoris sits in your macOS menu bar and hosts a gzipped HTTP + bidirectional Web
 > - **Accessibility** — required only for unowned Apple Music catalog actions (`Play`, `Play Next`, `Add to Library`) and EQ power toggle.
 > - **Screen & System Audio Recording** — required only for live audio restreaming (`/ws-audio` and `/stream`).
 > - **Local Network (macOS 15+)** — allow Sonoris under **System Settings → Privacy & Security → Local Network** if your phone cannot reach `:7777` on Wi-Fi.
-> - **iPhone Home Screen PWA** — tap **Share → Add to Home Screen** in Safari *before* pairing so standalone storage only prompts once (a 2-minute PIN grace window also covers back-to-back Safari + PWA pairing).
+> - **iPhone Home Screen PWA** — tap **Share → Add to Home Screen** in Safari *before* pairing so standalone storage only prompts once (2-min PIN grace window covers Safari + PWA setup).
 > - **Ad-hoc signed releases** — CI builds are not notarized. On first launch, right-click `Sonoris.app` → **Open** (or `xattr -dr com.apple.quarantine /Applications/Sonoris.app`).
 
 ## Quick Start
@@ -118,15 +118,15 @@ flowchart LR
 
 ### Measured Performance & Footprint
 
-- **Codebase:** `4,973` total LOC across Swift, Web, and tools (cut **51.6%** from the `10,273` LOC baseline with zero feature or visual downgrade).
+- **Codebase:** `~5,000` LOC across Swift, Web, and tools.
 - **Cold-load payload:** `GET /` (inlined HTML+CSS+JS) compresses from `153.8 KB` to **`41.4 KB` gzip** (`-73.1%`), with `304 Not Modified` on warm reloads.
-- **Library caching:** Deduplicated `tracks[tid]` JSON with `ETag`/`304` and WebSocket `hello.libVer` skip avoids re-downloading the library on reconnect.
-- **Real-time control:** Bidirectional `/ws` `cmd` frames deliver optimistic state deltas (`hasQ=false` when queue is unchanged) with sub-15 ms localhost command RTT.
+- **Library caching:** Deduplicated JSON with `ETag`/`304` and WebSocket `hello.libVer` skip avoids re-downloading the library on reconnect.
+- **Real-time control:** Bidirectional `/ws` `cmd` frames deliver optimistic delta state pushes (skipping unchanged queues) with sub-15 ms localhost RTT.
 - **Audio streaming:** `/ws-audio` sends 4:1 stereo IMA-ADPCM (`972 B` / 20 ms = **`384 kbps`**, `-74.7%` bandwidth vs uncompressed 16-bit PCM).
 
 ## Smart Auto-EQ
 
-Sonoris replaces `Music.app`'s built-in presets with **22 headroom-compensated 10-band curves** (`32 Hz` – `16 kHz`) across Rock, Metal, Indie, Pop, Hip-Hop/808, R&B, House, Drum & Bass, Ambient/Lo-Fi, Jazz, Classical, Folk, Country, Funk/Disco, Reggae/Dub, Latin/Afrobeats, Spoken Word, and Late Night listening. On each track change, `SmartEQEngine` scores local genre tags, title/album cues, cached iTunes Search `primaryGenreName` enrichment, and artist priors — writing silently to `Music.app`'s `Manual` EQ preset without flashing the Equalizer window.
+Sonoris replaces `Music.app`'s built-in presets with **22 headroom-compensated 10-band curves** (`32 Hz` – `16 kHz`). On each track change, `SmartEQEngine` scores local genre tags, title/album cues, cached iTunes Search genre enrichment, and artist priors — writing silently to `Music.app`'s `Manual` EQ preset without flashing the Equalizer window.
 
 ## Audio Streaming
 

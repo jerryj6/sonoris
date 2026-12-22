@@ -58,7 +58,7 @@
     <div class="auth-logo"><img src="/icon-192.png" width="68" height="68" alt="Sonoris"></div>
     <h1>Sonoris</h1>
     <p id="authmsg">Enter the 6-digit pairing PIN from the Sonoris menu bar app on your Mac, or paste an access key.</p>
-    <div class="auth-tip">On iPhone? Tap <strong>Share → Add to Home Screen</strong> before pairing so you only sign in once.</div>
+    <div class="auth-tip">On iPhone? Tap <strong>Share → Add to Home Screen</strong> first to pair once.</div>
     <div class="seg auth-seg" id="authmode"><div class="seg-thumb"></div><button type="button" data-mode="pin" class="on">6-Digit PIN</button><button type="button" data-mode="key">Access Key</button></div>
     <form id="authform">
       <input id="authkey" type="text" inputmode="numeric" maxlength="64" placeholder="6-digit pairing PIN" autocomplete="off" autocapitalize="none" spellcheck="false">
@@ -126,9 +126,9 @@
             <div class="auto-eq-active"><span class="badge-pill" id="eqactivebadge">Harman Balanced</span><span class="auto-eq-note" id="eqactivedesc"></span></div>
           </div>
           <div class="grouped-card eq-panel">
-            <div class="eq-toolbar"><button type="button" class="pill-btn sm" id="eqflatten">Flatten</button><button type="button" class="pill-btn sm tinted" id="eqrematch">Match Track</button></div>
-            <svg id="eqgraph" viewBox="0 0 360 110" preserveAspectRatio="none" aria-label="EQ curve"></svg>
-            <div class="eq-pre"><span class="eq-pre-lab">Preamp</span><input type="range" id="eqpreamp" min="-12" max="12" step="0.5" value="0" aria-label="Preamp"><span class="eq-pre-val" id="eqpreampv">0.0 dB</span></div>
+            <div class="eq-toolbar"><span class="eq-panel-lab">10-Band Curve <b>±12 dB</b></span><div><button type="button" class="pill-btn sm" id="eqflatten">Flatten</button> <button type="button" class="pill-btn sm tinted" id="eqrematch">Match Track</button></div></div>
+            <svg id="eqgraph" viewBox="0 0 360 124" aria-label="EQ curve"></svg>
+            <div class="eq-pre"><span class="eq-pre-lab">Preamp</span><input type="range" class="eq-bipolar" id="eqpreamp" min="-12" max="12" step="0.5" value="0" aria-label="Preamp"><span class="eq-pre-val" id="eqpreampv">0.0 dB</span></div>
             <div class="eq-bands" id="eqbands"></div>
           </div>
           <div class="sechead">Curated Profiles <span class="sec-count" id="eqcount">22</span></div>
@@ -179,7 +179,7 @@
     </main>
 
     <div id="minibar" class="glass-regular" hidden>
-      <div class="mini-art"><img id="miniart" alt=""><span id="mininote"><svg width="19" height="19"><use href="#i-note"/></svg></span></div>
+      <div class="mini-art"><img id="miniart" alt=""><span id="mininote" class="show"><svg width="19" height="19"><use href="#i-note"/></svg></span></div>
       <div class="mini-meta"><div class="mini-title" id="minititle">Not Playing</div><div class="mini-sub" id="minisub"></div></div>
       <button class="mini-btn" id="minipp" aria-label="Play or Pause"><svg><use href="#i-play"/></svg></button>
       <button class="mini-btn" id="mininext" aria-label="Next"><svg><use href="#i-next"/></svg></button>
@@ -191,6 +191,7 @@
   <div id="npsheet">
     <div id="npbg"></div>
     <div class="np-inner">
+      <div class="np-grabber" aria-hidden="true"></div>
       <div class="np-top"><button id="npcollapse" class="glass-circle sm" aria-label="Close"><svg viewBox="0 0 24 24" width="20" height="20"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button><button id="npeqpill" class="glass-pill-btn sm" hidden></button></div>
       <div class="np-col-art"><div class="np-artwrap"><img id="npart" alt=""><div id="npartph"><svg width="64" height="64"><use href="#i-note"/></svg></div></div></div>
       <div class="np-col-ctrl">
@@ -262,8 +263,8 @@
   <audio id="liveaudio" playsinline preload="none"></audio>
   <div class="scroll-scrim-bottom" aria-hidden="true"></div>
   <div id="connbar" class="glass-regular" hidden><span class="spin"></span><span id="conntext">Connecting…</span></div>
-  <div id="toast" class="glass-regular" hidden></div>
 </div>
+<div id="toast" class="glass-regular" hidden></div>
 <script src="/app.js"></script>
 </body>
 </html>

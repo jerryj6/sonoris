@@ -897,14 +897,23 @@ final class RelayCore: ObservableObject {
     }
 
     func sizedArtwork(trackID: String, playlist: String, width: Int) async -> Data? {
-        if isDemoMode { return Self.demoArt(seed: trackID, size: min(600, max(96, width))) }
         let w = [96, 160, 300, 600, 1200].first(where: { $0 >= width }) ?? 600
-        let cacheKey = (trackID == "__playlist__" ? "pl|\(playlist)|\(w)" : "tr|\(trackID)|\(w)")
+        let cacheKey = isDemoMode ? "demo|\(trackID)|\(w)" : (trackID == "__playlist__" ? "pl|\(playlist)|\(w)" : "tr|\(trackID)|\(w)")
         if negArtKeys.contains(cacheKey) { return nil }
         let nsKey = cacheKey as NSString
         if let hit = artCache.object(forKey: nsKey) { return hit as Data }
         let file = artDir.appendingPathComponent("\(Gzip.fnv1aHex(cacheKey)).jpg")
         if let d = try? Data(contentsOf: file) { artCache.setObject(d as NSData, forKey: nsKey); return d }
+
+        if isDemoMode {
+            let tid = trackID == "__playlist__" ? (playlists.first { $0.i == playlist }?.t.first ?? trackID) : trackID
+            if let s = Self.demoArtURLs[tid]?.replacingOccurrences(of: "600x600bb", with: "\(min(w, 600))x\(min(w, 600))bb"),
+               let u = URL(string: s), let (bytes, _) = try? await URLSession.shared.data(from: u),
+               let jpg = Self.jpegThumbnail(from: bytes, maxDim: w) {
+                artCache.setObject(jpg as NSData, forKey: nsKey); try? jpg.write(to: file, options: .atomic); return jpg
+            }
+            return Self.demoArt(seed: tid, size: min(600, max(96, w)))
+        }
 
         var raw: Data?
         if trackID == "__playlist__" {
@@ -954,67 +963,60 @@ final class RelayCore: ObservableObject {
         return CGImageDestinationFinalize(dest) ? (out as Data) : nil
     }
 
-    // MARK: - Demo Fixtures
+    // MARK: - Demo Fixtures (Verified Pop Catalog)
+
+    private static let demoArtURLs: [String: String] = [
+        "1538003843": "https://is1-ssl.mzstatic.com/image/thumb/Music116/v4/6c/11/d6/6c11d681-aa3a-d59e-4c2e-f77e181026ab/190295092665.jpg/600x600bb.jpg",
+        "1505683988": "https://is1-ssl.mzstatic.com/image/thumb/Music125/v4/03/e1/67/03e167d6-ee05-eb32-55e9-c5040f55a8bf/20UMGIM21166.rgb.jpg/600x600bb.jpg",
+        "1752214923": "https://is1-ssl.mzstatic.com/image/thumb/Music221/v4/a1/1c/ca/a11ccab6-7d4c-e041-d028-998bcebeb709/24UMGIM61704.rgb.jpg/600x600bb.jpg",
+        "1739659142": "https://is1-ssl.mzstatic.com/image/thumb/Music211/v4/92/9f/69/929f69f1-9977-3a44-d674-11f70c852d1b/24UMGIM36186.rgb.jpg/600x600bb.jpg",
+        "1657869393": "https://is1-ssl.mzstatic.com/image/thumb/Music122/v4/bd/3b/a9/bd3ba9fb-9609-144f-bcfe-ead67b5f6ab3/196589564931.jpg/600x600bb.jpg",
+        "1468058171": "https://is1-ssl.mzstatic.com/image/thumb/Music125/v4/49/3d/ab/493dab54-f920-9043-6181-80993b8116c9/19UMGIM53909.rgb.jpg/600x600bb.jpg",
+        "1615585008": "https://is1-ssl.mzstatic.com/image/thumb/Music126/v4/2a/19/fb/2a19fb85-2f70-9e44-f2a9-82abe679b88e/886449990061.jpg/600x600bb.jpg",
+        "1146195714": "https://is1-ssl.mzstatic.com/image/thumb/Music115/v4/bb/45/68/bb4568f3-68cd-619d-fbcb-4e179916545d/BlondCover-Final.jpg/600x600bb.jpg",
+        "697195462":  "https://is1-ssl.mzstatic.com/image/thumb/Music221/v4/fd/4a/77/fd4a77db-0ebc-d043-41a2-f32fa1bb0fb4/dj.qrikkdwj.jpg/600x600bb.jpg",
+        "1440870375": "https://is1-ssl.mzstatic.com/image/thumb/Music115/v4/b5/92/bb/b592bb72-52e3-e756-9b26-9f56d08f47ab/16UMGIM67864.rgb.jpg/600x600bb.jpg"
+    ]
 
     private func loadDemoLibrary() {
         let demo: [(String, String, String, String, String, Double, Int, Int)] = [
-            ("DEMO0001", "Neon Horizon", "Kora Synth", "Night Drive", "Electronic", 214, 1, 2026),
-            ("DEMO0002", "Glass Tide", "Kora Synth", "Night Drive", "Ambient", 248, 2, 2026),
-            ("DEMO0003", "Velvet Dusk", "The Harbor Trio", "Blue Hour", "Jazz", 282, 1, 2025),
-            ("DEMO0004", "Cedar Rain", "Maya Lin", "Still Water", "Acoustic", 196, 1, 2025),
-            ("DEMO0005", "Copper Wire", "Iron Static", "High Voltage", "Rock", 229, 1, 2024),
-            ("DEMO0006", "Subzero 808", "T. Morales", "Concrete", "Hip-Hop/Rap", 184, 1, 2026),
-            ("DEMO0007", "Nocturne in E", "Chamber Collective", "Evening Works", "Classical", 312, 1, 2023),
-            ("DEMO0008", "Sunburst", "Solis & Co", "Golden Era", "Funk", 206, 1, 2026)
+            ("1538003843", "Levitating", "Dua Lipa", "Future Nostalgia", "Pop", 203.8, 5, 2020),
+            ("1505683988", "Blinding Lights", "The Weeknd", "After Hours (Deluxe)", "R&B/Soul", 200.0, 9, 2019),
+            ("1752214923", "Espresso", "Sabrina Carpenter", "Short n' Sweet", "Pop", 175.5, 7, 2024),
+            ("1739659142", "BIRDS OF A FEATHER", "Billie Eilish", "HIT ME HARD AND SOFT", "Alternative", 210.4, 4, 2024),
+            ("1657869393", "Kill Bill", "SZA", "SOS", "R&B/Soul", 153.9, 2, 2022),
+            ("1468058171", "Cruel Summer", "Taylor Swift", "Lover", "Pop", 178.4, 2, 2019),
+            ("1615585008", "As It Was", "Harry Styles", "Harry's House", "Pop", 167.3, 4, 2022),
+            ("1146195714", "Pink + White", "Frank Ocean", "Blonde", "Pop", 184.5, 3, 2016),
+            ("697195462", "One More Time", "Daft Punk", "Discovery", "Dance", 320.4, 1, 2000),
+            ("1440870375", "Starboy (feat. Daft Punk)", "The Weeknd", "Starboy", "R&B/Soul", 230.5, 1, 2016)
         ]
         let now = Date().timeIntervalSince1970
         tracks = [:]; libOrder = []
-        for (i, row) in demo.enumerated() {
-            tracks[row.0] = TrackMeta(i: row.0, n: row.1, a: row.2, al: row.3, aa: row.2, d: row.5, tn: row.6, dn: 1, y: row.7, g: row.4, da: now - Double(i * 3600))
-            libOrder.append(row.0)
+        for (i, r) in demo.enumerated() {
+            tracks[r.0] = TrackMeta(i: r.0, n: r.1, a: r.2, al: r.3, aa: r.2, d: r.5, tn: r.6, dn: 1, y: r.7, g: r.4, da: now - Double(i * 3600))
+            libOrder.append(r.0)
         }
         playlists = [
-            PlaylistMeta(i: "DEMOPL01", n: "Favorite Songs", t: ["DEMO0001","DEMO0003","DEMO0004","DEMO0006"], s: true, ca: true),
-            PlaylistMeta(i: "DEMOPL02", n: "Late Night Focus", t: ["DEMO0002","DEMO0003","DEMO0007","DEMO0001"], s: false, ca: false)
+            PlaylistMeta(i: "DEMOPL01", n: "Favorite Songs", t: ["1538003843","1505683988","1752214923","1739659142","1657869393","1468058171"], s: true, ca: false),
+            PlaylistMeta(i: "DEMOPL02", n: "Pop Essentials", t: ["1538003843","1615585008","1146195714","697195462","1440870375"], s: false, ca: false)
         ]
-        libraryCount = libOrder.count; playlistCount = playlists.count
-        let payload: [String: Any] = [
-            "tracks": (try? JSONSerialization.jsonObject(with: JSONEncoder().encode(tracks))) ?? [:],
-            "library": libOrder,
-            "playlists": (try? JSONSerialization.jsonObject(with: JSONEncoder().encode(playlists))) ?? [],
-            "ver": "demo-v1"
-        ]
-        libVer = "demo-v1"
+        libraryCount = libOrder.count; playlistCount = playlists.count; libVer = "demo-v2"
+        let payload: [String: Any] = ["tracks": (try? JSONSerialization.jsonObject(with: JSONEncoder().encode(tracks))) ?? [:], "library": libOrder, "playlists": (try? JSONSerialization.jsonObject(with: JSONEncoder().encode(playlists))) ?? [], "ver": libVer]
         if let raw = try? JSONSerialization.data(withJSONObject: payload) { cachedLibRaw = raw; cachedLibGzip = Gzip.compress(raw) }
-        snapshot = PlayerSnapshot(connected: true, state: .playing, position: 74, volume: 68, mute: false, shuffle: false, repeat: .off,
-                                  track: Track(id: "DEMO0001", playlistID: "library", name: "Neon Horizon", artist: "Kora Synth", album: "Night Drive", albumArtist: "Kora Synth", genre: "Electronic", duration: 214, trackNumber: 1, discNumber: 1, favorited: true), eqEnabled: true)
-        queue = PlayQueue(label: "Night Drive", ids: libOrder.map { "library|\($0)" }, index: 0, active: true)
-        eq = EQState(enabled: true, preamp: -5.0, bands: [5,4,1.5,-1,-2,0,1.5,3,4,3], preset: "electronic-house", profileName: "Electronic & House", autoEQ: true, autoReason: "Matched genre 'Electronic'")
-        currentArtwork = Self.demoArt(seed: "DEMO0001", size: 600).flatMap(NSImage.init(data:))
-        Task { await refreshAirPlayCache() }
+        snapshot = PlayerSnapshot(connected: true, state: .playing, position: 68, volume: 72, mute: false, shuffle: false, repeat: .off,
+                                  track: Track(id: "1538003843", playlistID: "library", name: "Levitating", artist: "Dua Lipa", album: "Future Nostalgia", albumArtist: "Dua Lipa", genre: "Pop", duration: 203.8, trackNumber: 5, discNumber: 1, favorited: true), eqEnabled: true)
+        queue = PlayQueue(label: "Future Nostalgia", ids: libOrder.map { "library|\($0)" }, index: 0, active: true)
+        let pop = EQCatalog.profile(id: "modern-pop")!
+        eq = EQState(enabled: true, preamp: pop.preamp, bands: pop.bands, preset: pop.id, profileName: pop.name, autoEQ: true, autoReason: "Matched genre 'Pop'")
+        Task { self.currentArtwork = (await self.sizedArtwork(trackID: "1538003843", playlist: "library", width: 600)).flatMap(NSImage.init(data:)); await self.refreshAirPlayCache() }
     }
 
     nonisolated static func demoArt(seed: String, size: Int) -> Data? {
-        let palettes: [(NSColor, NSColor)] = [
-            (.init(red:0.99,green:0.24,blue:0.35,alpha:1), .init(red:0.18,green:0.12,blue:0.42,alpha:1)),
-            (.init(red:0.06,green:0.65,blue:0.91,alpha:1), .init(red:0.07,green:0.16,blue:0.36,alpha:1)),
-            (.init(red:0.96,green:0.62,blue:0.04,alpha:1), .init(red:0.45,green:0.12,blue:0.28,alpha:1)),
-            (.init(red:0.06,green:0.73,blue:0.51,alpha:1), .init(red:0.05,green:0.22,blue:0.28,alpha:1)),
-            (.init(red:0.55,green:0.36,blue:0.96,alpha:1), .init(red:0.12,green:0.09,blue:0.24,alpha:1))
-        ]
-        let idx = abs(seed.utf8.reduce(0) { $0 &* 31 &+ Int($1) }) % palettes.count
-        let (c1, c2) = palettes[idx]
         let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: size, pixelsHigh: size, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
-        let rect = NSRect(x: 0, y: 0, width: size, height: size)
-        NSGradient(starting: c1, ending: c2)?.draw(in: rect, angle: -40)
-        NSColor.white.withAlphaComponent(0.18).setFill()
-        NSBezierPath(ovalIn: NSRect(x: CGFloat(size) * 0.22, y: CGFloat(size) * 0.22, width: CGFloat(size) * 0.56, height: CGFloat(size) * 0.56)).fill()
-        NSColor.white.withAlphaComponent(0.28).setStroke()
-        let ring = NSBezierPath(ovalIn: NSRect(x: CGFloat(size) * 0.34, y: CGFloat(size) * 0.34, width: CGFloat(size) * 0.32, height: CGFloat(size) * 0.32))
-        ring.lineWidth = max(2, CGFloat(size) * 0.025); ring.stroke()
-        NSGraphicsContext.restoreGraphicsState()
-        return rep.representation(using: .jpeg, properties: [.compressionFactor: 0.8])
+        NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        let hue = CGFloat(abs(seed.utf8.reduce(0) { $0 &* 31 &+ Int($1) }) % 360) / 360
+        NSGradient(starting: NSColor(hue: hue, saturation: 0.72, brightness: 0.85, alpha: 1), ending: NSColor(hue: (hue + 0.14).truncatingRemainder(dividingBy: 1), saturation: 0.78, brightness: 0.28, alpha: 1))?.draw(in: NSRect(x: 0, y: 0, width: size, height: size), angle: -40)
+        NSGraphicsContext.restoreGraphicsState(); return rep.representation(using: .jpeg, properties: [.compressionFactor: 0.8])
     }
 }
