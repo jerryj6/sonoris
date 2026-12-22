@@ -109,11 +109,11 @@ class LiquidSliderGL {
     const fs = `precision highp float;varying vec2 uv;uniform vec2 size;uniform float pos,press,dark;uniform vec3 accent;
       float rr(vec2 p,vec2 b,float r){vec2 q=abs(p)-b+r;return min(max(q.x,q.y),0.)+length(max(q,0.))-r;}
       vec4 sc(vec2 p){float rd=length(vec2(max(abs(p.x)-(size.x*.5-20.),0.),p.y));float tr=1.-smoothstep(2.1,3.1,rd);
-        vec3 rail=mix(vec3(.78,.79,.82),vec3(.32,.33,.36),dark);float fm=1.-smoothstep(pos-1.,pos+1.,p.x);
-        return vec4(mix(rail,accent,fm)*tr,tr*mix(.72,.94,fm));}
+        vec3 rail=mix(vec3(.64,.62,.60),vec3(.30,.31,.35),dark);float fm=1.-smoothstep(pos-1.,pos+1.,p.x);
+        return vec4(mix(rail,accent,fm)*tr,tr*mix(mix(.52,.62,dark),.96,fm));}
       void main(){vec2 p=(uv-.5)*size;vec2 hs=mix(vec2(11.,6.5),vec2(22.,13.5),press);vec2 l=p-vec2(pos,0.);
         float d=rr(l,hs,hs.y);vec4 b=sc(p);float sh=exp(-max(rr(l-vec2(0.,-2.5),hs,hs.y),0.)*.3)*(1.-smoothstep(0.,1.,-d));
-        b.rgb*=1.-sh*.16;b.a=max(b.a,sh*.22);
+        b.rgb*=1.-sh*mix(.24,.18,dark);b.a=max(b.a,sh*mix(.34,.22,dark));
         if(d<1.2){float ins=max(-d,0.);float bv=1.-smoothstep(0.,8.5,ins);float e=.6;
           vec2 n=vec2(rr(l+vec2(e,0.),hs,hs.y)-rr(l-vec2(e,0.),hs,hs.y),rr(l+vec2(0.,e),hs,hs.y)-rr(l-vec2(0.,e),hs,hs.y));
           vec4 rR=sc(p-n*bv*7.2-l*.08),rG=sc(p-n*bv*5.6-l*.06),rB=sc(p-n*bv*4.1-l*.04);
@@ -121,7 +121,7 @@ class LiquidSliderGL {
           vec3 gt=mix(vec3(.98,.99,1.),vec3(.90,.94,1.),dark);
           vec3 disp=mix(gt*.88,vec3(rR.r,rG.g,rB.b),rA)+vec3(max(0.,n.x),0.,max(0.,-n.x))*bv*press*.16;
           vec3 g=mix(vec3(1.),disp,press*.88);float rim=1.-smoothstep(.25,1.9,ins);
-          g+=vec3(rim*mix(0.,.24+.44*clamp(.5+n.y*.5,0.,1.),press));
+          g+=vec3(rim*mix(mix(-.08,0.,dark),.24+.44*clamp(.5+n.y*.5,0.,1.),press));
           float cv=1.-smoothstep(-.75,.75,d);b.rgb=mix(b.rgb,g,cv);b.a=mix(b.a,mix(1.,mix(.46,.78,rA)+rim*.24,press),cv);}
         gl_FragColor=vec4(b.rgb*b.a,b.a);}`;
     const mk = (t, s) => { const o = gl.createShader(t); gl.shaderSource(o, s); gl.compileShader(o); return gl.getShaderParameter(o, gl.COMPILE_STATUS) ? o : null; };
@@ -162,7 +162,7 @@ class LiquidSliderGL {
     gl.uniform2f(this.u.size, this.width, this.height);
     gl.uniform1f(this.u.pos, (this.fraction - 0.5) * Math.max(10, this.width - 64));
     gl.uniform1f(this.u.press, this.pressed);
-    gl.uniform1f(this.u.dark, 1);
+    gl.uniform1f(this.u.dark, isDark() ? 1 : 0);
     gl.uniform3f(this.u.accent, accentNorm[0], accentNorm[1], accentNorm[2]);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     if (Math.abs(df) > 0.0008 || Math.abs(dp) > 0.002) this.kick();
@@ -172,12 +172,12 @@ let seekGL = null, volGL = null;
 
 /* ============ Theme & Accent Color ============ */
 const ACCENTS = [
-  { id: 'crimson', hex: '#FC3C44' }, { id: 'cobalt', hex: '#007AFF' }, { id: 'violet', hex: '#8B5CF6' },
-  { id: 'emerald', hex: '#10B981' }, { id: 'amber', hex: '#F59E0B' }, { id: 'rose', hex: '#EC4899' },
+  { id: 'vermilion', hex: '#E83B4A' }, { id: 'indigo', hex: '#4F46E5' }, { id: 'amber', hex: '#D97706' },
+  { id: 'cobalt', hex: '#0A7AFF' }, { id: 'teal', hex: '#0D9488' }, { id: 'iris', hex: '#9333EA' },
 ];
 let themePref = localStorage.getItem('sonoris_theme') || 'system';
-let accentPref = localStorage.getItem('sonoris_accent') || '#FC3C44';
-let accentNorm = [252 / 255, 60 / 255, 68 / 255];
+let accentPref = localStorage.getItem('sonoris_accent') || '#E83B4A';
+let accentNorm = [232 / 255, 59 / 255, 74 / 255];
 
 const normHex = v => {
   const s = String(v || '').trim().replace(/^#/, '');
@@ -187,13 +187,13 @@ const normHex = v => {
 };
 const isDark = () => themePref === 'dark' || (themePref === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
 function applyAppearance() {
-  const r = document.documentElement, dark = isDark(), hex = normHex(accentPref) || '#FC3C44', [R, G, B] = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
+  const r = document.documentElement, dark = isDark(), hex = normHex(accentPref) || '#E83B4A', [R, G, B] = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
   r.setAttribute('data-theme', dark ? 'dark' : 'light'); accentNorm = [R / 255, G / 255, B / 255];
   const lum = [R, G, B].map(c => { c /= 255; return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); });
   r.style.setProperty('--accent', hex); r.style.setProperty('--accent-rgb', `${R},${G},${B}`); r.style.setProperty('--accentsoft', `rgba(${R},${G},${B},.16)`);
   r.style.setProperty('--accent-ink', (0.2126 * lum[0] + 0.7152 * lum[1] + 0.0722 * lum[2]) > 0.56 ? '#111114' : '#ffffff');
   $('meta[name="apple-mobile-web-app-status-bar-style"]').content = dark ? 'black-translucent' : 'default';
-  $$('meta[name="theme-color"]').forEach(m => m.content = dark ? '#08080a' : '#f2f2f7'); syncSeg($('#themeseg'), themePref, 'theme');
+  $$('meta[name="theme-color"]').forEach(m => m.content = dark ? '#0b0b0e' : '#f3f1ec'); syncSeg($('#themeseg'), themePref, 'theme');
   $$('#accentswatches .swatch').forEach(sw => sw.classList.toggle('on', sw.dataset.hex === hex));
   if ($('#accentpicker')) $('#accentpicker').value = hex.toLowerCase();
   if ($('#accenthex') && document.activeElement !== $('#accenthex')) $('#accenthex').value = hex.slice(1);
@@ -290,6 +290,7 @@ function wsCmd(kind, payload) {
   }
   return false;
 }
+const syncHostBadge = () => { const h = $('#libhost'), d = $('#libdot'); if (h) h.textContent = streamOn ? 'DIRECT · 384 KBPS' : (wsOpen ? 'MAC · LIVE' : 'CONNECTING…'); d?.classList.toggle('on', wsOpen); };
 function connect() {
   if (!KEY) return;
   clearTimeout(wsTimer);
@@ -297,7 +298,7 @@ function connect() {
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
   ws = new WebSocket(`${proto}://${location.host}/ws?key=${encodeURIComponent(KEY)}&did=${encodeURIComponent(DEVICE_ID)}&pwa=${IS_PWA() ? '1' : '0'}`);
   ws.onopen = () => {
-    wsOpen = true; backoff = 450;
+    wsOpen = true; backoff = 450; syncHostBadge();
     $('#connbar').hidden = true; $('#sbstatus').textContent = 'Connected to Mac';
     clearInterval(pingT);
     pingT = setInterval(() => { if (wsOpen) try { ws.send('{"t":"ping"}'); } catch {} }, 20000);
@@ -314,7 +315,7 @@ function connect() {
     }
   };
   ws.onclose = () => {
-    wsOpen = false; clearInterval(pingT);
+    wsOpen = false; clearInterval(pingT); syncHostBadge();
     if (!KEY) return;
     $('#connbar').hidden = false; $('#conntext').textContent = 'Reconnecting… Tap to retry'; $('#sbstatus').textContent = 'Reconnecting…';
     wsTimer = setTimeout(connect, backoff); backoff = Math.min(backoff * 1.7, 8000);
@@ -811,14 +812,14 @@ function renderHome() {
   let html = '';
   for (const s of homeLayout) {
     if (!s.visible) continue;
-    if (s.id === 'categories') html += `<div class="catlist">${CATS.map(c => `<div class="catrow" data-c="${c.id}"><span class="catic">${c.ic}</span><span class="catlab">${c.label}</span><span class="catcnt">${catCnt[c.id] || ''}</span><span class="rchev">${IC.chev}</span></div>`).join('')}</div>`;
-    else if (s.id === 'recent' && libIdx.recent.length) html += `<div class="sechead">Recently Added</div><div class="album-grid" id="lib-recent">${libIdx.recent.map((a, i) => albCell(a, i)).join('')}</div>`;
+    if (s.id === 'categories') html += `<div class="catgrid">${CATS.map(c => `<button type="button" class="cattile" data-c="${c.id}"><div class="cattile-top"><span class="cattile-ic">${c.ic}</span><span class="cattile-cnt">${catCnt[c.id] ?? 0}</span></div><div class="cattile-foot"><span class="cattile-lab">${c.label}</span><span class="rchev">${IC.chev}</span></div></button>`).join('')}</div>`;
+    else if (s.id === 'recent' && libIdx.recent.length) html += `<div class="sechead">Recently Added <span class="sec-count">${libIdx.recent.length}</span></div><div class="album-grid" id="lib-recent">${libIdx.recent.map((a, i) => albCell(a, i)).join('')}</div>`;
     else if (s.id === 'favorites' && favKeys.length) html += `<div class="sechead">Favorites <button class="glass-pill-btn sm" id="playallfav">Play</button></div><div class="h-strip" id="lib-favstrip">${favKeys.map(k => { const [pl, id] = splitK(k), m = lib.tracks[id]; return m ? `<div class="h-card" data-key="${esc(k)}"><img loading="lazy" src="${artURL(pl, id, 300)}" alt=""><div class="at">${esc(m.n)}</div><div class="aa">${esc(m.a)}</div></div>` : ''; }).join('')}</div>`;
     else if (s.id === 'quickmix' && qmKeys.length) html += `<div class="sechead">Quick Mix <button class="glass-pill-btn sm" id="playqm">Shuffle</button></div><div class="rows grouped-card" id="lib-qm">${qmKeys.slice(0, 5).map(songRow).join('')}</div>`;
   }
   $('#libsections').innerHTML = html; markPlayingRows(true);
 }
-on($('#libsections'), 'click', '.catrow', (_, r) => openCategory(r.dataset.c));
+on($('#libsections'), 'click', '.cattile', (_, r) => openCategory(r.dataset.c));
 on($('#libsections'), 'click', '#lib-recent .album-cell', (_, c) => openAlbum(libIdx.recent[+c.dataset.i]));
 on($('#libsections'), 'click', '#lib-favstrip .h-card', (_, c) => playKey(c.dataset.key, favKeys, 'Favorites'));
 on($('#libsections'), 'click', '#playallfav', () => favKeys.length && playKey(favKeys[0], favKeys, 'Favorites'));
@@ -986,13 +987,14 @@ const eqSend = (obj, force = false) => {
 async function loadEQ() { try { eqState = await api('/api/eq'); renderEQ(); } catch {} }
 function renderEQGraph(bands) {
   const svg = $('#eqgraph'); if (!svg || !bands?.length) return;
-  const W = 360, H = 124, px = 24, py = 16, mid = H / 2, yOf = db => py + ((12 - db) / 24) * (H - py * 2);
+  const W = 360, H = 124, px = 28, py = 18, mid = H / 2 - 4, yOf = db => py + ((12 - db) / 24) * (H - py * 2 - 8);
   const pts = bands.map((v, i) => [px + (i / 9) * (W - px - 14), yOf(Math.max(-12, Math.min(12, +v || 0)))]);
   let d = `M${pts[0][0].toFixed(1)} ${pts[0][1].toFixed(1)}`;
-  for (let i = 0; i < 9; i++) { const p0 = pts[Math.max(0, i - 1)], p1 = pts[i], p2 = pts[i + 1], p3 = pts[Math.min(9, i + 2)]; d += ` C${(p1[0] + (p2[0] - p0[0]) / 6).toFixed(1)} ${Math.max(6, Math.min(H - 6, p1[1] + (p2[1] - p0[1]) / 6)).toFixed(1)},${(p2[0] - (p3[0] - p1[0]) / 6).toFixed(1)} ${Math.max(6, Math.min(H - 6, p2[1] - (p3[1] - p1[1]) / 6)).toFixed(1)},${p2[0].toFixed(1)} ${p2[1].toFixed(1)}`; }
-  const grid = [6, 0, -6].map(g => `<line x1="${px}" y1="${yOf(g).toFixed(1)}" x2="${W - 14}" y2="${yOf(g).toFixed(1)}" stroke="currentColor" stroke-opacity="${g === 0 ? '.20' : '.08'}" ${g === 0 ? 'stroke-dasharray="3 4"' : ''}/>`).join('');
-  const labs = [['+12', py + 3], ['0', mid + 3], ['-12', H - py + 3]].map(([t, y]) => `<text x="19" y="${y.toFixed(1)}" text-anchor="end" font-size="8.5" fill="currentColor" opacity=".45">${t}</text>`).join('');
-  svg.innerHTML = `<defs><linearGradient id="eqa" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="var(--accent)" stop-opacity=".30"/><stop offset="50%" stop-color="var(--accent)" stop-opacity=".02"/><stop offset="100%" stop-color="var(--accent)" stop-opacity=".26"/></linearGradient></defs>${grid}${labs}<path d="${d} L${pts[9][0].toFixed(1)} ${mid} L${pts[0][0].toFixed(1)} ${mid}Z" fill="url(#eqa)"/><path d="${d}" fill="none" stroke="var(--accent)" stroke-opacity=".22" stroke-width="6.5" stroke-linecap="round"/><path d="${d}" fill="none" stroke="var(--accent)" stroke-width="2.2" stroke-linecap="round"/>${pts.map(([x, y]) => `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3.4" fill="var(--accent)" stroke="var(--card)" stroke-width="1.5"/>`).join('')}`;
+  for (let i = 0; i < 9; i++) { const p0 = pts[Math.max(0, i - 1)], p1 = pts[i], p2 = pts[i + 1], p3 = pts[Math.min(9, i + 2)]; d += ` C${(p1[0] + (p2[0] - p0[0]) / 6).toFixed(1)} ${Math.max(6, Math.min(H - 18, p1[1] + (p2[1] - p0[1]) / 6)).toFixed(1)},${(p2[0] - (p3[0] - p1[0]) / 6).toFixed(1)} ${Math.max(6, Math.min(H - 18, p2[1] - (p3[1] - p1[1]) / 6)).toFixed(1)},${p2[0].toFixed(1)} ${p2[1].toFixed(1)}`; }
+  const grid = [6, 0, -6].map(g => `<line x1="${px}" y1="${yOf(g).toFixed(1)}" x2="${W - 14}" y2="${yOf(g).toFixed(1)}" stroke="#fff" stroke-opacity="${g === 0 ? '.22' : '.09'}" ${g === 0 ? 'stroke-dasharray="3 4"' : ''}/>`).join('');
+  const labs = [['+12', yOf(12) + 3], ['0', mid + 3], ['-12', yOf(-12) + 3]].map(([t, y]) => `<text x="21" y="${y.toFixed(1)}" text-anchor="end" font-family="ui-monospace,Menlo,monospace" font-size="8" fill="#fff" opacity=".52">${t}</text>`).join('');
+  const flabs = [0, 2, 4, 6, 8, 9].map(i => `<text x="${pts[i][0].toFixed(1)}" y="117" text-anchor="middle" font-family="ui-monospace,Menlo,monospace" font-size="7.5" fill="#fff" opacity=".46">${BANDS[i]}</text>`).join('');
+  svg.innerHTML = `<defs><linearGradient id="eqa" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="var(--accent)" stop-opacity=".36"/><stop offset="50%" stop-color="var(--accent)" stop-opacity=".03"/><stop offset="100%" stop-color="var(--accent)" stop-opacity=".28"/></linearGradient></defs>${grid}${labs}${flabs}<path d="${d} L${pts[9][0].toFixed(1)} ${mid} L${pts[0][0].toFixed(1)} ${mid}Z" fill="url(#eqa)"/><path d="${d}" fill="none" stroke="var(--accent)" stroke-opacity=".28" stroke-width="6.5" stroke-linecap="round"/><path d="${d}" fill="none" stroke="var(--accent)" stroke-width="2.2" stroke-linecap="round"/>${pts.map(([x, y]) => `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3.4" fill="var(--accent)" stroke="#15151b" stroke-width="1.5"/>`).join('')}`;
 }
 const fmtDB = v => `${v > 0 ? '+' : ''}${(+v || 0).toFixed(1)}`;
 function renderEQ() {
@@ -1039,7 +1041,7 @@ const lazyPing = () => {
 };
 const setAccent = v => { const h = normHex(v); if (!h) return false; accentPref = h; localStorage.setItem('sonoris_accent', h); applyAppearance(); return true; };
 function renderSettings() {
-  const active = normHex(accentPref) || '#FC3C44';
+  const active = normHex(accentPref) || '#E83B4A';
   $('#accentswatches').innerHTML = ACCENTS.map(a => `<button type="button" class="swatch ${a.hex === active ? 'on' : ''}" data-hex="${a.hex}" aria-label="${a.id}" style="background:${a.hex}"></button>`).join('');
   $('#libstat').textContent = `${plural(libIdx.all.length, 'song')} · ${plural(lib.playlists.length, 'playlist')}`;
   if (IS_PWA()) $('#installrow').hidden = true;
@@ -1048,7 +1050,7 @@ function renderSettings() {
 on($('#accentswatches'), 'click', '.swatch', (_, b) => setAccent(b.dataset.hex));
 $('#accentpicker').addEventListener('input', e => setAccent(e.target.value));
 $('#accenthex').addEventListener('input', e => { e.target.value = e.target.value.replace(/^#/, ''); e.target.closest('.hex-input-wrap')?.classList.toggle('invalid', !setAccent(e.target.value) && !!e.target.value.trim()); });
-$('#accenthex').addEventListener('blur', e => { e.target.closest('.hex-input-wrap')?.classList.remove('invalid'); e.target.value = (normHex(accentPref) || '#FC3C44').slice(1); });
+$('#accenthex').addEventListener('blur', e => { e.target.closest('.hex-input-wrap')?.classList.remove('invalid'); e.target.value = (normHex(accentPref) || '#E83B4A').slice(1); });
 on($('#themeseg'), 'click', 'button[data-theme]', (_, b) => { themePref = b.dataset.theme; localStorage.setItem('sonoris_theme', themePref); applyAppearance(); });
 $('#unpairbtn').onclick = () => { localStorage.removeItem('sonoris_key'); localStorage.removeItem('mr_key'); KEY = ''; showAuth('Unpaired. Enter a new PIN or access key.'); };
 
@@ -1099,7 +1101,7 @@ const updateAirPlayBtn = () => $('#npairplay')?.classList.toggle('on', streamOn 
 const stopStream = (unmute = true) => {
   streamOn = false; try { streamWS?.close(); } catch {} try { streamCtx?.close(); } catch {} streamWS = streamCtx = null;
   const au = $('#liveaudio'); if (au) { au.pause(); au.srcObject = null; au.removeAttribute('src'); }
-  updateAirPlayBtn(); if (unmute && S.s.mute) control('mute', 0);
+  updateAirPlayBtn(); syncHostBadge(); if (unmute && S.s.mute) control('mute', 0);
 };
 function toggleStream() {
   if (streamOn) { stopStream(true); loadAirPlay(); return toast('Switched audio back to Mac'); }
@@ -1126,7 +1128,7 @@ function toggleStream() {
     };
     wsA.onclose = () => { if (streamOn) { stopStream(true); loadAirPlay(); toast('Audio stream closed'); } };
     wsA.onerror = () => wsA.close();
-    updateAirPlayBtn(); control('mute', 1); loadAirPlay(); updateMediaSession(S.tr); toast('Streaming low-latency audio to This Device');
+    updateAirPlayBtn(); syncHostBadge(); control('mute', 1); loadAirPlay(); updateMediaSession(S.tr); toast('Streaming low-latency audio to This Device');
   } catch { stopStream(false); toast('Could not start audio stream'); }
 }
 const apIcon = k => (k || '').toLowerCase().includes('bluetooth') ? '<svg viewBox="0 0 24 24" width="18" height="18"><path d="M6.5 6.5l11 11L12 22V2l5.5 4.5-11 11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>' : (k || '').toLowerCase().includes('computer') || (k || '').toLowerCase().includes('speaker') ? '<svg viewBox="0 0 24 24" width="18" height="18"><rect x="3" y="4" width="18" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M2 20h20" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>' : svgIcon('i-ap', 18);

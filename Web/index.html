@@ -7,8 +7,8 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="color-scheme" content="light dark">
-<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#000000">
-<meta name="theme-color" media="(prefers-color-scheme: light)" content="#f2f2f7">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0b0b0e">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#f3f1ec">
 <title>Sonoris</title>
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
@@ -72,7 +72,7 @@
   <div id="shell">
     <main id="views">
       <section class="view" id="view-library">
-        <header class="nav nav-progressive"><div class="nav-row"><h1 class="nav-title">Library</h1><div class="nav-pills"><button class="glass-circle" id="librefresh" aria-label="Refresh library"><svg width="18" height="18"><use href="#i-refresh"/></svg></button><button class="glass-pill-btn" id="libedit">Edit</button></div></div></header>
+        <header class="nav nav-progressive"><div class="nav-row"><div class="nav-title-stack"><div class="nav-eyebrow"><span class="live-dot" id="libdot"></span><span id="libhost">SONORIS · MAC</span></div><h1 class="nav-title">Library</h1></div><div class="nav-pills"><button class="glass-circle" id="librefresh" aria-label="Refresh library"><svg width="18" height="18"><use href="#i-refresh"/></svg></button><button class="glass-pill-btn" id="libedit">Edit</button></div></div></header>
         <div class="scroll" id="libscroll"><div id="libsections"></div><div id="lib-empty" class="empty" hidden><div class="empty-glyph"><svg width="46" height="46"><use href="#i-note"/></svg></div><p>Your Music library is empty.<br>Use Search to play or queue any Apple Music track.</p></div></div>
       </section>
 
@@ -144,12 +144,12 @@
           <div class="grouped-card settings-card">
             <div class="set-row"><span class="set-lab">Appearance</span><div class="seg" id="themeseg"><div class="seg-thumb"></div><button type="button" data-theme="system">Auto</button><button type="button" data-theme="light">Light</button><button type="button" data-theme="dark">Dark</button></div></div>
             <div class="set-row col">
-              <div class="tuner-head"><span class="set-lab">Accent Color</span><span class="tuner-val" id="accenthexlabel">#FC3C44</span></div>
+              <div class="tuner-head"><span class="set-lab">Accent Color</span><span class="tuner-val" id="accenthexlabel">#E83B4A</span></div>
               <div class="accent-controls">
                 <div class="swatches" id="accentswatches"></div>
                 <div class="accent-custom-row">
-                  <label class="color-wheel-btn"><input type="color" id="accentpicker" value="#fc3c44" aria-label="Color picker"><span class="color-wheel-ring" id="accentwheelring"></span><span>Spectrum</span></label>
-                  <div class="hex-input-wrap"><span class="hex-hash">#</span><input type="text" id="accenthex" maxlength="7" value="FC3C44" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Accent hex"></div>
+                  <label class="color-wheel-btn"><input type="color" id="accentpicker" value="#e83b4a" aria-label="Color picker"><span class="color-wheel-ring" id="accentwheelring"></span><span>Spectrum</span></label>
+                  <div class="hex-input-wrap"><span class="hex-hash">#</span><input type="text" id="accenthex" maxlength="7" value="E83B4A" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Accent hex"></div>
                 </div>
               </div>
             </div>

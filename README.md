@@ -4,7 +4,7 @@
   <p><strong>Hands-off Apple Music remote, unified queue, Smart Auto-EQ, and 384 kbps live audio streaming for macOS.</strong></p>
 
   <p>
-    <img src="https://img.shields.io/github/v/release/jerryj6/sonoris?style=flat-square&color=FC3C44&label=Release" alt="Release">
+    <img src="https://img.shields.io/github/v/release/jerryj6/sonoris?style=flat-square&color=E83B4A&label=Release" alt="Release">
     <img src="https://img.shields.io/github/actions/workflow/status/jerryj6/sonoris/ci.yml?style=flat-square&label=CI" alt="CI">
     <img src="https://img.shields.io/badge/macOS-15%2B-1D1D1F?style=flat-square" alt="macOS 15+">
     <img src="https://img.shields.io/badge/Swift-6-F05138?style=flat-square" alt="Swift 6">
@@ -31,10 +31,6 @@
   <img src="docs/screenshots/settings.png" width="195" alt="Sonoris Settings with hex/spectrum accent picker and Playback Output">
 </p>
 
-<p align="center">
-  <sub>Live captures at 390 × 844 in <code>--demo</code> mode, not device mockups. <a href="docs/screenshots/pairing.png">Pairing gate</a>.</sub>
-</p>
-
 ## What it does
 
 Sonoris lives in your macOS menu bar and hosts a gzipped HTTP + WebSocket remote on `:7777` over **Wi-Fi**, **Bonjour (`.local`)**, or **Tailscale** — giving any iPhone, iPad, or desktop browser sub-100 ms control of `Music.app`.
@@ -44,7 +40,7 @@ Sonoris lives in your macOS menu bar and hosts a gzipped HTTP + WebSocket remote
 | **Mac Host** | Guided Setup window (permissions, network URLs, QR + 6-digit PIN, access key, launch at login), Connected Devices, and Now Playing |
 | **Library & Search** | Fast `ITLibrary` indexing, `Library` vs `All + Playlists` scope, custom playlist covers + 2×2 mosaics, Favorites strip, chunked `Songs` list, and unified search across playlists, artists, albums, songs & Apple Music catalog |
 | **Queue & Transitions** | Unified queue with Play Next / Play Last, drag-to-reorder, Clear Queue, Shuffle/Repeat, and genre-aware AutoMix or 2–12 s Crossfade |
-| **Web Remote (PWA)** | Floating morphing pill tab bar with draggable refractive lens, progressive-blur headers, mini-player progress hairline, desktop 2-column Now Playing with demand-driven WebGL sliders, hex + spectrum accent picker, keyboard shortcuts, and 1-click device removal |
+| **Web Remote (PWA)** | Floating morphing pill tab bar with draggable refractive lens, 2×2 bento library deck, light & dark chroma Now Playing with WebGL sliders, OLED EQ oscilloscope, hex + spectrum accent picker, keyboard shortcuts, and 1-click device removal |
 
 ## Permissions & Scope Notes
 
