@@ -12,19 +12,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Run Smart Auto-EQ invariant tests
-        run: |
-          swift -e "$(cat Sources/SonorisCore/EQProfiles.swift | sed 's/public //g')
-          assert(EQCatalog.profiles.count == 22)
-          assert(Set(EQCatalog.profiles.map(\\.id)).count == 22)
-          for p in EQCatalog.profiles {
-              assert(p.bands.count == 10)
-              assert(p.bands.allSatisfy { \$0 >= -12 && \$0 <= 12 })
-              assert(p.preamp >= -12 && p.preamp <= 12)
-          }
-          assert(SmartEQEngine.match(TrackEQInput(title: \"One More Time\", artist: \"Daft Punk\", album: \"Discovery\", genre: \"Dance\")).profile.id == \"electronic-house\")
-          assert(SmartEQEngine.match(TrackEQInput(title: \"So What\", artist: \"Miles Davis\", album: \"Kind of Blue\", genre: \"Jazz\")).profile.id == \"jazz-blues\")
-          print(\"SmartEQ checks passed\")
-          "
+        run: sh tools/check_eq.sh
 
       - name: Build Sonoris.app bundle
         run: SIGN_IDENTITY="-" ./build.sh

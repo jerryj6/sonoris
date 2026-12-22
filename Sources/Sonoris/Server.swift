@@ -77,6 +77,38 @@ final class RelayServer: @unchecked Sendable {
         return HTTPResponse(statusCode: .ok, headers: h, body: gz ?? raw)
     }
 
+    private func dispatchCommand(_ kind: String, _ o: [String: Any], core: RelayCore) async {
+        switch kind {
+        case "control":
+            if let a = o["action"] as? String {
+                await core.control(a, value: (o["value"] as? NSNumber)?.doubleValue, key: o["key"] as? String)
+            }
+        case "play":
+            guard let k = o["key"] as? String else { return }
+            if let m = o["mode"] as? String {
+                if m == "remove" { await core.queueRemove(k) }
+                else { await core.queueInsert(k, next: m == "next", catalog: parseCat(o["catalog"] as? [String: Any])) }
+            } else {
+                await core.play(key: k, label: o["label"] as? String ?? "", ids: o["ids"] as? [String] ?? [], context: o["ctx"] as? String, catalog: parseCat(o["catalog"] as? [String: Any]))
+            }
+        case "queue":
+            if (o["action"] as? String) == "clear" { await core.clearQueue() }
+            else if let f = (o["from"] as? NSNumber)?.intValue, let t = (o["to"] as? NSNumber)?.intValue { await core.queueReorder(from: f, to: t) }
+        case "eq":
+            let band: (Int, Double)? = (o["band"] as? NSNumber).flatMap { b in (o["value"] as? NSNumber).map { (b.intValue, $0.doubleValue) } }
+            await core.applyEQ(enabled: (o["enabled"] as? NSNumber)?.boolValue, preamp: (o["preamp"] as? NSNumber)?.doubleValue, band: band,
+                               profileID: (o["preset"] as? String) ?? (o["profileId"] as? String), autoEQ: (o["autoEQ"] as? NSNumber)?.boolValue,
+                               fallbackID: o["fallback"] as? String, action: o["action"] as? String)
+        case "automix":
+            _ = await core.setAutoMix(mode: o["mode"] as? String, seconds: (o["seconds"] as? NSNumber)?.intValue)
+        default: break
+        }
+    }
+
+    func dispatchWSCommand(_ kind: String, _ o: [String: Any], core: RelayCore) async {
+        await dispatchCommand(kind, o, core: core)
+    }
+
     private func handle(_ req: HTTPRequest, publicFiles: Set<String>) async throws -> HTTPResponse {
         guard let core else { return Self.notFound() }
         let path = req.path
@@ -135,37 +167,24 @@ final class RelayServer: @unchecked Sendable {
         case "/api/refresh":
             await core.refreshLibrary(force: true); return jsonRes("{\"ok\":true}")
         case "/api/control":
-            if let o = try? JSONSerialization.jsonObject(with: await req.bodyData) as? [String: Any], let a = o["action"] as? String {
-                await core.control(a, value: (o["value"] as? NSNumber)?.doubleValue, key: o["key"] as? String)
-            }
+            if let o = try? JSONSerialization.jsonObject(with: await req.bodyData) as? [String: Any] { await dispatchCommand("control", o, core: core) }
             return jsonRes("{\"ok\":true}")
         case "/api/play":
-            if let o = try? JSONSerialization.jsonObject(with: await req.bodyData) as? [String: Any], let k = o["key"] as? String {
-                if let m = o["mode"] as? String {
-                    if m == "remove" { await core.queueRemove(k) } else { await core.queueInsert(k, next: m == "next", catalog: parseCat(o["catalog"] as? [String: Any])) }
-                } else {
-                    await core.play(key: k, label: o["label"] as? String ?? "", ids: o["ids"] as? [String] ?? [], context: o["ctx"] as? String, catalog: parseCat(o["catalog"] as? [String: Any]))
-                }
-            }
+            if let o = try? JSONSerialization.jsonObject(with: await req.bodyData) as? [String: Any] { await dispatchCommand("play", o, core: core) }
             return jsonRes("{\"ok\":true}")
         case "/api/queue/reorder":
-            if let o = try? JSONSerialization.jsonObject(with: await req.bodyData) as? [String: Any], let f = (o["from"] as? NSNumber)?.intValue, let t = (o["to"] as? NSNumber)?.intValue {
-                await core.queueReorder(from: f, to: t)
-            }
+            if let o = try? JSONSerialization.jsonObject(with: await req.bodyData) as? [String: Any] { await dispatchCommand("queue", o, core: core) }
             return jsonRes("{\"ok\":true}")
         case "/api/queue/clear":
-            await core.clearQueue(); return jsonRes("{\"ok\":true}")
+            await dispatchCommand("queue", ["action": "clear"], core: core); return jsonRes("{\"ok\":true}")
         case "/api/automix":
             if req.method == .POST, let o = try? JSONSerialization.jsonObject(with: await req.bodyData) as? [String: Any] {
-                return jsonRes(await core.setAutoMix(mode: o["mode"] as? String, seconds: (o["seconds"] as? NSNumber)?.intValue), req: req)
+                await dispatchCommand("automix", o, core: core)
             }
             return jsonRes(await core.autoMixJSON(), req: req)
         case "/api/eq":
             if req.method == .POST, let o = try? JSONSerialization.jsonObject(with: await req.bodyData) as? [String: Any] {
-                let band: (Int, Double)? = (o["band"] as? NSNumber).flatMap { b in (o["value"] as? NSNumber).map { (b.intValue, $0.doubleValue) } }
-                await core.applyEQ(enabled: (o["enabled"] as? NSNumber)?.boolValue, preamp: (o["preamp"] as? NSNumber)?.doubleValue, band: band,
-                                   profileID: (o["preset"] as? String) ?? (o["profileId"] as? String), autoEQ: (o["autoEQ"] as? NSNumber)?.boolValue,
-                                   fallbackID: o["fallback"] as? String, action: o["action"] as? String)
+                await dispatchCommand("eq", o, core: core)
             }
             return jsonRes(await core.eqJSON(includeProfiles: true), req: req)
         case "/api/search":
@@ -209,7 +228,7 @@ final class RelayServer: @unchecked Sendable {
             }
             return Self.notFound()
         case "/ws":
-            return try await WebSocketHTTPHandler(handler: MessageFrameWSHandler(handler: RelayWSHandler(core: core, deviceID: deviceID, ua: ua, ip: ip, pwa: isPWA))).handleRequest(req)
+            return try await WebSocketHTTPHandler(handler: MessageFrameWSHandler(handler: RelayWSHandler(server: self, core: core, deviceID: deviceID, ua: ua, ip: ip, pwa: isPWA))).handleRequest(req)
         default: return Self.notFound()
         }
     }
@@ -225,14 +244,15 @@ final class RelayServer: @unchecked Sendable {
 }
 
 struct RelayWSHandler: WSMessageHandler {
-    let core: RelayCore; let deviceID: String?; let ua: String?; let ip: String?; let pwa: Bool
+    let server: RelayServer; let core: RelayCore; let deviceID: String?; let ua: String?; let ip: String?; let pwa: Bool
 
     func makeMessages(for client: AsyncStream<WSMessage>) async throws -> AsyncStream<WSMessage> {
         let (stream, cont) = AsyncStream<WSMessage>.makeStream(bufferingPolicy: .bufferingNewest(256))
         let id = UUID()
-        Task { [core, deviceID, ua, ip, pwa] in
+        Task { [server, core, deviceID, ua, ip, pwa] in
             await core.hub.add(id, deviceID: deviceID, cont)
             if let d = deviceID, !d.isEmpty { await core.touchDevice(id: d, name: nil, userAgent: ua, ip: ip, pwa: pwa, online: true) }
+            await core.wakePoll()
             cont.yield(.text(core.helloJSON(libVer: await core.currentLibVer())))
             cont.yield(.text(await core.stateJSON(includeQueue: true)))
             for await msg in client {
@@ -242,24 +262,7 @@ struct RelayWSHandler: WSMessageHandler {
                 switch t {
                 case "ping": cont.yield(.text("{\"t\":\"pong\"}"))
                 case "cmd":
-                    let kind = o["kind"] as? String ?? ""
-                    if kind == "control", let a = o["action"] as? String {
-                        await core.control(a, value: (o["value"] as? NSNumber)?.doubleValue, key: o["key"] as? String)
-                    } else if kind == "play", let k = o["key"] as? String {
-                        if let m = o["mode"] as? String {
-                            if m == "remove" { await core.queueRemove(k) } else { await core.queueInsert(k, next: m == "next") }
-                        } else { await core.play(key: k, label: o["label"] as? String ?? "", ids: o["ids"] as? [String] ?? [], context: o["ctx"] as? String) }
-                    } else if kind == "queue" {
-                        if (o["action"] as? String) == "clear" { await core.clearQueue() }
-                        else if let f = (o["from"] as? NSNumber)?.intValue, let to = (o["to"] as? NSNumber)?.intValue { await core.queueReorder(from: f, to: to) }
-                    } else if kind == "eq" {
-                        let band: (Int, Double)? = (o["band"] as? NSNumber).flatMap { b in (o["value"] as? NSNumber).map { (b.intValue, $0.doubleValue) } }
-                        await core.applyEQ(enabled: (o["enabled"] as? NSNumber)?.boolValue, preamp: (o["preamp"] as? NSNumber)?.doubleValue, band: band,
-                                           profileID: (o["preset"] as? String) ?? (o["profileId"] as? String), autoEQ: (o["autoEQ"] as? NSNumber)?.boolValue,
-                                           fallbackID: o["fallback"] as? String, action: o["action"] as? String)
-                    } else if kind == "automix" {
-                        _ = await core.setAutoMix(mode: o["mode"] as? String, seconds: (o["seconds"] as? NSNumber)?.intValue)
-                    }
+                    await server.dispatchWSCommand(o["kind"] as? String ?? "", o, core: core)
                 default: break
                 }
             }

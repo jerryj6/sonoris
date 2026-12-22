@@ -5,10 +5,10 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="color-scheme" content="light dark">
-<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0b0b0e">
-<meta name="theme-color" media="(prefers-color-scheme: light)" content="#f3f1ec">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#000000">
 <title>Sonoris</title>
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
@@ -19,17 +19,7 @@
 <body>
 <svg id="lg-svg-defs" width="0" height="0" aria-hidden="true" style="position:absolute;pointer-events:none">
   <defs>
-    <filter id="lg-refract" x="-15%" y="-15%" width="130%" height="130%" color-interpolation-filters="sRGB">
-      <feImage id="lg-disp-map" result="map" preserveAspectRatio="none"/>
-      <feDisplacementMap id="lg-disp-r" in="SourceGraphic" in2="map" scale="28" xChannelSelector="R" yChannelSelector="G" result="dR"/>
-      <feDisplacementMap id="lg-disp-g" in="SourceGraphic" in2="map" scale="21" xChannelSelector="R" yChannelSelector="G" result="dG"/>
-      <feDisplacementMap id="lg-disp-b" in="SourceGraphic" in2="map" scale="14" xChannelSelector="R" yChannelSelector="G" result="dB"/>
-      <feColorMatrix in="dR" type="matrix" values="1 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0" result="r"/>
-      <feColorMatrix in="dG" type="matrix" values="0 0 0 0 0  0 1 0 0 0  0 0 0 0 0  0 0 0 1 0" result="g"/>
-      <feColorMatrix in="dB" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 1 0 0  0 0 0 1 0" result="b"/>
-      <feBlend in="r" in2="g" mode="screen" result="rg"/>
-      <feBlend in="rg" in2="b" mode="screen"/>
-    </filter>
+    <symbol id="i-now" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M10.2 8.7l5.4 3.3-5.4 3.3z" fill="currentColor"/></symbol>
     <symbol id="i-note" viewBox="0 0 24 24"><path d="M9.5 18.4V6.9l9.4-2.2v11.4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"/><circle cx="6.7" cy="18.4" r="2.6" fill="currentColor"/><circle cx="16.1" cy="16.1" r="2.6" fill="currentColor"/></symbol>
     <symbol id="i-lib" viewBox="0 0 24 24"><rect x="4" y="4" width="12" height="12" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M8.5 20h9A2.5 2.5 0 0 0 20 17.5v-9" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
     <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M15 15l4.5 4.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
@@ -55,14 +45,14 @@
 
 <div id="auth" hidden>
   <div class="auth-card glass-regular">
-    <div class="auth-logo"><img src="/icon-192.png" width="68" height="68" alt="Sonoris"></div>
+    <div class="auth-logo"><img src="/icon-192.png" width="64" height="64" alt="Sonoris"></div>
     <h1>Sonoris</h1>
-    <p id="authmsg">Enter the 6-digit pairing PIN from the Sonoris menu bar app on your Mac, or paste an access key.</p>
-    <div class="auth-tip">On iPhone? Tap <strong>Share → Add to Home Screen</strong> first to pair once.</div>
-    <div class="seg auth-seg" id="authmode"><div class="seg-thumb"></div><button type="button" data-mode="pin" class="on">6-Digit PIN</button><button type="button" data-mode="key">Access Key</button></div>
+    <p id="authmsg">Enter the 6-digit PIN from the Sonoris menu bar app on your Mac.</p>
+    <div class="auth-tip">On iPhone, choose Share, then Add to Home Screen first so you only pair once.</div>
+    <div class="seg auth-seg" id="authmode"><div class="seg-thumb"></div><button type="button" data-mode="pin" class="on">PIN</button><button type="button" data-mode="key">Access key</button></div>
     <form id="authform">
-      <input id="authkey" type="text" inputmode="numeric" maxlength="64" placeholder="6-digit pairing PIN" autocomplete="off" autocapitalize="none" spellcheck="false">
-      <button type="submit" class="pill-btn primary">Connect to Mac</button>
+      <input id="authkey" type="text" inputmode="numeric" maxlength="64" placeholder="6-digit PIN" autocomplete="off" autocapitalize="none" spellcheck="false">
+      <button type="submit" class="pill-btn primary">Connect</button>
     </form>
   </div>
 </div>
@@ -71,18 +61,108 @@
   <aside id="sidebar" class="glass-regular" aria-label="Sidebar"></aside>
   <div id="shell">
     <main id="views">
-      <section class="view" id="view-library">
-        <header class="nav nav-progressive"><div class="nav-row"><div class="nav-title-stack"><div class="nav-eyebrow"><span class="live-dot" id="libdot"></span><span id="libhost">SONORIS · MAC</span></div><h1 class="nav-title">Library</h1></div><div class="nav-pills"><button class="glass-circle" id="librefresh" aria-label="Refresh library"><svg width="18" height="18"><use href="#i-refresh"/></svg></button><button class="glass-pill-btn" id="libedit">Edit</button></div></div></header>
-        <div class="scroll" id="libscroll"><div id="libsections"></div><div id="lib-empty" class="empty" hidden><div class="empty-glyph"><svg width="46" height="46"><use href="#i-note"/></svg></div><p>Your Music library is empty.<br>Use Search to play or queue any Apple Music track.</p></div></div>
+      <section class="view" id="view-now">
+        <div id="nowbg" aria-hidden="true"></div>
+        <div class="now-shell" id="nowshell">
+          <div class="now-deck">
+            <div class="now-bar">
+              <button type="button" id="npairplay" class="glass-pill-btn sm now-out-btn" aria-label="Playback output"><svg width="15" height="15"><use href="#i-ap"/></svg><span id="npoutlabel">Mac</span></button>
+              <div class="now-bar-right">
+                <button type="button" id="npeqpill" class="glass-pill-btn sm" hidden></button>
+                <button type="button" id="npfav" class="glass-circle sm" aria-label="Favorite"></button>
+              </div>
+            </div>
+
+            <div class="now-hero">
+              <div class="np-artwrap" id="npartwrap" role="button" tabindex="0" aria-label="Toggle cover focus">
+                <img id="npart" alt="">
+                <div id="npartph"><svg width="42" height="42"><use href="#i-note"/></svg></div>
+              </div>
+              <div class="np-info">
+                <div class="np-titles">
+                  <div class="np-name" id="npname"><span>Not playing</span></div>
+                  <div class="np-sub" id="npsub">Pick a song in Library</div>
+                </div>
+                <button type="button" id="npmore" class="glass-circle sm" aria-label="More options"><svg width="18" height="18"><use href="#i-dots"/></svg></button>
+              </div>
+            </div>
+
+            <div class="now-transport">
+              <div class="np-seek">
+                <div class="liquid-slider-shell" id="npseek-shell"><canvas class="liquid-slider-gl" aria-hidden="true"></canvas><input type="range" id="npseek" min="0" max="1000" value="0" aria-label="Seek"></div>
+                <div class="np-times"><span id="npelapsed">0:00</span><span id="npremain">-0:00</span></div>
+              </div>
+              <div class="np-controls">
+                <button type="button" id="npshuffle" class="np-mini-t" aria-label="Shuffle"><svg width="19" height="19"><use href="#i-shuffle"/></svg></button>
+                <button type="button" id="npprev" class="np-skip" aria-label="Previous"><svg><use href="#i-prev"/></svg></button>
+                <button type="button" id="nppp" class="np-play glass-clear" aria-label="Play or pause"><svg id="npppicon"><use href="#i-play"/></svg></button>
+                <button type="button" id="npnext" class="np-skip" aria-label="Next"><svg><use href="#i-next"/></svg></button>
+                <button type="button" id="nprepeat" class="np-mini-t" aria-label="Repeat"><svg width="19" height="19"><use href="#i-repeat"/></svg><b id="nprepeatbadge" hidden>1</b></button>
+              </div>
+              <div class="np-volume">
+                <button type="button" id="npmute" class="vol-btn" aria-label="Mute"></button>
+                <div class="liquid-slider-shell" id="npvol-shell"><canvas class="liquid-slider-gl" aria-hidden="true"></canvas><input type="range" id="npvol" min="0" max="100" value="50" aria-label="Volume"></div>
+                <svg viewBox="0 0 24 24" class="vol-ic" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9z" fill="currentColor"/><path d="M16 8a5 5 0 0 1 0 8M18.5 5.5a9 9 0 0 1 0 13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+              </div>
+            </div>
+          </div>
+
+          <section class="now-queue" id="nowqueue" aria-label="Up next queue">
+            <button type="button" class="nq-handle" id="nqhandle" aria-label="Toggle queue view">
+              <span class="nq-grip-bar" aria-hidden="true"></span>
+              <span class="nq-peek" id="nqpeek"></span>
+            </button>
+            <div class="nq-head">
+              <div class="nq-head-left">
+                <h2>Up next <span class="sec-count" id="qcount">0</span></h2>
+                <div class="nq-sub" id="qsource"></div>
+              </div>
+              <div class="nq-head-actions">
+                <button type="button" id="qautomix" class="nq-chip" aria-label="AutoMix"><svg width="15" height="15"><use href="#i-inf"/></svg><span>Mix</span></button>
+                <button type="button" id="qclear" class="nq-chip warn" hidden>Clear</button>
+              </div>
+            </div>
+            <div class="nq-list" id="npqueue"></div>
+          </section>
+        </div>
+      </section>
+
+      <section class="view" id="view-library" hidden>
+        <header class="nav nav-progressive">
+          <div class="nav-row">
+            <h1 class="nav-title">Library</h1>
+            <div class="nav-pills">
+              <button type="button" class="glass-circle sm" id="librefresh" aria-label="Sync library"><svg width="17" height="17"><use href="#i-refresh"/></svg></button>
+              <button type="button" class="glass-pill-btn sm" id="libedit">Edit</button>
+            </div>
+          </div>
+          <div class="searchbar">
+            <div class="search-field">
+              <span class="search-ic"><svg width="16" height="16"><use href="#i-search"/></svg></span>
+              <input id="searchinput" type="search" placeholder="Search library or Apple Music" enterkeyhint="search" autocomplete="off" autocapitalize="none">
+              <button type="button" id="searchclear" aria-label="Clear search" hidden>×</button>
+            </div>
+            <button type="button" id="searchcancel" hidden>Cancel</button>
+          </div>
+        </header>
+        <div class="scroll" id="libscroll">
+          <div id="searchpanel" hidden>
+            <div id="searchrecent" class="recent-chips" hidden></div>
+            <div id="searchresults"></div>
+            <div id="searchempty" class="empty" hidden><p>No matches found.</p></div>
+          </div>
+          <div id="libsections"></div>
+          <div id="lib-empty" class="empty" hidden><div class="empty-glyph"><svg width="42" height="42"><use href="#i-note"/></svg></div><p>Your Music library is empty. Search above to play or queue from Apple Music.</p></div>
+        </div>
       </section>
 
       <section class="view" id="view-libcat" hidden>
-        <header class="nav nav-progressive nav-back"><div class="nav-row"><button class="glass-pill-btn backbtn" id="catback"><svg width="13" height="18"><use href="#i-back"/></svg><span>Library</span></button><h1 class="nav-title small" id="cattitle"></h1><span class="nav-spacer"></span></div></header>
+        <header class="nav nav-progressive nav-back"><div class="nav-row"><button type="button" class="glass-pill-btn sm backbtn" id="catback"><svg width="12" height="16"><use href="#i-back"/></svg><span>Library</span></button><h1 class="nav-title small" id="cattitle"></h1><span class="nav-spacer"></span></div></header>
         <div class="scroll" id="catscroll"><div id="catcontent"></div></div>
       </section>
 
       <section class="view" id="view-detail" hidden>
-        <header class="nav nav-progressive nav-back"><div class="nav-row"><button class="glass-pill-btn backbtn" id="detailback"><svg width="13" height="18"><use href="#i-back"/></svg><span id="detailbacklabel">Library</span></button><h1 class="nav-title small fade" id="detailnavtitle"></h1><span class="nav-spacer"></span></div></header>
+        <header class="nav nav-progressive nav-back"><div class="nav-row"><button type="button" class="glass-pill-btn sm backbtn" id="detailback"><svg width="12" height="16"><use href="#i-back"/></svg><span id="detailbacklabel">Library</span></button><h1 class="nav-title small fade" id="detailnavtitle"></h1><span class="nav-spacer"></span></div></header>
         <div class="scroll" id="detailscroll">
           <div class="detail-glow" id="detailglow"></div>
           <div class="detail-hero">
@@ -91,60 +171,47 @@
             <button type="button" id="detailsub" class="dsub"></button>
             <p id="detailcap" class="dcap"></p>
             <div class="detail-actions">
-              <button class="pill-btn tinted" id="detailplay"><svg width="17" height="17"><use href="#i-play"/></svg>Play</button>
-              <button class="pill-btn tinted" id="detailshuffle"><svg width="17" height="17"><use href="#i-shuffle"/></svg>Shuffle</button>
+              <button type="button" class="pill-btn tinted" id="detailplay"><svg width="16" height="16"><use href="#i-play"/></svg>Play</button>
+              <button type="button" class="pill-btn tinted" id="detailshuffle"><svg width="16" height="16"><use href="#i-shuffle"/></svg>Shuffle</button>
             </div>
           </div>
           <div id="detailbody"></div>
         </div>
       </section>
 
-      <section class="view" id="view-search" hidden>
-        <header class="nav nav-progressive">
-          <div class="nav-row"><h1 class="nav-title">Search</h1></div>
-          <div class="searchbar">
-            <div class="search-field">
-              <span class="search-ic"><svg width="16" height="16"><use href="#i-search"/></svg></span>
-              <input id="searchinput" type="search" placeholder="Library, Playlists &amp; Apple Music" enterkeyhint="search" autocomplete="off" autocapitalize="none">
-              <button type="button" id="searchclear" aria-label="Clear search" hidden>×</button>
-            </div>
-            <button type="button" id="searchcancel" hidden>Cancel</button>
-          </div>
-        </header>
-        <div class="scroll">
-          <div id="searchhint" class="empty"><div class="empty-glyph"><svg width="46" height="46"><use href="#i-search"/></svg></div><p>Search playlists, artists, albums, songs, and Apple Music.</p><div id="searchrecent" class="recent-chips" hidden></div></div>
-          <div id="searchresults"></div>
-          <div id="searchempty" class="empty" hidden><p>No matches found.</p></div>
-        </div>
-      </section>
-
       <section class="view" id="view-eq" hidden>
         <header class="nav nav-progressive"><div class="nav-row"><h1 class="nav-title">Equalizer</h1><label class="ui-switch" aria-label="Equalizer power"><input type="checkbox" id="eqon"><span class="ui-switch-track"><span class="ui-switch-thumb"></span></span></label></div></header>
         <div class="scroll">
-          <div class="grouped-card eq-auto-card">
-            <div class="auto-eq-head"><div><div class="auto-eq-title">Smart Auto-EQ</div><div class="auto-eq-sub" id="autoeqreason">Matches EQ profiles to song genre &amp; metadata</div></div><label class="ui-switch" aria-label="Smart Auto-EQ"><input type="checkbox" id="autoeqon"><span class="ui-switch-track"><span class="ui-switch-thumb"></span></span></label></div>
+          <div class="eq-section">
+            <div class="auto-eq-head">
+              <div><div class="auto-eq-title">Smart Auto-EQ</div><div class="auto-eq-sub" id="autoeqreason">Matches profiles to each song's genre</div></div>
+              <label class="ui-switch" aria-label="Smart Auto-EQ"><input type="checkbox" id="autoeqon"><span class="ui-switch-track"><span class="ui-switch-thumb"></span></span></label>
+            </div>
             <div class="auto-eq-active"><span class="badge-pill" id="eqactivebadge">Harman Balanced</span><span class="auto-eq-note" id="eqactivedesc"></span></div>
           </div>
-          <div class="grouped-card eq-panel">
-            <div class="eq-toolbar"><span class="eq-panel-lab">10-Band Curve <b>±12 dB</b></span><div><button type="button" class="pill-btn sm" id="eqflatten">Flatten</button> <button type="button" class="pill-btn sm tinted" id="eqrematch">Match Track</button></div></div>
-            <svg id="eqgraph" viewBox="0 0 360 124" aria-label="EQ curve"></svg>
+          <div class="eq-section eq-curve-sec">
+            <div class="eq-toolbar">
+              <span class="eq-panel-lab">10-band curve</span>
+              <div class="eq-tool-btns"><button type="button" class="pill-btn sm" id="eqflatten">Flatten</button><button type="button" class="pill-btn sm tinted" id="eqrematch">Match track</button></div>
+            </div>
+            <svg id="eqgraph" viewBox="0 0 360 124" aria-label="Equalizer frequency curve"></svg>
             <div class="eq-pre"><span class="eq-pre-lab">Preamp</span><input type="range" class="eq-bipolar" id="eqpreamp" min="-12" max="12" step="0.5" value="0" aria-label="Preamp"><span class="eq-pre-val" id="eqpreampv">0.0 dB</span></div>
             <div class="eq-bands" id="eqbands"></div>
           </div>
-          <div class="sechead">Curated Profiles <span class="sec-count" id="eqcount">22</span></div>
+          <div class="sechead">Profiles <span class="sec-count" id="eqcount">22</span></div>
           <div class="eq-cats" id="eqcats"></div>
-          <div id="eqpresets" class="rows grouped-card presets"></div>
+          <div id="eqpresets" class="rows flat-list presets"></div>
         </div>
       </section>
 
       <section class="view" id="view-settings" hidden>
         <header class="nav nav-progressive"><div class="nav-row"><h1 class="nav-title">Settings</h1></div></header>
         <div class="scroll">
-          <div class="sechead">Appearance &amp; Theme</div>
-          <div class="grouped-card settings-card">
-            <div class="set-row"><span class="set-lab">Appearance</span><div class="seg" id="themeseg"><div class="seg-thumb"></div><button type="button" data-theme="system">Auto</button><button type="button" data-theme="light">Light</button><button type="button" data-theme="dark">Dark</button></div></div>
+          <div class="sechead">Appearance</div>
+          <div class="flat-list settings-list">
+            <div class="set-row"><span class="set-lab">Theme</span><div class="seg" id="themeseg"><div class="seg-thumb"></div><button type="button" data-theme="system">Auto</button><button type="button" data-theme="light">Light</button><button type="button" data-theme="dark">Dark</button></div></div>
             <div class="set-row col">
-              <div class="tuner-head"><span class="set-lab">Accent Color</span><span class="tuner-val" id="accenthexlabel">#E83B4A</span></div>
+              <div class="tuner-head"><span class="set-lab">Accent color</span><span class="tuner-val" id="accenthexlabel">#E83B4A</span></div>
               <div class="accent-controls">
                 <div class="swatches" id="accentswatches"></div>
                 <div class="accent-custom-row">
@@ -154,73 +221,38 @@
               </div>
             </div>
           </div>
-          <div class="sechead">Playback Output</div>
-          <div class="grouped-card settings-card" id="airplaysettings"></div>
-          <div class="sechead">Song Transitions</div>
-          <div class="grouped-card settings-card">
+          <div class="sechead">Playback output</div>
+          <div class="flat-list settings-list" id="airplaysettings"></div>
+          <div class="sechead">Song transitions</div>
+          <div class="flat-list settings-list">
             <div class="set-row"><span class="set-lab">Transition</span><div class="seg" id="automixseg"><div class="seg-thumb"></div><button type="button" data-am="off">Off</button><button type="button" data-am="crossfade">Fade</button><button type="button" data-am="automix">AutoMix</button></div></div>
-            <div class="set-row col" id="crossfaderow" hidden><div class="tuner-head"><span class="set-lab">Crossfade Duration</span><span class="tuner-val" id="crossfadeval">6 s</span></div><input type="range" id="crossfadesec" min="2" max="12" step="1" value="6" aria-label="Crossfade duration"></div>
+            <div class="set-row col" id="crossfaderow" hidden><div class="tuner-head"><span class="set-lab">Crossfade duration</span><span class="tuner-val" id="crossfadeval">6 s</span></div><input type="range" id="crossfadesec" min="2" max="12" step="1" value="6" aria-label="Crossfade duration"></div>
           </div>
-          <div class="sechead">Home Screen</div>
-          <div class="grouped-card settings-card">
-            <button type="button" class="set-row set-btn" id="openhomeedit"><div><div class="set-lab">Customize Home</div><div class="set-sub">Show, hide, or reorder Library sections</div></div><svg class="rchev" width="18" height="18"><use href="#i-chev"/></svg></button>
+          <div class="sechead">Home screen</div>
+          <div class="flat-list settings-list">
+            <button type="button" class="set-row set-btn" id="openhomeedit"><div><div class="set-lab">Customize Library</div><div class="set-sub">Show, hide, or reorder Library sections</div></div><svg class="rchev" width="18" height="18"><use href="#i-chev"/></svg></button>
           </div>
-          <div class="sechead">Connected Devices <span class="sec-count" id="devcount">0</span></div>
-          <div class="grouped-card settings-card" id="deviceslist"></div>
-          <div class="sechead">Connection &amp; Library</div>
-          <div class="grouped-card settings-card">
-            <div class="set-row"><div><div class="set-lab">Library Sync</div><div class="set-sub" id="libstat">—</div></div><button type="button" class="pill-btn sm tinted" id="setrefreshlib">Sync Now</button></div>
-            <div class="set-row"><div><div class="set-lab">Server Endpoints</div><div class="set-sub" id="endpointslist">Checking…</div></div></div>
-            <div class="set-row"><div><div class="set-lab">Unpair This Device</div><div class="set-sub">Clears saved token from this browser</div></div><button type="button" class="pill-btn sm destructive" id="unpairbtn">Unpair</button></div>
-            <div class="set-row set-row-col" id="installrow"><details class="install-guide"><summary><span>Install on iPhone</span><svg class="install-chev" width="16" height="16"><use href="#i-chev"/></svg></summary><ol><li>Open this URL in <strong>Safari</strong> on your iPhone (Wi-Fi or Tailscale).</li><li>Tap <strong>Share → Add to Home Screen</strong>.</li><li>Launch <strong>Sonoris</strong> from your Home Screen and pair once.</li></ol></details></div>
+          <div class="sechead">Connected devices <span class="sec-count" id="devcount">0</span></div>
+          <div class="flat-list settings-list" id="deviceslist"></div>
+          <div class="sechead">Connection</div>
+          <div class="flat-list settings-list">
+            <div class="set-row"><div><div class="set-lab">Library sync</div><div class="set-sub" id="libstat">—</div></div><button type="button" class="pill-btn sm tinted" id="setrefreshlib">Sync</button></div>
+            <div class="set-row"><div><div class="set-lab">Addresses</div><div class="set-sub" id="endpointslist">Checking…</div></div></div>
+            <div class="set-row"><div><div class="set-lab">Unpair this browser</div><div class="set-sub">Removes the saved token from this device</div></div><button type="button" class="pill-btn sm destructive" id="unpairbtn">Unpair</button></div>
+            <div class="set-row set-row-col" id="installrow"><details class="install-guide"><summary><span>Install on iPhone</span><svg class="install-chev" width="16" height="16"><use href="#i-chev"/></svg></summary><ol><li>Open this page in Safari on your iPhone.</li><li>Tap Share, then Add to Home Screen.</li><li>Open Sonoris from your Home Screen and pair once.</li></ol></details></div>
           </div>
         </div>
       </section>
     </main>
 
     <div id="minibar" class="glass-regular" hidden>
-      <div class="mini-art"><img id="miniart" alt=""><span id="mininote" class="show"><svg width="19" height="19"><use href="#i-note"/></svg></span></div>
-      <div class="mini-meta"><div class="mini-title" id="minititle">Not Playing</div><div class="mini-sub" id="minisub"></div></div>
-      <button class="mini-btn" id="minipp" aria-label="Play or Pause"><svg><use href="#i-play"/></svg></button>
-      <button class="mini-btn" id="mininext" aria-label="Next"><svg><use href="#i-next"/></svg></button>
+      <div class="mini-art"><img id="miniart" alt=""><span id="mininote" class="show"><svg width="18" height="18"><use href="#i-note"/></svg></span></div>
+      <div class="mini-meta"><div class="mini-title" id="minititle">Not playing</div><div class="mini-sub" id="minisub"></div></div>
+      <button type="button" class="mini-btn" id="minipp" aria-label="Play or pause"><svg><use href="#i-play"/></svg></button>
+      <button type="button" class="mini-btn" id="mininext" aria-label="Next"><svg><use href="#i-next"/></svg></button>
       <div class="mini-prog" id="miniprog"></div>
     </div>
     <nav id="tabbar" class="glass-regular" aria-label="Main navigation"></nav>
-  </div>
-
-  <div id="npsheet">
-    <div id="npbg"></div>
-    <div class="np-inner">
-      <div class="np-grabber" aria-hidden="true"></div>
-      <div class="np-top"><button id="npcollapse" class="glass-circle sm" aria-label="Close"><svg viewBox="0 0 24 24" width="20" height="20"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button><button id="npeqpill" class="glass-pill-btn sm" hidden></button></div>
-      <div class="np-col-art"><div class="np-artwrap"><img id="npart" alt=""><div id="npartph"><svg width="64" height="64"><use href="#i-note"/></svg></div></div></div>
-      <div class="np-col-ctrl">
-        <div class="np-titlebar"><div class="np-titles"><div class="np-name" id="npname"><span>—</span></div><div class="np-sub" id="npsub"></div></div><button id="npmore" class="glass-circle sm" aria-label="More"><svg width="18" height="18"><use href="#i-dots"/></svg></button></div>
-        <div class="np-seek"><div class="liquid-slider-shell" id="npseek-shell"><canvas class="liquid-slider-gl" aria-hidden="true"></canvas><input type="range" id="npseek" min="0" max="1000" value="0" aria-label="Seek"></div><div class="np-times"><span id="npelapsed">0:00</span><span id="npremain">-0:00</span></div></div>
-        <div class="np-controls">
-          <button id="npshuffle" class="np-mini-t" aria-label="Shuffle"><svg width="20" height="20"><use href="#i-shuffle"/></svg></button>
-          <button id="npprev" class="np-skip" aria-label="Previous"><svg><use href="#i-prev"/></svg></button>
-          <button id="nppp" class="np-play glass-clear" aria-label="Play or Pause"><svg id="npppicon"><use href="#i-play"/></svg></button>
-          <button id="npnext" class="np-skip" aria-label="Next"><svg><use href="#i-next"/></svg></button>
-          <button id="nprepeat" class="np-mini-t" aria-label="Repeat"><svg width="20" height="20"><use href="#i-repeat"/></svg><b id="nprepeatbadge" hidden>1</b></button>
-        </div>
-        <div class="np-volume"><button id="npmute" class="vol-btn" aria-label="Mute"></button><div class="liquid-slider-shell" id="npvol-shell"><canvas class="liquid-slider-gl" aria-hidden="true"></canvas><input type="range" id="npvol" min="0" max="100" value="50" aria-label="Volume"></div><svg viewBox="0 0 24 24" class="vol-ic"><path d="M4 9v6h4l5 4V5L8 9z" fill="currentColor"/><path d="M16 8a5 5 0 0 1 0 8M18.5 5.5a9 9 0 0 1 0 13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></div>
-        <div class="np-actions">
-          <button id="npfav" class="glass-circle" aria-label="Favorite"></button>
-          <button id="npeq" class="glass-circle" aria-label="Equalizer"><svg width="22" height="22"><use href="#i-eq"/></svg></button>
-          <button id="npairplay" class="glass-circle" aria-label="Playback Output"><svg width="22" height="22"><use href="#i-ap"/></svg></button>
-          <button id="npqbtn" class="glass-circle" aria-label="Playing Next"><svg width="22" height="22"><use href="#i-queue"/></svg></button>
-        </div>
-      </div>
-    </div>
-  </div>
-
-  <div id="qsheet" hidden>
-    <div class="q-inner">
-      <header class="q-nav"><button class="glass-circle sm" id="qback" aria-label="Close"><svg width="16" height="20"><use href="#i-back"/></svg></button><h2 class="q-title">Playing Next</h2><div class="q-toggles"><button id="qshuffle" class="glass-circle sm q-toggle" aria-label="Shuffle"><svg width="19" height="19"><use href="#i-shuffle"/></svg></button><button id="qrepeat" class="glass-circle sm q-toggle" aria-label="Repeat"><svg width="19" height="19"><use href="#i-repeat"/></svg><b id="qrepeatbadge" hidden>1</b></button><button id="qautomix" class="glass-circle sm q-toggle" aria-label="AutoMix"><svg width="19" height="19"><use href="#i-inf"/></svg></button></div></header>
-      <div class="q-sub" id="qsource"></div>
-      <div class="scroll q-scroll" id="qscroll"><div id="npqueue" class="rows"></div></div>
-    </div>
   </div>
 
   <div id="sheet" hidden>
@@ -228,40 +260,40 @@
     <div class="sheet-wrap"><div class="sheet-card glass-regular">
       <div class="sheet-head"><span id="sheetart" class="sheet-art"></span><div class="sheet-meta"><div class="sheet-title" id="sheettitle"></div><div class="sheet-sub" id="sheetsub"></div></div></div>
       <div class="sheet-actions" id="sheetacts">
-        <button class="pill-btn sheet-btn" data-act="fav"><span id="sheetfavlab">Favorite</span><svg width="19" height="19" fill="none"><use href="#i-heart"/></svg></button>
-        <button class="pill-btn sheet-btn" data-act="play"><span>Play Now</span><svg width="19" height="19"><use href="#i-play"/></svg></button>
-        <button class="pill-btn sheet-btn" data-act="next"><span>Play Next</span><svg width="19" height="19"><use href="#i-next"/></svg></button>
-        <button class="pill-btn sheet-btn" data-act="later"><span>Play Last</span><svg width="19" height="19"><use href="#i-queue"/></svg></button>
-        <button class="pill-btn sheet-btn" id="sheetaddlib" data-act="addlib" hidden><span>Add to Library</span><span>+</span></button>
-        <button class="pill-btn sheet-btn warn" id="sheetremove" data-act="remove" hidden><span>Remove from Up Next</span><span>−</span></button>
+        <button type="button" class="pill-btn sheet-btn" data-act="fav"><span id="sheetfavlab">Favorite</span><svg width="19" height="19" fill="none"><use href="#i-heart"/></svg></button>
+        <button type="button" class="pill-btn sheet-btn" data-act="play"><span>Play now</span><svg width="19" height="19"><use href="#i-play"/></svg></button>
+        <button type="button" class="pill-btn sheet-btn" data-act="next"><span>Play next</span><svg width="19" height="19"><use href="#i-next"/></svg></button>
+        <button type="button" class="pill-btn sheet-btn" data-act="later"><span>Play last</span><svg width="19" height="19"><use href="#i-queue"/></svg></button>
+        <button type="button" class="pill-btn sheet-btn" id="sheetaddlib" data-act="addlib" hidden><span>Add to library</span><span>+</span></button>
+        <button type="button" class="pill-btn sheet-btn warn" id="sheetremove" data-act="remove" hidden><span>Remove from Up next</span><span>−</span></button>
       </div>
-      <button class="pill-btn sheet-cancel" id="sheetcancel">Cancel</button>
+      <button type="button" class="pill-btn sheet-cancel" id="sheetcancel">Cancel</button>
     </div></div>
   </div>
 
   <dialog id="homemodal" class="lg-dialog glass-regular" closedby="any" aria-labelledby="homemodaltitle">
-    <div class="lg-dialog-head"><h2 id="homemodaltitle">Customize Home</h2><button type="button" class="pill-btn sm primary" id="homedone">Done</button></div>
-    <p class="lg-dialog-sub">Show, hide, or reorder sections on your Library Home screen.</p>
+    <div class="lg-dialog-head"><h2 id="homemodaltitle">Customize Library</h2><button type="button" class="pill-btn sm primary" id="homedone">Done</button></div>
+    <p class="lg-dialog-sub">Show, hide, or reorder Library sections.</p>
     <div id="homeeditor" class="home-editor-list"></div>
   </dialog>
 
   <dialog id="renamemodal" class="lg-dialog glass-regular" closedby="any" aria-labelledby="renametitle">
     <form id="renameform" method="dialog">
-      <div class="lg-dialog-head"><h2 id="renametitle">Rename Device</h2><button type="button" class="pill-btn sm" id="renamecancel">Cancel</button></div>
-      <p class="lg-dialog-sub">Update the label shown in Connected Devices.</p>
+      <div class="lg-dialog-head"><h2 id="renametitle">Rename device</h2><button type="button" class="pill-btn sm" id="renamecancel">Cancel</button></div>
+      <p class="lg-dialog-sub">Update the name shown in Connected devices.</p>
       <input id="renameinput" class="lg-dialog-input" type="text" maxlength="40" placeholder="Device name" autocomplete="off" required>
       <div class="lg-dialog-actions"><button type="submit" class="pill-btn sm primary">Save</button></div>
     </form>
   </dialog>
 
   <dialog id="airplaymodal" class="lg-dialog glass-regular" closedby="any" aria-labelledby="airplaytitle">
-    <div class="lg-dialog-head"><h2 id="airplaytitle">Playback Output</h2><button type="button" class="pill-btn sm primary" id="airplaydone">Done</button></div>
-    <p class="lg-dialog-sub">Choose where Apple Music plays from your Mac.</p>
+    <div class="lg-dialog-head"><h2 id="airplaytitle">Playback output</h2><button type="button" class="pill-btn sm primary" id="airplaydone">Done</button></div>
+    <p class="lg-dialog-sub">Choose where audio plays.</p>
     <div id="airplaymodalbody" class="home-editor-list"></div>
   </dialog>
 
   <audio id="liveaudio" playsinline preload="none"></audio>
-  <div class="scroll-scrim-bottom" aria-hidden="true"></div>
+  <div class="scroll-scrim-bottom" id="bottomscrim" aria-hidden="true"></div>
   <div id="connbar" class="glass-regular" hidden><span class="spin"></span><span id="conntext">Connecting…</span></div>
 </div>
 <div id="toast" class="glass-regular" hidden></div>

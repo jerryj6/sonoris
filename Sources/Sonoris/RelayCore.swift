@@ -173,6 +173,8 @@ final class RelayCore: ObservableObject {
     }()
 
     private var pollTask: Task<Void, Never>?
+    private var pollWake: CheckedContinuation<Void, Never>?
+    private var pollNeedsImmediate = false
     private var saveDevicesTask: Task<Void, Never>?
     private var fadeResetTask: Task<Void, Never>?
     private var bonjour: NetService?
@@ -209,13 +211,15 @@ final class RelayCore: ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self, Date().timeIntervalSince(self.lastPushWake) >= 0.08 else { return }
                 self.lastPushWake = Date()
-                _ = await self.tick()
+                self.wakePoll()
             }
         }
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
-                let delay = await self?.tick() ?? 1.2
-                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                guard let self else { break }
+                let delay = await self.tick()
+                if self.pollNeedsImmediate { self.pollNeedsImmediate = false; continue }
+                await self.sleepPoll(seconds: delay)
             }
         }
         Task { await server.start(core: self) }
@@ -429,6 +433,22 @@ final class RelayCore: ObservableObject {
         }
     }
 
+    func wakePoll() {
+        if let cont = pollWake { pollWake = nil; cont.resume() }
+        else { pollNeedsImmediate = true }
+    }
+
+    private func sleepPoll(seconds: TimeInterval) async {
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            pollWake = cont
+            let ns = UInt64(max(0.1, seconds) * 1_000_000_000)
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: ns)
+                if let c = self?.pollWake { self?.pollWake = nil; c.resume() }
+            }
+        }
+    }
+
     private func tick() async -> TimeInterval {
         musicRunning = music.isRunning()
         accessibilityOK = music.isAccessibilityTrusted(prompt: false)
@@ -444,7 +464,7 @@ final class RelayCore: ObservableObject {
             activePreview = nil
         }
 
-        var nextDelay: TimeInterval = snap.state == .playing ? 1.2 : 2.2
+        var nextDelay: TimeInterval = snap.state == .playing ? 1.2 : (clientCount > 0 ? 3.0 : (musicRunning ? 15.0 : 30.0))
         if let q = queue, q.active {
             if Date().timeIntervalSince(lastHandoff) >= 3.5 { reconcileQueue(snap, q: q) }
             if snap.state == .playing, let t = snap.track, snap.repeat != .one {
@@ -1008,7 +1028,7 @@ final class RelayCore: ObservableObject {
                                   track: Track(id: "1538003843", playlistID: "library", name: "Levitating", artist: "Dua Lipa", album: "Future Nostalgia", albumArtist: "Dua Lipa", genre: "Pop", duration: 203.8, trackNumber: 5, discNumber: 1, favorited: true), eqEnabled: true)
         queue = PlayQueue(label: "Future Nostalgia", ids: libOrder.map { "library|\($0)" }, index: 0, active: true)
         let pop = EQCatalog.profile(id: "modern-pop")!
-        eq = EQState(enabled: true, preamp: pop.preamp, bands: pop.bands, preset: pop.id, profileName: pop.name, autoEQ: true, autoReason: "Matched genre 'Pop'")
+        eq = EQState(enabled: true, preamp: pop.preamp, bands: pop.bands, preset: pop.id, profileName: pop.name, autoEQ: true, autoReason: "Matched Pop")
         Task { self.currentArtwork = (await self.sizedArtwork(trackID: "1538003843", playlist: "library", width: 600)).flatMap(NSImage.init(data:)); await self.refreshAirPlayCache() }
     }
 
