@@ -120,7 +120,7 @@ public enum SmartEQEngine {
             for (kws, id, w) in genreRules {
                 if let hit = kws.first(where: { ng == $0 || ng.contains($0) }) {
                     scores[id, default: 0] += w * (ng == hit ? 1.4 : 1.0)
-                    reasons[id, default: []].append("genre '\(input.genre)'")
+                    reasons[id, default: []].append(input.genre)
                 }
             }
         }
@@ -129,7 +129,7 @@ public enum SmartEQEngine {
         }
         let aw = genericGenres.contains(ng) ? 7.5 : 2.5
         for (artists, id) in artistHints where artists.contains(where: { na.contains($0) }) {
-            scores[id, default: 0] += aw; reasons[id, default: []].append("artist '\(input.artist)'")
+            scores[id, default: 0] += aw; reasons[id, default: []].append(input.artist)
         }
         if input.year > 0 && input.year < 1960 && scores["classical-score"] == nil && scores["jazz-blues"] != nil {
             scores["jazz-blues", default: 0] += 0.5
@@ -137,7 +137,7 @@ public enum SmartEQEngine {
         if let best = scores.max(by: { $0.value < $1.value }), let p = EQCatalog.profile(id: best.key) {
             let uniq = Array(NSOrderedSet(array: reasons[best.key] ?? [])) as? [String] ?? []
             return EQMatchResult(profile: p, confidence: min(0.99, max(0.45, best.value / 14.0)),
-                                 reason: uniq.isEmpty ? "Matched \(p.name)" : "Matched " + uniq.prefix(2).joined(separator: " + "))
+                                 reason: uniq.isEmpty ? "Matched \(p.name)" : "Matched " + uniq.prefix(2).joined(separator: ", "))
         }
         let fb = EQCatalog.profile(id: fallbackID) ?? EQCatalog.profiles[1]
         return EQMatchResult(profile: fb, confidence: 0.35, reason: "Default balanced profile (no genre metadata)")

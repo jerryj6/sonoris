@@ -345,8 +345,24 @@ final class RelayCore: ObservableObject {
             devices[idx].lastSeen = now
         } else {
             let p = Self.parseUA(userAgent ?? "")
-            let defName = (name?.isEmpty == false ? name! : nil) ?? (pwa == true ? "\(p.0) PWA" : "\(p.0) · \(p.1)")
-            devices.insert(.init(id: id, name: defName, platform: p.0, browser: p.1, pwa: pwa ?? false, ip: ipStr, transport: tr, firstSeen: now, lastSeen: now, online: online ?? false, revoked: false), at: 0)
+            let isPWA = pwa ?? false
+            let defName = (name?.isEmpty == false ? name! : nil) ?? (isPWA ? "\(p.0) PWA" : "\(p.0) · \(p.1)")
+            // Reuse matching offline non-PWA localhost entry to avoid duplicate browser rows
+            if !isPWA && tr == "Localhost",
+               let dup = devices.firstIndex(where: { !$0.online && !$0.pwa && $0.transport == "Localhost" && $0.platform == p.0 && $0.browser == p.1 && $0.name == defName }) {
+                devices[dup].id = id
+                devices[dup].ip = ipStr
+                devices[dup].lastSeen = now
+                if let online { devices[dup].online = online }
+            } else {
+                devices.insert(.init(id: id, name: defName, platform: p.0, browser: p.1, pwa: isPWA, ip: ipStr, transport: tr, firstSeen: now, lastSeen: now, online: online ?? false, revoked: false), at: 0)
+            }
+            // Cap offline anonymous localhost rows at 2
+            var seenLocal = 0
+            devices.removeAll { d in
+                guard !d.online && !d.pwa && d.transport == "Localhost" else { return false }
+                seenLocal += 1; return seenLocal > 2
+            }
         }
         scheduleSaveDevices()
     }
@@ -697,7 +713,7 @@ final class RelayCore: ObservableObject {
 
     func clearQueue() {
         if let q = queue, q.active, q.ids.indices.contains(q.index), snapshot.track != nil {
-            queue = PlayQueue(label: q.label, ids: [q.ids[q.index]], index: 0, active: true)
+            queue = PlayQueue(label: "", ids: [q.ids[q.index]], index: 0, active: true)
         } else { queue = nil }
         qVer &+= 1; pushState(force: true, includeQueue: true)
     }
@@ -1026,7 +1042,7 @@ final class RelayCore: ObservableObject {
         if let raw = try? JSONSerialization.data(withJSONObject: payload) { cachedLibRaw = raw; cachedLibGzip = Gzip.compress(raw) }
         snapshot = PlayerSnapshot(connected: true, state: .playing, position: 68, volume: 72, mute: false, shuffle: false, repeat: .off,
                                   track: Track(id: "1538003843", playlistID: "library", name: "Levitating", artist: "Dua Lipa", album: "Future Nostalgia", albumArtist: "Dua Lipa", genre: "Pop", duration: 203.8, trackNumber: 5, discNumber: 1, favorited: true), eqEnabled: true)
-        queue = PlayQueue(label: "Future Nostalgia", ids: libOrder.map { "library|\($0)" }, index: 0, active: true)
+        queue = PlayQueue(label: "Library", ids: libOrder.map { "library|\($0)" }, index: 0, active: true)
         let pop = EQCatalog.profile(id: "modern-pop")!
         eq = EQState(enabled: true, preamp: pop.preamp, bands: pop.bands, preset: pop.id, profileName: pop.name, autoEQ: true, autoReason: "Matched Pop")
         Task { self.currentArtwork = (await self.sizedArtwork(trackID: "1538003843", playlist: "library", width: 600)).flatMap(NSImage.init(data:)); await self.refreshAirPlayCache() }
