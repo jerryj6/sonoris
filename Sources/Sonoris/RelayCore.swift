@@ -842,12 +842,22 @@ final class RelayCore: ObservableObject {
         guard let url = c.url, let (data, _) = try? await URLSession.shared.data(from: url),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let results = obj["results"] as? [[String: Any]] else { return "[]" }
-        let out: [[String: Any]] = results.map { r in
-            ["n":r["trackName"] as? String ?? "","a":r["artistName"] as? String ?? "","al":r["collectionName"] as? String ?? "",
-             "art":(r["artworkUrl100"] as? String ?? "").replacingOccurrences(of: "100x100bb", with: "300x300bb"),
-             "url":r["trackViewUrl"] as? String ?? "","id":(r["trackId"] as? NSNumber)?.stringValue ?? "",
-             "d":((r["trackTimeMillis"] as? NSNumber)?.doubleValue ?? 0) / 1000.0,
-             "g":r["primaryGenreName"] as? String ?? "","preview":r["previewUrl"] as? String ?? ""]
+        var out: [[String: Any]] = []
+        out.reserveCapacity(results.count)
+        for r in results {
+            let art = (r["artworkUrl100"] as? String ?? "").replacingOccurrences(of: "100x100bb", with: "300x300bb")
+            let ms = (r["trackTimeMillis"] as? NSNumber)?.doubleValue ?? 0
+            out.append([
+                "n": r["trackName"] as? String ?? "",
+                "a": r["artistName"] as? String ?? "",
+                "al": r["collectionName"] as? String ?? "",
+                "art": art,
+                "url": r["trackViewUrl"] as? String ?? "",
+                "id": (r["trackId"] as? NSNumber)?.stringValue ?? "",
+                "d": ms / 1000.0,
+                "g": r["primaryGenreName"] as? String ?? "",
+                "preview": r["previewUrl"] as? String ?? ""
+            ])
         }
         let json = (try? JSONSerialization.data(withJSONObject: out)).flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
         if searchCache.count > 64 { searchCache.removeAll() }
