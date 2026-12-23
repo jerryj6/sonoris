@@ -90,7 +90,9 @@ const LiquidGL = (() => {
     slider: COMMON + `uniform vec2 size;uniform float pos,zero,press,dark,ticks,vel,pad;uniform vec3 accent;
       vec4 sc(vec2 q,float trv){float rd=length(vec2(max(abs(q.x)-trv*.5,0.),q.y));float tr=1.-smoothstep(1.9,2.9,rd);
         float px=(pos-.5)*trv,zx=(zero-.5)*trv;
-        float fm=zero<.01?(1.-smoothstep(px-.8,px+.8,q.x)):smoothstep(min(px,zx)-.8,min(px,zx)+.8,q.x)*(1.-smoothstep(max(px,zx)-.8,max(px,zx)+.8,q.x));
+        float fm;
+        if(zero<.01){float capD=length(vec2(max(q.x-px,0.),q.y));fm=1.-smoothstep(2.0,3.0,capD);}
+        else{float lo=min(px,zx),hi=max(px,zx);float segD=length(vec2(max(lo-q.x,max(q.x-hi,0.)),q.y));fm=1.-smoothstep(2.0,3.0,segD);}
         vec3 rail=mix(vec3(.74,.74,.78),vec3(.30,.31,.35),dark);
         vec3 rc=mix(rail,accent,fm);float ra=tr*mix(mix(.52,.60,dark),.98,fm);
         if(ticks>1.5){float sp=trv/max(1.,ticks-1.);float idx=clamp(floor((q.x+trv*.5)/sp+.5),0.,ticks-1.);float td=length(q-vec2(-trv*.5+idx*sp,0.));float ta=(1.-smoothstep(.9,1.7,td))*mix(.28,.34,dark)*(1.-fm*.45);rc=mix(rc,mix(vec3(.18),vec3(.92),dark),ta*(1.-ra*.4));ra=max(ra,ta);}
@@ -103,29 +105,34 @@ const LiquidGL = (() => {
         for(int i=0;i<4;i++){float t0=float(i)*.33333334;vec4 t=sc(c-t0*off,trv);sum.g+=(1.-t0)*t.g*t.a;sum.b+=t0*t.b*t.a;sum.a+=t.a;}
         float a=sum.a*.14285715;vec3 rgb=clamp(sum.rgb*vec3(.5,.33333334,.5)/max(a,1e-4),0.,1.);return vec4(rgb,a);}
       void main(){vec2 p=(uv-.5)*size;float trv=max(10.,size.x-pad*2.);float px=(pos-.5)*trv;
-        vec2 hs=mix(vec2(13.5,8.),vec2(22.,14.),press);float st=min(abs(vel)*3.,4.)*press;hs+=vec2(st,-st*.26);float rad=min(hs.x,hs.y);
+        vec2 hs=mix(vec2(13.5,8.),vec2(22.5,14.5),press);float st=min(abs(vel)*3.2,4.4)*press;hs+=vec2(st,-st*.25);float rad=min(hs.x,hs.y);
         vec2 l=p-vec2(px,0.);float d=rr(l,hs,rad);vec4 b=sc(p,trv);
-        float sh=exp(-max(rr(l-vec2(0.,-2.2),hs,rad),0.)*.28)*(1.-smoothstep(0.,1.,-d));
-        b=overC(b,vec4(0.,0.,0.,sh*mix(mix(.13,.24,press),mix(.34,.44,press),dark)));
+        float sh=exp(-max(rr(l-vec2(0.,-2.2),hs,rad),0.)*.26)*(1.-smoothstep(0.,1.,-d))*(1.-smoothstep(12.,20.,d));
+        b=overC(b,vec4(0.,0.,0.,sh*mix(mix(.12,.22,press),mix(.32,.42,press),dark)));
         if(d<1.2){float ins=max(-d,0.);vec2 n=nrm(l,hs,rad);
-          float inR=glassProf(ins,6.2,1./10.);float outR=glassProf(ins,-3.5,1./4.5);
-          vec2 off=n*glassProf(ins,4.6,1./9.5)*press;
-          vec4 ri=abSc(p-n*inR*press-l*.05*press,off,trv);
-          vec4 ro=sc(p-n*outR*press,trv);
-          float rimBlend=smoothstep(3.2,0.,ins)*press;
-          vec4 ref=mix(ri,ro,rimBlend*.40);
+          vec2 ln=l/max(hs,vec2(1.));float r2=clamp(dot(ln,ln),0.,1.2);
+          float dirSign=zero<.01?1.:(pos>=zero?1.:-1.);
+          // Optical convex dome + fluid meniscus bends the colored fill boundary inside the glass pill
+          vec2 barrel=l*(.12+.20*r2)*press;
+          vec2 menis=vec2((ln.y*ln.y-.38)*(4.8*dirSign-vel*2.6),0.)*press;
+          float inR=glassProf(ins,6.6,1./10.5);float outR=glassProf(ins,-3.6,1./4.5);
+          vec2 off=n*glassProf(ins,4.8,1./9.5)*press;
+          vec4 ri=abSc(p-n*inR*press-barrel-menis,off,trv);
+          vec4 ro=sc(p-n*outR*press-menis*.45,trv);
+          float rimBlend=smoothstep(3.4,0.,ins)*press;
+          vec4 ref=mix(ri,ro,rimBlend*.42);
           ref.rgb=lumaBoost(ref.rgb,.28*press);
-          float bleed=smoothstep(5.5,0.,ins)*press*.22;
+          float bleed=smoothstep(5.8,0.,ins)*press*.22;
           ref.rgb=mix(ref.rgb,lumaBoost(accent,.25),bleed*(.35+ref.a*.65));
           vec3 gt=mix(vec3(.99,.995,1.),vec3(.88,.93,1.),dark);
           vec3 glass=mix(gt,ref.rgb,ref.a);
           float rs=ringSh(l,hs,rad,vec2(0.,-1.1),1.2,1.6)*press;
           glass=mix(glass,vec3(0.),rs*mix(.14,.26,dark));
-          float kf=kfLobe(ins,n,4.2,.18,.65,normalize(vec2(-.7,.7)))*press;
+          float kf=kfLobe(ins,n,4.4,.18,.64,normalize(vec2(-.7,.7)))*press;
           float rim=1.-smoothstep(.2,1.4,ins);
-          glass=colorBias(glass,kf*.42)+vec3(rim*mix(mix(-.06,.04,dark),.16,press));
+          glass=colorBias(glass,kf*.44)+vec3(rim*mix(mix(-.06,.04,dark),.18,press));
           vec3 col=mix(vec3(1.),glass,press*.96);
-          float ga=mix(.99,clamp(mix(.14,.82,ref.a)+rim*.36+kf*.28+rs*.14,0.,1.),press);
+          float ga=mix(.99,clamp(mix(.14,.84,ref.a)+rim*.38+kf*.28+rs*.14,0.,1.),press);
           float cv=1.-smoothstep(-.7,.7,d);
           b=overC(vec4(col,cv*ga),b);}
         gl_FragColor=vec4(clamp(b.rgb,0.,1.)*clamp(b.a,0.,1.),clamp(b.a,0.,1.));}`,
@@ -141,12 +148,14 @@ const LiquidGL = (() => {
         vec3 railC=mix(vec3(.74,.74,.78),vec3(.29,.30,.34),dark);
         for(int i=0;i<10;i++){
           float dx=q.x-xs[i];
-          if(abs(dx)>4.5)continue;
+          if(abs(dx)>5.5)continue;
           float rd=length(vec2(dx,max(abs(q.y)-HALF_R,0.)));
           float tr=1.-smoothstep(1.85,2.75,rd);
           if(tr<=0.)continue;
           float py=(vals[i]-.5)*HALF_R*2.;
-          float fm=smoothstep(min(py,0.)-.8,min(py,0.)+.8,q.y)*(1.-smoothstep(max(py,0.)-.8,max(py,0.)+.8,q.y));
+          float lo=min(py,0.),hi=max(py,0.);
+          float segD=length(vec2(dx,max(lo-q.y,max(q.y-hi,0.))));
+          float fm=1.-smoothstep(1.9,2.85,segD);
           vec3 rc=mix(railC,accent,fm);float ra=tr*mix(mix(.52,.60,dark),.98,fm);
           c=overC(vec4(rc,ra),c);}
         return c;}
@@ -158,19 +167,24 @@ const LiquidGL = (() => {
         float a=sum.a*.14285715;vec3 rgb=clamp(sum.rgb*vec3(.5,.33333334,.5)/max(a,1e-4),0.,1.);return vec4(rgb,a);}
       vec4 drawThumb(vec4 b,vec2 p,int idx,float cx,float v,float pr,float vl){
         float py=(v-.5)*HALF_R*2.;
-        vec2 hs=mix(vec2(11.5,6.5),vec2(15.5,11.5),pr);
-        float st=min(abs(vl)*2.8,3.5)*pr;hs+=vec2(-st*.26,st);float rad=min(hs.x,hs.y);
+        vec2 hs=mix(vec2(11.2,6.4),vec2(15.2,11.6),pr);
+        float st=min(abs(vl)*2.8,3.6)*pr;hs+=vec2(-st*.24,st);float rad=min(hs.x,hs.y);
         vec2 l=p-vec2(cx,py);float d=rr(l,hs,rad);
-        if(d>8.)return b;
-        float sh=exp(-max(rr(l-vec2(0.,-2.0),hs,rad),0.)*.30)*(1.-smoothstep(0.,1.,-d));
-        b=overC(b,vec4(0.,0.,0.,sh*mix(mix(.13,.24,pr),mix(.36,.44,pr),dark)));
+        if(d>20.)return b;
+        float shFade=1.-smoothstep(8.,18.,d);
+        float sh=exp(-max(rr(l-vec2(0.,-1.8),hs,rad),0.)*.34)*(1.-smoothstep(0.,1.,-d))*shFade;
+        b=overC(b,vec4(0.,0.,0.,sh*mix(mix(.09,.18,pr),mix(.24,.34,pr),dark)));
         if(d<1.2){float ins=max(-d,0.);vec2 n=nrm(l,hs,rad);
           vec3 col=vec3(1.);float ga=.99;float rim=1.-smoothstep(.2,1.3,ins);
           if(pr>.01){
-            float inR=glassProf(ins,6.2,1./10.);float outR=glassProf(ins,-3.5,1./4.5);
+            vec2 ln=l/max(hs,vec2(1.));float r2=clamp(dot(ln,ln),0.,1.2);
+            float dirSign=v>=.5?1.:-1.;
+            vec2 barrel=l*(.12+.18*r2)*pr;
+            vec2 menis=vec2(0.,(ln.x*ln.x-.38)*(4.2*dirSign-vl*2.4))*pr;
+            float inR=glassProf(ins,6.4,1./10.);float outR=glassProf(ins,-3.5,1./4.5);
             vec2 off=n*glassProf(ins,4.6,1./9.5)*pr;
-            vec4 ri=abSc(p-n*inR*pr-l*.055*pr,off);
-            vec4 ro=sc(p-n*outR*pr);
+            vec4 ri=abSc(p-n*inR*pr-barrel-menis,off);
+            vec4 ro=sc(p-n*outR*pr-menis*.45);
             vec4 ref=mix(ri,ro,smoothstep(3.2,0.,ins)*pr*.40);
             ref.rgb=lumaBoost(ref.rgb,.28*pr);
             vec3 gt=mix(vec3(.99,.995,1.),vec3(.88,.93,1.),dark);
@@ -181,7 +195,7 @@ const LiquidGL = (() => {
             glass=colorBias(glass,kf*.45)+vec3(rim*.18);
             col=mix(vec3(1.),glass,pr*.97);
             ga=mix(.99,clamp(mix(.14,.84,ref.a)+rim*.38+kf*.30+rs*.14,0.,1.),pr);
-          } else { col+=vec3(rim*mix(-.06,.04,dark)); }
+          } else { col+=vec3(rim*mix(-.05,.04,dark)); }
           float cv=1.-smoothstep(-.7,.7,d);
           b=overC(vec4(col,cv*ga),b);}
         return b;}
@@ -318,37 +332,45 @@ const LiquidGL = (() => {
 
     orb: COMMON + `uniform sampler2D fg;uniform vec2 size;uniform float radius,press,dark;uniform vec3 art;
       void main(){vec2 p=(uv-.5)*size;float r=radius*mix(1.,.93,press);float d=length(p)-r;
-        float sh=exp(-max(length(p-vec2(0.,-4.5))-r,0.)*.18)*(1.-smoothstep(0.,1.,-d));
-        vec4 b=vec4(0.,0.,0.,sh*mix(.15,.44,dark));
+        float shFade=1.-smoothstep(10.,18.,d);
+        float sh=exp(-max(length(p-vec2(0.,-4.0))-r,0.)*.20)*(1.-smoothstep(0.,1.,-d))*shFade;
+        vec4 b=vec4(0.,0.,0.,sh*mix(mix(.13,.22,press),mix(.36,.46,press),dark));
         if(d<1.2){float ins=max(-d,0.);vec2 n=normalize(p+1e-5);
-          float inR=glassProf(ins,8.,1./10.)*(.35+press*.65);
-          vec2 off=(n*glassProf(ins,2.8,1./9.)*(.25+press*.75))/size;
-          vec4 fgRef=abTex(fg,uv-(n*inR+p*.05*press)/size,off);
-          vec3 gt=mix(vec3(.98,.99,1.),vec3(.20,.20,.24),dark);
-          float bleed=smoothstep(8.,0.,ins)*(.12+press*.18);
-          vec3 baseG=mix(gt,lumaBoost(art,.25),bleed);
-          float rs=ringSh(p,vec2(r),r,vec2(0.,-1.3),1.3,1.8)*(.4+press*.6);
-          baseG=mix(baseG,vec3(0.),rs*mix(.10,.26,dark));
-          float kf=kfLobe(ins,n,5.2,.18,.62,normalize(vec2(-.7,.7)));
+          float inR=glassProf(ins,6.5,1./11.)*(.25+press*.75);
+          vec2 off=(n*glassProf(ins,2.4,1./9.5)*(.20+press*.80))/size;
+          vec4 fgRef=abTex(fg,uv-(n*inR+p*.045*press)/size,off);
+          vec3 gt=mix(vec3(.97,.98,1.),vec3(.20,.21,.25),dark);
+          float bleed=smoothstep(9.,0.,ins)*mix(.16,.28,press);
+          vec3 baseG=mix(gt,lumaBoost(art,.24),bleed);
+          float rs=ringSh(p,vec2(r),r,vec2(0.,-1.3),1.3,1.8)*(.45+press*.55);
+          baseG=mix(baseG,vec3(0.),rs*mix(.09,.24,dark));
+          float kf=kfLobe(ins,n,5.6,.16,.58,normalize(vec2(-.7,.7)));
           float rim=1.-smoothstep(.2,1.5,ins);
-          baseG=colorBias(baseG,kf*.42)+vec3(rim*(.16+press*.12));
-          float ga=clamp(mix(.52,.52,dark)+rim*.30+kf*.28+rs*.10,0.,1.);
+          float outEdge=1.-smoothstep(0.,1.0,abs(d));
+          baseG=colorBias(baseG,kf*mix(.40,.54,press))+vec3(rim*mix(.24,.34,press));
+          float ga=clamp(mix(.36,.42,dark)+rim*.36+kf*.32+rs*.10+outEdge*mix(.14,.18,dark),0.,1.);
           vec4 glass=overC(fgRef,vec4(baseG,ga));
           float cv=1.-smoothstep(-.7,.7,d);
           b=overC(vec4(glass.rgb,cv*glass.a),b);}
         gl_FragColor=vec4(clamp(b.rgb,0.,1.)*clamp(b.a,0.,1.),clamp(b.a,0.,1.));}`,
   };
-  let glCanvas = null, gl = null;
+  let glCanvas = null, gl = null, glLost = false, lastTickT = 0;
   const progs = {}, widgets = new Set(), dirty = new Set();
   let raf = 0;
 
-  function ensureGL() {
-    if (gl) return gl;
-    if (glCanvas) return null;
-    glCanvas = document.createElement('canvas');
-    glCanvas.width = 512; glCanvas.height = 256;
-    gl = glCanvas.getContext('webgl', { alpha: true, premultipliedAlpha: true, antialias: false, preserveDrawingBuffer: true, powerPreference: 'low-power' });
-    if (!gl) return null;
+  // Second-order damped spring solver (SwiftUI interactive spring feel)
+  function stepSpring(st, target, stiffness = 420, damping = 28, dt = 1 / 60) {
+    const a = (target - st.v) * stiffness - st.vel * damping;
+    st.vel += a * dt;
+    st.v += st.vel * dt;
+    if (Math.abs(target - st.v) < 0.0005 && Math.abs(st.vel) < 0.0025) {
+      st.v = target; st.vel = 0; return false;
+    }
+    return true;
+  }
+
+  function compilePrograms() {
+    if (!gl || gl.isContextLost()) return false;
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
     const mk = (t, s, name) => {
@@ -356,7 +378,7 @@ const LiquidGL = (() => {
       if (!gl.getShaderParameter(o, gl.COMPILE_STATUS)) { console.error(`LiquidGL ${name} shader error:`, gl.getShaderInfoLog(o)); return null; }
       return o;
     };
-    const v = mk(gl.VERTEX_SHADER, VS, 'vs'); if (!v) { gl = null; return null; }
+    const v = mk(gl.VERTEX_SHADER, VS, 'vs'); if (!v) return false;
     const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1,1,-1,-1,1,1,1]), gl.STATIC_DRAW);
     for (const [name, fs] of Object.entries(FS)) {
@@ -369,6 +391,29 @@ const LiquidGL = (() => {
       progs[name] = { p, u, a: gl.getAttribLocation(p, 'a') };
     }
     gl.enable(gl.SCISSOR_TEST);
+    return true;
+  }
+
+  function ensureGL() {
+    if (gl && !glLost && !gl.isContextLost()) return gl;
+    if (glCanvas) return null;
+    glCanvas = document.createElement('canvas');
+    glCanvas.width = 512; glCanvas.height = 256;
+    glCanvas.addEventListener('webglcontextlost', e => {
+      e.preventDefault(); glLost = true;
+      for (const w of widgets) delete w.el.dataset.gl;
+    });
+    glCanvas.addEventListener('webglcontextrestored', () => {
+      glLost = false;
+      if (compilePrograms()) {
+        for (const w of widgets) {
+          if (w.onContextRestored) w.onContextRestored();
+          if (w.el.isConnected) { w.el.dataset.gl = 'true'; if (w.markDirty) w.markDirty(); kick(w); }
+        }
+      }
+    });
+    gl = glCanvas.getContext('webgl', { alpha: true, premultipliedAlpha: true, antialias: false, preserveDrawingBuffer: true, powerPreference: 'low-power' });
+    if (!gl || !compilePrograms()) { gl = null; return null; }
     return gl;
   }
 
@@ -420,13 +465,17 @@ const LiquidGL = (() => {
   function prune() {
     for (const w of widgets) if (!w.el.isConnected) { w.ro?.disconnect(); w.tex && gl?.deleteTexture(w.tex); widgets.delete(w); dirty.delete(w); }
   }
-  function tick() {
+  function tick(now) {
     raf = 0; prune();
+    if (!gl || glLost || gl.isContextLost()) return;
+    const dt = lastTickT ? Math.min(0.033, Math.max(0.004, (now - lastTickT) / 1000)) : 1 / 60;
+    lastTickT = now;
     const list = [...dirty]; dirty.clear();
-    for (const w of list) if (w.draw()) dirty.add(w);
+    for (const w of list) if (w.draw(dt)) dirty.add(w);
     if (dirty.size) raf = requestAnimationFrame(tick);
+    else lastTickT = 0;
   }
-  function kick(w) { if (!gl || !w) return; dirty.add(w); if (!raf) raf = requestAnimationFrame(tick); }
+  function kick(w) { if (!gl || glLost || !w) return; dirty.add(w); if (!raf) raf = requestAnimationFrame(tick); }
   function sizeCanvas(w) {
     const r = w.canvas.getBoundingClientRect();
     const dpr = Math.min(devicePixelRatio || 1, 3);
@@ -446,7 +495,11 @@ const LiquidGL = (() => {
     return w;
   }
   return {
-    register, render, kick, makeTex, uploadTex,
+    register, render, kick, makeTex, uploadTex, stepSpring,
+    ensureHealthy() {
+      if (!gl || glLost || gl.isContextLost()) { for (const w of widgets) delete w.el.dataset.gl; return; }
+      for (const w of widgets) if (w.el.isConnected) { w.el.dataset.gl = 'true'; if (sizeCanvas(w)) { w.onResize?.(); if (w.markDirty) w.markDirty(); kick(w); } }
+    },
     kickAll(dirtyTex = false) { prune(); for (const w of widgets) { if (dirtyTex && w.markDirty) w.markDirty(); kick(w); } },
     resizeAll() { prune(); for (const w of widgets) if (sizeCanvas(w)) { w.onResize?.(); if (w.markDirty) w.markDirty(); kick(w); } },
   };
@@ -459,21 +512,18 @@ function mountSlider(shell, input, opts = {}) {
   const norm = () => mx() > mn() ? (+input.value - mn()) / (mx() - mn()) : 0;
   const w = {
     el: shell, canvas, prog: 'slider', width: 1, height: 34,
-    val: norm(), target: norm(), press: 0, dragging: false, vel: 0,
+    stVal: { v: norm(), vel: 0 }, stPr: { v: 0, vel: 0 }, target: norm(), dragging: false,
     sync() { this.target = norm(); LiquidGL.kick(this); },
-    draw() {
+    draw(dt = 1 / 60) {
       if (this.width < 2 || this.height < 2) return false;
-      const prev = this.val, dv = this.target - this.val, dp = (this.dragging ? 1 : 0) - this.press;
-      this.val += dv * (this.dragging ? 0.62 : 0.30); this.press += dp * 0.28;
-      this.vel = this.vel * 0.55 + (this.val - prev) * 18;
-      if (Math.abs(dv) < 0.0007) this.val = this.target;
-      if (Math.abs(dp) < 0.002) this.press = this.dragging ? 1 : 0;
+      const m1 = LiquidGL.stepSpring(this.stVal, this.target, this.dragging ? 640 : 380, this.dragging ? 38 : 29, dt);
+      const m2 = LiquidGL.stepSpring(this.stPr, this.dragging ? 1 : 0, 480, 28, dt);
       LiquidGL.render(this.canvas, 'slider', {
-        size: [this.width, this.height], pos: this.val, zero: opts.bipolar ? 0.5 : 0,
-        press: this.press, dark: isDark() ? 1 : 0, ticks: opts.ticks || 0,
-        vel: Math.max(-1.5, Math.min(1.5, this.vel)), pad: 29.5, accent: accentNorm,
+        size: [this.width, this.height], pos: Math.max(0, Math.min(1, this.stVal.v)), zero: opts.bipolar ? 0.5 : 0,
+        press: Math.max(0, Math.min(1.15, this.stPr.v)), dark: isDark() ? 1 : 0, ticks: opts.ticks || 0,
+        vel: Math.max(-1.5, Math.min(1.5, this.stVal.vel * 0.25)), pad: 29.5, accent: accentNorm,
       });
-      return Math.abs(this.target - this.val) > 0.0007 || Math.abs((this.dragging ? 1 : 0) - this.press) > 0.002 || Math.abs(this.vel) > 0.015;
+      return m1 || m2;
     },
   };
   input.addEventListener('pointerdown', () => { w.dragging = true; LiquidGL.kick(w); });
@@ -492,7 +542,8 @@ function mountEQDeck(deckEl) {
   if (inputs.length !== 10) return null;
   const norm = sl => (+sl.value + 12) / 24;
   const xs = new Float32Array(10), vals = new Float32Array(10), target = new Float32Array(10);
-  const press = new Float32Array(10), drag = new Uint8Array(10), vel = new Float32Array(10);
+  const vVel = new Float32Array(10), press = new Float32Array(10), pVel = new Float32Array(10);
+  const drag = new Uint8Array(10), velOut = new Float32Array(10);
   inputs.forEach((sl, i) => { vals[i] = target[i] = norm(sl); });
   const w = {
     el: deckEl, canvas, prog: 'eqdeck', width: 360, height: 200,
@@ -508,19 +559,24 @@ function mountEQDeck(deckEl) {
       else inputs.forEach((sl, k) => { target[k] = norm(sl); });
       LiquidGL.kick(this);
     },
-    draw() {
+    draw(dt = 1 / 60) {
       if (this.width < 20 || this.height < 20) return false;
       let more = false;
       for (let i = 0; i < 10; i++) {
-        const prev = vals[i], dv = target[i] - vals[i], dp = (drag[i] ? 1 : 0) - press[i];
-        vals[i] += dv * (drag[i] ? 0.65 : 0.30); press[i] += dp * 0.30;
-        vel[i] = vel[i] * 0.55 + (vals[i] - prev) * 18;
-        if (Math.abs(dv) < 0.0007) vals[i] = target[i];
-        if (Math.abs(dp) < 0.002) press[i] = drag[i] ? 1 : 0;
-        if (Math.abs(target[i] - vals[i]) > 0.0007 || Math.abs((drag[i] ? 1 : 0) - press[i]) > 0.002 || Math.abs(vel[i]) > 0.015) more = true;
+        const kV = drag[i] ? 640 : 340, dV = drag[i] ? 38 : 27;
+        const aV = (target[i] - vals[i]) * kV - vVel[i] * dV;
+        vVel[i] += aV * dt; vals[i] += vVel[i] * dt;
+        if (Math.abs(target[i] - vals[i]) < 0.0005 && Math.abs(vVel[i]) < 0.002) { vals[i] = target[i]; vVel[i] = 0; }
+        else more = true;
+        const tp = drag[i] ? 1 : 0;
+        const aP = (tp - press[i]) * 480 - pVel[i] * 28;
+        pVel[i] += aP * dt; press[i] += pVel[i] * dt;
+        if (Math.abs(tp - press[i]) < 0.001 && Math.abs(pVel[i]) < 0.003) { press[i] = tp; pVel[i] = 0; }
+        else more = true;
+        velOut[i] = Math.max(-1.5, Math.min(1.5, vVel[i] * 0.25));
       }
       LiquidGL.render(this.canvas, 'eqdeck', {
-        size: [this.width, this.height], xs, vals, press, vel, dark: isDark() ? 1 : 0, accent: accentNorm,
+        size: [this.width, this.height], xs, vals, press, vel: velOut, dark: isDark() ? 1 : 0, accent: accentNorm,
       });
       return more;
     },
@@ -544,22 +600,20 @@ function mountSwitch(labelEl) {
   if (!input || !canvas) return null;
   const w = {
     el: labelEl, canvas, prog: 'switch', width: 80, height: 48,
-    val: input.checked ? 1 : 0, target: input.checked ? 1 : 0, press: 0, dragging: false, vel: 0, pulse: 0,
+    stVal: { v: input.checked ? 1 : 0, vel: 0 }, stPr: { v: 0, vel: 0 }, target: input.checked ? 1 : 0, dragging: false, pulse: 0,
     sync() { this.target = input.checked ? 1 : 0; LiquidGL.kick(this); },
-    draw() {
+    draw(dt = 1 / 60) {
       if (this.width < 2 || this.height < 2) return false;
-      const prev = this.val, goalP = this.dragging ? 1 : this.pulse;
-      const dv = this.target - this.val, dp = goalP - this.press;
-      this.val += dv * (this.dragging ? 0.65 : 0.28); this.press += dp * 0.28;
-      this.pulse *= 0.80; if (this.pulse < 0.01) this.pulse = 0;
-      this.vel = this.vel * 0.55 + (this.val - prev) * 14;
-      if (Math.abs(dv) < 0.001) this.val = this.target;
-      if (Math.abs(dp) < 0.002 && !this.pulse) this.press = goalP;
+      const goalP = this.dragging ? 1 : this.pulse;
+      const m1 = LiquidGL.stepSpring(this.stVal, this.target, this.dragging ? 620 : 460, this.dragging ? 36 : 25, dt);
+      const m2 = LiquidGL.stepSpring(this.stPr, goalP, 500, 26, dt);
+      this.pulse *= Math.pow(0.06, dt * 6);
+      if (this.pulse < 0.01) this.pulse = 0;
       LiquidGL.render(this.canvas, 'switch', {
-        size: [this.width, this.height], val: this.val, press: this.press,
-        dark: isDark() ? 1 : 0, vel: Math.max(-1.5, Math.min(1.5, this.vel)), accent: accentNorm,
+        size: [this.width, this.height], val: Math.max(-0.04, Math.min(1.04, this.stVal.v)), press: Math.max(0, Math.min(1.15, this.stPr.v)),
+        dark: isDark() ? 1 : 0, vel: Math.max(-1.5, Math.min(1.5, this.stVal.vel * 0.22)), accent: accentNorm,
       });
-      return Math.abs(this.target - this.val) > 0.001 || Math.abs(goalP - this.press) > 0.002 || this.pulse > 0.01 || Math.abs(this.vel) > 0.015;
+      return m1 || m2 || this.pulse > 0.01;
     },
   };
   let active = false, moved = false, suppressClick = false, sx = 0, sv = 0;
@@ -576,7 +630,7 @@ function mountSwitch(labelEl) {
       const next = w.target >= 0.5; suppressClick = true; setTimeout(() => { suppressClick = false; }, 140);
       w.target = next ? 1 : 0;
       if (input.checked !== next) { input.checked = next; input.dispatchEvent(new Event('change', { bubbles: true })); }
-    } else w.pulse = 0.72;
+    } else w.pulse = 0.82;
     LiquidGL.kick(w);
   };
   labelEl.addEventListener('pointerdown', e => {
@@ -585,7 +639,7 @@ function mountSwitch(labelEl) {
     LiquidGL.kick(w);
   });
   labelEl.addEventListener('click', e => { if (suppressClick) { e.preventDefault(); e.stopPropagation(); } }, true);
-  input.addEventListener('change', () => { w.pulse = Math.max(w.pulse, 0.55); w.sync(); });
+  input.addEventListener('change', () => { w.pulse = Math.max(w.pulse, 0.72); w.sync(); });
   const reg = LiquidGL.register(w);
   if (reg) switchWidgets.set(input, reg);
   return reg;
@@ -596,14 +650,15 @@ const segWidgets = new Map();
 function mountSeg(segEl, onSelect) {
   const canvas = segEl?.querySelector('canvas.seg-gl'); if (!canvas) return null;
   const fgCanvas = document.createElement('canvas');
-  const tex = LiquidGL.makeTex();
+  let tex = LiquidGL.makeTex();
   const btns = () => [...segEl.querySelectorAll('button')];
   const rectOf = b => b && b.offsetWidth ? [b.offsetLeft, b.offsetWidth] : null;
   const activeRect = () => rectOf(btns().find(b => b.classList.contains('on')) || btns()[0]);
   const w = {
     el: segEl, canvas, prog: 'seg', tex, width: 1, height: 1, dpr: 2, texDirty: true,
-    tx: 2, tw: 48, x: 2, wd: 48, press: 0, dragging: false, vel: 0, inited: false,
+    tx: 2, tw: 48, stX: { v: 2, vel: 0 }, stW: { v: 48, vel: 0 }, stPr: { v: 0, vel: 0 }, dragging: false, inited: false,
     markDirty() { this.texDirty = true; },
+    onContextRestored() { tex = LiquidGL.makeTex(); this.tex = tex; this.texDirty = true; },
     paintFG() {
       const pw = this.canvas.width, ph = this.canvas.height, dpr = this.dpr || 2;
       if (pw < 2 || ph < 2) return;
@@ -618,20 +673,21 @@ function mountSeg(segEl, onSelect) {
       });
       LiquidGL.uploadTex(tex, fgCanvas); this.texDirty = false;
     },
-    onResize() { this.texDirty = true; const r = activeRect(); if (r) { this.tx = r[0]; this.tw = r[1]; if (!this.inited) { this.x = r[0]; this.wd = r[1]; this.inited = true; } } },
-    sync(anim = true) { this.texDirty = true; const r = activeRect(); if (!r) return; this.tx = r[0]; this.tw = r[1]; if (!anim || !this.inited) { this.x = r[0]; this.wd = r[1]; this.inited = true; } LiquidGL.kick(this); },
-    draw() {
+    onResize() { this.texDirty = true; const r = activeRect(); if (r) { this.tx = r[0]; this.tw = r[1]; if (!this.inited) { this.stX.v = r[0]; this.stW.v = r[1]; this.inited = true; } } },
+    sync(anim = true) { this.texDirty = true; const r = activeRect(); if (!r) return; this.tx = r[0]; this.tw = r[1]; if (!anim || !this.inited) { this.stX.v = r[0]; this.stX.vel = 0; this.stW.v = r[1]; this.stW.vel = 0; this.inited = true; } LiquidGL.kick(this); },
+    draw(dt = 1 / 60) {
       if (this.width < 26 || this.height < 26) return false;
       if (this.texDirty) this.paintFG();
-      const prev = this.x, dx = this.tx - this.x, dw = this.tw - this.wd, dp = (this.dragging ? 1 : 0) - this.press;
-      this.x += dx * (this.dragging ? 0.58 : 0.28); this.wd += dw * (this.dragging ? 0.58 : 0.28); this.press += dp * 0.28;
-      this.vel = this.vel * 0.55 + ((this.x - prev) / Math.max(10, this.width - 24)) * 20;
-      if (Math.abs(dx) < 0.15) this.x = this.tx; if (Math.abs(dw) < 0.15) this.wd = this.tw; if (Math.abs(dp) < 0.002) this.press = this.dragging ? 1 : 0;
+      const k = this.dragging ? 600 : 390, dp = this.dragging ? 38 : 27;
+      const m1 = LiquidGL.stepSpring(this.stX, this.tx, k, dp, dt);
+      const m2 = LiquidGL.stepSpring(this.stW, this.tw, k, dp, dt);
+      const m3 = LiquidGL.stepSpring(this.stPr, this.dragging ? 1 : 0, 480, 27, dt);
       LiquidGL.render(this.canvas, 'seg', {
         size: [this.width, this.height], box: [this.width - 24, this.height - 24],
-        thumbX: this.x, thumbW: this.wd, press: this.press, dark: isDark() ? 1 : 0, vel: Math.max(-1.5, Math.min(1.5, this.vel)),
+        thumbX: this.stX.v, thumbW: this.stW.v, press: Math.max(0, Math.min(1.15, this.stPr.v)), dark: isDark() ? 1 : 0,
+        vel: Math.max(-1.5, Math.min(1.5, (this.stX.vel / Math.max(10, this.width - 24)) * 0.35)),
       }, tex);
-      return Math.abs(this.tx - this.x) > 0.15 || Math.abs(this.tw - this.wd) > 0.15 || Math.abs((this.dragging ? 1 : 0) - this.press) > 0.002 || Math.abs(this.vel) > 0.015;
+      return m1 || m2 || m3;
     },
   };
   let dr = false, moved = false, suppressClick = false, sx = 0, lastHit = null;
@@ -695,11 +751,12 @@ let tabBarGL = null;
 function mountTabBar(barEl) {
   const canvas = barEl?.querySelector('#tabbar-gl'); if (!canvas) return null;
   const fgCanvas = document.createElement('canvas');
-  const tex = LiquidGL.makeTex();
+  let tex = LiquidGL.makeTex();
   const w = {
     el: barEl, canvas, prog: 'tabbar', tex, width: 1, height: 1, dpr: 2, texDirty: true,
-    tx: 4, tw: 85, x: 4, wd: 85, press: 0, dragging: false, vel: 0, inited: false,
+    tx: 4, tw: 85, stX: { v: 4, vel: 0 }, stW: { v: 85, vel: 0 }, stPr: { v: 0, vel: 0 }, dragging: false, inited: false,
     markDirty() { this.texDirty = true; },
+    onContextRestored() { tex = LiquidGL.makeTex(); this.tex = tex; this.texDirty = true; },
     paintFG() {
       const pw = this.canvas.width, ph = this.canvas.height, dpr = this.dpr || 2;
       if (pw < 2 || ph < 2) return;
@@ -720,20 +777,21 @@ function mountTabBar(barEl) {
       });
       LiquidGL.uploadTex(tex, fgCanvas); this.texDirty = false;
     },
-    onResize() { this.texDirty = true; const b = barEl.querySelectorAll('button')[TABS.indexOf(activeTab)]; if (b?.offsetWidth) { this.tx = b.offsetLeft; this.tw = b.offsetWidth; if (!this.inited) { this.x = b.offsetLeft; this.wd = b.offsetWidth; this.inited = true; } } },
-    setTarget(x, wd, anim = true) { this.texDirty = true; this.tx = x; this.tw = wd; if (!anim || !this.inited) { this.x = x; this.wd = wd; this.inited = true; } LiquidGL.kick(this); },
-    draw() {
+    onResize() { this.texDirty = true; const b = barEl.querySelectorAll('button')[TABS.indexOf(activeTab)]; if (b?.offsetWidth) { this.tx = b.offsetLeft; this.tw = b.offsetWidth; if (!this.inited) { this.stX.v = b.offsetLeft; this.stW.v = b.offsetWidth; this.inited = true; } } },
+    setTarget(x, wd, anim = true) { this.texDirty = true; this.tx = x; this.tw = wd; if (!anim || !this.inited) { this.stX.v = x; this.stX.vel = 0; this.stW.v = wd; this.stW.vel = 0; this.inited = true; } LiquidGL.kick(this); },
+    draw(dt = 1 / 60) {
       if (this.width < 30 || this.height < 38) return false;
       if (this.texDirty) this.paintFG();
-      const prev = this.x, dx = this.tx - this.x, dw = this.tw - this.wd, dp = (this.dragging ? 1 : 0) - this.press;
-      this.x += dx * (this.dragging ? 0.56 : 0.28); this.wd += dw * (this.dragging ? 0.56 : 0.28); this.press += dp * 0.28;
-      this.vel = this.vel * 0.55 + ((this.x - prev) / Math.max(10, this.width - 28)) * 22;
-      if (Math.abs(dx) < 0.15) this.x = this.tx; if (Math.abs(dw) < 0.15) this.wd = this.tw; if (Math.abs(dp) < 0.002) this.press = this.dragging ? 1 : 0;
+      const k = this.dragging ? 600 : 380, dp = this.dragging ? 38 : 26;
+      const m1 = LiquidGL.stepSpring(this.stX, this.tx, k, dp, dt);
+      const m2 = LiquidGL.stepSpring(this.stW, this.tw, k, dp, dt);
+      const m3 = LiquidGL.stepSpring(this.stPr, this.dragging ? 1 : 0, 480, 26, dt);
       LiquidGL.render(this.canvas, 'tabbar', {
         size: [this.width, this.height], box: [this.width - 28, this.height - 36],
-        thumbX: this.x, thumbW: this.wd, press: this.press, dark: isDark() ? 1 : 0, vel: Math.max(-1.5, Math.min(1.5, this.vel)), art: artRGB,
+        thumbX: this.stX.v, thumbW: this.stW.v, press: Math.max(0, Math.min(1.15, this.stPr.v)), dark: isDark() ? 1 : 0,
+        vel: Math.max(-1.5, Math.min(1.5, (this.stX.vel / Math.max(10, this.width - 28)) * 0.40)), art: artRGB,
       }, tex);
-      return Math.abs(this.tx - this.x) > 0.15 || Math.abs(this.tw - this.wd) > 0.15 || Math.abs((this.dragging ? 1 : 0) - this.press) > 0.002 || Math.abs(this.vel) > 0.015;
+      return m1 || m2 || m3;
     },
   };
   return (tabBarGL = LiquidGL.register(w));
@@ -743,10 +801,11 @@ let orbGL = null;
 function mountOrb(btnEl) {
   const canvas = btnEl?.querySelector('canvas.np-play-gl'); if (!canvas) return null;
   const fgCanvas = document.createElement('canvas');
-  const tex = LiquidGL.makeTex();
+  let tex = LiquidGL.makeTex();
   const w = {
-    el: btnEl, canvas, prog: 'orb', tex, width: 86, height: 86, dpr: 2, texDirty: true, press: 0, dragging: false,
+    el: btnEl, canvas, prog: 'orb', tex, width: 92, height: 92, dpr: 2, texDirty: true, stPr: { v: 0, vel: 0 }, dragging: false,
     markDirty() { this.texDirty = true; },
+    onContextRestored() { tex = LiquidGL.makeTex(); this.tex = tex; this.texDirty = true; },
     paintFG() {
       const pw = this.canvas.width, ph = this.canvas.height, dpr = this.dpr || 2;
       if (pw < 2 || ph < 2) return;
@@ -761,17 +820,15 @@ function mountOrb(btnEl) {
       LiquidGL.uploadTex(tex, fgCanvas); this.texDirty = false;
     },
     onResize() { this.texDirty = true; },
-    draw() {
+    draw(dt = 1 / 60) {
       if (this.width < 28 || this.height < 28) return false;
       if (this.texDirty) this.paintFG();
-      const dp = (this.dragging ? 1 : 0) - this.press;
-      this.press += dp * 0.30;
-      if (Math.abs(dp) < 0.002) this.press = this.dragging ? 1 : 0;
+      const m = LiquidGL.stepSpring(this.stPr, this.dragging ? 1 : 0, 520, 24, dt);
       LiquidGL.render(this.canvas, 'orb', {
-        size: [this.width, this.height], radius: Math.max(16, (Math.min(this.width, this.height) - 28) * 0.5),
-        press: this.press, dark: isDark() ? 1 : 0, art: artRGB,
+        size: [this.width, this.height], radius: Math.max(16, (Math.min(this.width, this.height) - 32) * 0.5),
+        press: Math.max(0, Math.min(1.15, this.stPr.v)), dark: isDark() ? 1 : 0, art: artRGB,
       }, tex);
-      return Math.abs((this.dragging ? 1 : 0) - this.press) > 0.002;
+      return m;
     },
   };
   btnEl.addEventListener('pointerdown', () => { w.dragging = true; LiquidGL.kick(w); });
@@ -812,14 +869,21 @@ function applyAppearance() {
   r.style.setProperty('--accent-rgb', `${R},${G},${B}`);
   r.style.setProperty('--accentsoft', `rgba(${R},${G},${B},.14)`);
   r.style.setProperty('--accent-ink', relLum > 0.56 ? '#111114' : '#ffffff');
-  $('meta[name="apple-mobile-web-app-status-bar-style"]').content = dark ? 'black-translucent' : 'default';
-  $$('meta[name="theme-color"]').forEach(m => m.content = dark ? '#000000' : '#ffffff');
+  $('meta[name="apple-mobile-web-app-status-bar-style"]').content = 'black-translucent';
+  syncThemeColor();
   syncSeg($('#themeseg'), themePref, 'theme');
   $$('#accentswatches .swatch').forEach(sw => sw.classList.toggle('on', sw.dataset.hex === hex));
   if ($('#accentpicker')) $('#accentpicker').value = hex.toLowerCase();
   if ($('#accenthex') && document.activeElement !== $('#accenthex')) $('#accenthex').value = hex.slice(1);
   if ($('#accentwheelring')) $('#accentwheelring').style.boxShadow = `inset 0 0 0 2px ${hex}`;
   LiquidGL.kickAll(true);
+}
+let activeViewEl = null;
+function syncThemeColor() {
+  const dark = isDark();
+  const grouped = (activeViewEl === $('#view-settings') || activeViewEl === $('#view-libcat'));
+  const col = dark ? '#000000' : (grouped ? '#f2f2f7' : '#ffffff');
+  $$('meta[name="theme-color"]').forEach(m => { m.content = col; });
 }
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyAppearance);
 
@@ -940,6 +1004,12 @@ function connect() {
     else if (m.t === 'eq' && m.eq) {
       eqState = eqState ? { ...eqState, ...m.eq, profiles: eqState.profiles || m.eq.profiles || [] } : m.eq;
       if (!$('#view-eq').hidden) renderEQ();
+    } else if (m.t === 'devices') {
+      if (!$('#view-settings').hidden) loadDevices();
+    } else if (m.t === 'revoked') {
+      localStorage.removeItem('sonoris_key'); KEY = '';
+      history.replaceState(null, '', location.pathname);
+      showAuth('This device was removed from Sonoris.');
     }
   };
   ws.onclose = () => {
@@ -950,6 +1020,14 @@ function connect() {
   };
   ws.onerror = () => ws?.close();
 }
+document.addEventListener('visibilitychange', () => {
+  dragging.clear();
+  if (document.hidden) return;
+  LiquidGL.ensureHealthy();
+  if (KEY && !wsOpen && (!ws || ws.readyState > 1)) { backoff = 300; connect(); }
+});
+addEventListener('online', () => { if (KEY && !wsOpen) { backoff = 300; connect(); } });
+addEventListener('blur', () => dragging.clear());
 $('#connbar').onclick = () => { if (!wsOpen && (!ws || ws.readyState > 1)) { backoff = 450; $('#conntext').textContent = 'Connecting…'; connect(); } };
 
 /* ============ State Rendering ============ */
@@ -1128,7 +1206,11 @@ const toggleRepeat = () => { S.s.repeat = { off: 'all', all: 'one', one: 'off' }
 
 $('#minipp').onclick = e => { e.stopPropagation(); togglePlay(); };
 $('#mininext').onclick = e => { e.stopPropagation(); control('next'); };
-$('#minibar').onclick = () => switchTab('now');
+$('#minibar').onclick = () => {
+  const mb = $('#minibar');
+  mb.classList.add('mini-expanding');
+  setTimeout(() => { switchTab('now', 'rise'); mb.classList.remove('mini-expanding'); }, 75);
+};
 $('#nppp').onclick = togglePlay;
 $('#npnext').onclick = () => control('next');
 $('#npprev').onclick = () => control('previous');
@@ -1148,12 +1230,56 @@ $('#npsub').onclick = () => {
   hit ? openAlbum(hit) : openArtist(ar);
 };
 
-// Focus Cover Mode Morph + Draggable Sheet Handle
-const setFocusMode = on => {
-  $('#nowshell').classList.toggle('focus', on);
-  setTimeout(() => LiquidGL.resizeAll(), 380);
-};
-$('#npartwrap').onclick = () => { if (matchMedia('(max-width: 859px)').matches) setFocusMode(!$('#nowshell').classList.contains('focus')); };
+// Focus Cover Mode Morph (FLIP-Choreographed) + Draggable Sheet Handle
+let flipRAF = 0;
+function setFocusMode(on, animate = true) {
+  const sh = $('#nowshell'), qEl = $('#nowqueue'), art = $('#npartwrap'), info = $('.np-info'), tr = $('.now-transport');
+  const already = sh.classList.contains('focus');
+  if (already === !!on && !qEl.style.transform) return;
+  if (!animate || matchMedia('(min-width: 860px)').matches || matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    sh.classList.toggle('focus', on); qEl.style.cssText = '';
+    LiquidGL.resizeAll(); return;
+  }
+  const els = [qEl, art, info, tr].filter(Boolean);
+  const before = new Map(els.map(el => [el, el.getBoundingClientRect()]));
+  const qHead = $('.nq-head'), qList = $('.nq-list');
+  qEl.style.transition = 'none'; qEl.style.transform = '';
+  sh.classList.toggle('focus', on);
+  if (!on && qHead && qList) { qHead.style.opacity = '0'; qList.style.opacity = '0'; }
+  const after = new Map(els.map(el => [el, el.getBoundingClientRect()]));
+  const spring = 'cubic-bezier(.22, 1.05, .34, 1)';
+  els.forEach(el => {
+    const b = before.get(el), a = after.get(el);
+    if (!b || !a || !a.width || !a.height) return;
+    const dx = (b.left + b.width * 0.5) - (a.left + a.width * 0.5);
+    const dy = (b.top + b.height * 0.5) - (a.top + a.height * 0.5);
+    const sx = b.width / a.width, sy = b.height / a.height;
+    el.style.transition = 'none';
+    el.style.transformOrigin = 'center center';
+    el.style.transform = el === qEl
+      ? (on ? `translateX(-50%) translate3d(${dx}px, ${dy}px, 0) scale(${sx}, ${sy})` : `translate3d(${dx}px, ${dy}px, 0) scale(${sx}, ${sy})`)
+      : `translate3d(${dx}px, ${dy}px, 0) scale(${sx}, ${sy})`;
+  });
+  void sh.offsetWidth;
+  requestAnimationFrame(() => {
+    els.forEach(el => {
+      el.style.transition = `transform .40s ${spring}, border-radius .34s ease`;
+      el.style.transform = el === qEl && on ? 'translateX(-50%)' : '';
+    });
+    if (!on && qHead && qList) {
+      setTimeout(() => { qHead.style.opacity = ''; qList.style.opacity = ''; }, 90);
+    }
+    const t0 = performance.now();
+    cancelAnimationFrame(flipRAF);
+    const trackGL = () => {
+      LiquidGL.resizeAll();
+      if (performance.now() - t0 < 430) flipRAF = requestAnimationFrame(trackGL);
+      else els.forEach(el => { el.style.transition = ''; el.style.transform = ''; el.style.transformOrigin = ''; });
+    };
+    flipRAF = requestAnimationFrame(trackGL);
+  });
+}
+$('#npartwrap').onclick = () => { if (!heroSwiped && matchMedia('(max-width: 859px)').matches) setFocusMode(!$('#nowshell').classList.contains('focus')); };
 $('#npartwrap').addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setFocusMode(!$('#nowshell').classList.contains('focus')); } });
 (() => {
   const qEl = $('#nowqueue'), hEl = $('#nqhandle'), hdEl = $('.nq-head');
@@ -1171,16 +1297,33 @@ $('#npartwrap').addEventListener('keydown', e => { if (e.key === 'Enter' || e.ke
     dy = e.clientY - sy; ly = e.clientY; lt = now;
     if (Math.abs(dy) > 6) moved = true;
     if (!moved) return;
-    const clamped = startFocus ? Math.min(0, Math.max(-220, dy)) : Math.max(0, Math.min(260, dy));
-    qEl.style.transform = `translateY(${clamped}px)`;
+    if (startFocus) {
+      const pull = Math.min(0, dy);
+      const damp = pull < -160 ? -160 + (pull + 160) * 0.28 : pull;
+      const grow = 1 + Math.min(0.06, Math.abs(damp) / 1400);
+      qEl.style.transform = `translateX(-50%) translate3d(0, ${damp}px, 0) scale(${grow})`;
+    } else {
+      const push = Math.max(0, dy);
+      const damp = push > 200 ? 200 + (push - 200) * 0.3 : push;
+      qEl.style.transform = `translate3d(0, ${damp}px, 0)`;
+    }
   };
   const end = e => {
     if (!active) return;
     const dt = Math.max(16, performance.now() - lt), vy = (e.clientY - ly) / dt;
-    active = false; qEl.style.transition = ''; qEl.style.transform = '';
-    if (!moved) { if (e.currentTarget === hEl) setFocusMode(!startFocus); return; }
-    if (!startFocus && (dy > 56 || vy > 0.35)) setFocusMode(true);
-    else if (startFocus && (dy < -44 || vy < -0.35)) setFocusMode(false);
+    active = false;
+    if (!moved) {
+      qEl.style.transition = ''; qEl.style.transform = '';
+      if (e.currentTarget === hEl) setFocusMode(!startFocus);
+      return;
+    }
+    if (!startFocus && (dy > 56 || vy > 0.32)) setFocusMode(true);
+    else if (startFocus && (dy < -40 || vy < -0.30)) setFocusMode(false);
+    else {
+      qEl.style.transition = 'transform .34s cubic-bezier(.22, 1.16, .34, 1)';
+      qEl.style.transform = startFocus ? 'translateX(-50%)' : '';
+      setTimeout(() => { if (!active) { qEl.style.transition = ''; qEl.style.transform = ''; } }, 350);
+    }
   };
   [hEl, hdEl].forEach(el => {
     el.addEventListener('pointerdown', start);
@@ -1190,13 +1333,56 @@ $('#npartwrap').addEventListener('keydown', e => { if (e.key === 'Enter' || e.ke
   });
 })();
 
-// Swipe artwork left/right to skip track
+// Swipe entire Now Playing hero (artwork + title + artist text) left/right to skip track
+let heroSwiped = false;
 (() => {
-  const aw = $('#npartwrap'); let sx = 0, dx = 0, moved = false;
-  aw.addEventListener('touchstart', e => { sx = e.touches[0].clientX; dx = 0; moved = false; aw.style.transition = 'none'; }, { passive: true });
-  aw.addEventListener('touchmove', e => { dx = e.touches[0].clientX - sx; if (Math.abs(dx) > 10) { moved = true; aw.style.transform = `translateX(${dx * 0.42}px)`; } }, { passive: true });
-  const end = () => { aw.style.transition = ''; aw.style.transform = ''; if (moved && Math.abs(dx) > 48) control(dx < 0 ? 'next' : 'previous'); };
-  aw.addEventListener('touchend', end); aw.addEventListener('touchcancel', end);
+  const hero = $('#nowhero'); if (!hero) return;
+  let active = false, sx = 0, sy = 0, dx = 0, locked = 0;
+  hero.addEventListener('pointerdown', e => {
+    if (e.target.closest('button')) return;
+    active = true; sx = e.clientX; sy = e.clientY; dx = 0; locked = 0; heroSwiped = false;
+    hero.style.transition = 'none';
+  });
+  const mv = e => {
+    if (!active) return;
+    const mx = e.clientX - sx, my = e.clientY - sy;
+    if (!locked) {
+      if (Math.abs(mx) > 10 && Math.abs(mx) > Math.abs(my) * 1.2) locked = 1;
+      else if (Math.abs(my) > 12) { active = false; hero.style.transition = ''; return; }
+      else return;
+    }
+    dx = mx; heroSwiped = true;
+    const d = Math.sign(dx) * Math.min(120, Math.abs(dx) * 0.56);
+    hero.style.transform = `translate3d(${d}px, 0, 0)`;
+    hero.style.opacity = String(Math.max(0.55, 1 - Math.abs(d) / 260));
+  };
+  const end = () => {
+    if (!active) return;
+    active = false;
+    const trigger = locked === 1 && Math.abs(dx) > 46;
+    if (trigger) {
+      const dir = dx < 0 ? -1 : 1;
+      hero.style.transition = 'transform .16s ease-in, opacity .14s ease-in';
+      hero.style.transform = `translate3d(${dir * 64}px, 0, 0)`;
+      hero.style.opacity = '0';
+      control(dir < 0 ? 'next' : 'previous');
+      setTimeout(() => {
+        hero.style.transition = 'none';
+        hero.style.transform = `translate3d(${-dir * 38}px, 0, 0)`;
+        void hero.offsetWidth;
+        hero.style.transition = 'transform .32s cubic-bezier(.22, 1.08, .34, 1), opacity .24s ease-out';
+        hero.style.transform = ''; hero.style.opacity = '';
+        setTimeout(() => { heroSwiped = false; }, 120);
+      }, 150);
+    } else {
+      hero.style.transition = 'transform .34s cubic-bezier(.22, 1.18, .34, 1), opacity .2s ease';
+      hero.style.transform = ''; hero.style.opacity = '';
+      setTimeout(() => { heroSwiped = false; }, 120);
+    }
+  };
+  addEventListener('pointermove', mv);
+  addEventListener('pointerup', end);
+  addEventListener('pointercancel', end);
 })();
 
 $('#npseek').addEventListener('input', e => {
@@ -1487,33 +1673,80 @@ const syncSidebar = () => {
   $$('#sidebar .sb-item[data-nav]').forEach(b => b.classList.toggle('on', b.dataset.nav === activeTab && !(activeTab === 'library' && nav.cat)));
   $$('#sidebar .sb-item[data-cat]').forEach(b => b.classList.toggle('on', activeTab === 'library' && nav.cat === b.dataset.cat));
 };
-const showView = el => { $$('.view').forEach(v => v.hidden = true); el.hidden = false; };
-function switchTab(name) {
+let viewAnimT = 0;
+const VIEW_ANIM_CLS = ['v-push-in', 'v-push-out', 'v-pop-in', 'v-pop-out', 'v-tab-in', 'v-tab-out', 'v-rise-in'];
+function showView(el, anim = 'none') {
+  clearTimeout(viewAnimT);
+  const prev = activeViewEl && activeViewEl !== el ? activeViewEl : null;
+  $$('.view').forEach(v => {
+    v.classList.remove(...VIEW_ANIM_CLS);
+    if (v !== el && v !== prev) v.hidden = true;
+  });
+  activeViewEl = el;
+  el.hidden = false;
+  syncThemeColor();
+  if (!prev || anim === 'none' || matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    if (prev) prev.hidden = true;
+    return;
+  }
+  const map = {
+    push: ['v-push-in', 'v-push-out', 330],
+    pop: ['v-pop-in', 'v-pop-out', 310],
+    tab: ['v-tab-in', 'v-tab-out', 240],
+    rise: ['v-rise-in', 'v-tab-out', 340],
+  }[anim];
+  if (!map) { prev.hidden = true; return; }
+  el.classList.add(map[0]); prev.classList.add(map[1]);
+  viewAnimT = setTimeout(() => {
+    el.classList.remove(...VIEW_ANIM_CLS);
+    prev.classList.remove(...VIEW_ANIM_CLS);
+    if (prev !== activeViewEl) prev.hidden = true;
+  }, map[2]);
+}
+function switchTab(name, anim = 'tab') {
   const re = activeTab === name; activeTab = name;
   $$('#tabbar button').forEach(b => { const on = b.dataset.tab === name; b.classList.toggle('on', on); b.setAttribute('aria-selected', on ? 'true' : 'false'); });
   positionTabLens(TABS.indexOf(name), true);
-  if (name === 'now') showView($('#view-now'));
+  const tr = re ? 'none' : anim;
+  if (name === 'now') showView($('#view-now'), tr);
   else if (name === 'library') {
-    re && (nav.detail || nav.cat) ? (nav.detail = nav.cat = null, showView($('#view-library'))) : re ? $('#libscroll').scrollTo({ top: 0, behavior: 'smooth' }) : nav.detail ? showView($('#view-detail')) : nav.cat ? (showView($('#view-libcat')), renderCat(nav.cat)) : showView($('#view-library'));
-  } else if (name === 'eq') { showView($('#view-eq')); re ? $('#view-eq .scroll').scrollTo({ top: 0, behavior: 'smooth' }) : loadEQ(); }
-  else { showView($('#view-settings')); re ? $('#view-settings .scroll').scrollTo({ top: 0, behavior: 'smooth' }) : (renderSettings(), loadDevices(), loadAirPlay(), lazyPing()); }
+    re && (nav.detail || nav.cat) ? (nav.detail = nav.cat = null, showView($('#view-library'), 'pop')) : re ? $('#libscroll').scrollTo({ top: 0, behavior: 'smooth' }) : nav.detail ? showView($('#view-detail'), tr) : nav.cat ? (showView($('#view-libcat'), tr), renderCat(nav.cat)) : showView($('#view-library'), tr);
+  } else if (name === 'eq') { showView($('#view-eq'), tr); re ? $('#view-eq .scroll').scrollTo({ top: 0, behavior: 'smooth' }) : loadEQ(); }
+  else { showView($('#view-settings'), tr); re ? $('#view-settings .scroll').scrollTo({ top: 0, behavior: 'smooth' }) : (renderSettings(), loadDevices(), loadAirPlay(), lazyPing()); }
   syncMiniBar(); syncSidebar();
   requestAnimationFrame(() => LiquidGL.resizeAll());
 }
 on($('#sidebar'), 'click', '.sb-item[data-nav]', (_, b) => { b.blur(); switchTab(b.dataset.nav); });
 on($('#sidebar'), 'click', '.sb-item[data-cat]', (_, b) => { b.blur(); activeTab = 'library'; nav.prev = null; $$('#tabbar button').forEach(x => x.classList.toggle('on', x.dataset.tab === 'library')); openCategory(b.dataset.cat); syncMiniBar(); });
-function openCategory(c) { nav.cat = c; nav.detail = null; nav.prev = null; $('#cattitle').textContent = CATS.find(x => x.id === c)?.label || c; renderCat(c); showView($('#view-libcat')); $('#catscroll').scrollTop = 0; syncSidebar(); }
-$('#catback').onclick = () => { nav.cat = nav.detail = nav.prev = null; showView($('#view-library')); syncSidebar(); };
-function openDetail(kind, p, nested = false, prevTitle = '') {
+function openCategory(c) { nav.cat = c; nav.detail = null; nav.prev = null; $('#cattitle').textContent = CATS.find(x => x.id === c)?.label || c; renderCat(c); showView($('#view-libcat'), 'push'); $('#catscroll').scrollTop = 0; syncSidebar(); }
+$('#catback').onclick = () => { nav.cat = nav.detail = nav.prev = null; showView($('#view-library'), 'pop'); syncSidebar(); };
+function openDetail(kind, p, nested = false, prevTitle = '', anim = 'push') {
   nav.prev = (nested && nav.detail) ? { ...nav.detail, title: prevTitle || $('#detailtitle').textContent } : (nested ? nav.prev : null); nav.detail = { kind, p };
   $('#detailbacklabel').textContent = nav.prev ? (nav.prev.title || 'Back').slice(0, 18) : (nav.cat ? CATS.find(x => x.id === nav.cat)?.label : 'Library');
   $('.detail-hero')?.classList.toggle('is-artist', kind === 'artist');
-  showView($('#view-detail')); $('#detailscroll').scrollTop = 0; $('#detailnavtitle').classList.remove('show');
+  showView($('#view-detail'), anim); $('#detailscroll').scrollTop = 0; $('#detailnavtitle').classList.remove('show');
 }
 $('#detailback').onclick = () => {
-  if (nav.prev) { const pr = nav.prev; nav.prev = null; return pr.kind === 'artist' ? openArtist(pr.p) : (pr.kind === 'album' ? openAlbum(pr.p) : openPlaylist(pr.p)); }
-  nav.detail = null; showView(nav.cat ? $('#view-libcat') : $('#view-library')); syncSidebar();
+  if (nav.prev) { const pr = nav.prev; nav.prev = null; return pr.kind === 'artist' ? openArtist(pr.p, false, 'pop') : (pr.kind === 'album' ? openAlbum(pr.p, false, 'pop') : openPlaylist(pr.p, 'pop')); }
+  nav.detail = null; showView(nav.cat ? $('#view-libcat') : $('#view-library'), 'pop'); syncSidebar();
 };
+// iOS left-edge swipe-back gesture for Category & Detail views
+(() => {
+  let sx = 0, sy = 0, edge = false;
+  document.addEventListener('touchstart', e => {
+    const t = e.touches[0];
+    edge = t && t.clientX < 26 && (activeViewEl === $('#view-detail') || activeViewEl === $('#view-libcat'));
+    if (edge) { sx = t.clientX; sy = t.clientY; }
+  }, { passive: true });
+  document.addEventListener('touchend', e => {
+    if (!edge) return; edge = false;
+    const t = e.changedTouches[0]; if (!t) return;
+    if (t.clientX - sx > 68 && Math.abs(t.clientY - sy) < 60) {
+      if (activeViewEl === $('#view-detail')) $('#detailback').click();
+      else if (activeViewEl === $('#view-libcat')) $('#catback').click();
+    }
+  }, { passive: true });
+})();
 $('#detailscroll').addEventListener('scroll', () => $('#detailnavtitle').classList.toggle('show', $('#detailtitle').getBoundingClientRect().bottom < 68), { passive: true });
 
 /* ============ Home Layout Editor ============ */
@@ -1604,7 +1837,7 @@ async function loadLibrary(force = false, knownVer = '') {
   } catch (e) { if (!lib.loaded && e?.message !== '401') toast('Could not load library'); }
   renderHome(); if (nav.cat) renderCat(nav.cat); if (!$('#view-settings').hidden) renderSettings();
 }
-$('#librefresh').onclick = $('#setrefreshlib').onclick = () => { toast('Syncing library…'); loadLibrary(true); };
+$('#setrefreshlib').onclick = () => { toast('Syncing library…'); loadLibrary(true); };
 
 const songRow = k => {
   const [pl, id] = splitK(k), m = lib.tracks[id]; if (!m) return '';
@@ -1713,25 +1946,25 @@ function renderDetailTracks(keys, numbered) {
   }).join('')}</div>`;
   markPlayingRows(true);
 }
-function openAlbum(a, nested = false) {
+function openAlbum(a, nested = false, anim = 'push') {
   const prevTitle = $('#detailtitle').textContent;
   const keys = a.keys.slice().sort((x, y) => { const A = meta(x), B = meta(y); return (A?.dn - B?.dn) || (A?.tn - B?.tn); });
   const ar = libIdx.artistsAll.find(x => x.n.toLowerCase() === (a.aa || '').toLowerCase());
   heroSetup(a.al, a.aa, `${a.y ? a.y + ' · ' : ''}${plural(keys.length, 'song')} · ${keys.length === 1 ? fmtT(meta(keys[0])?.d || 0) : fmtDur(keys.reduce((s, k) => s + (meta(k)?.d || 0), 0))}`, keys[0], ar ? () => openArtist(ar, true) : null);
   detailCtx = null; $('#detailplay').onclick = () => keys.length && playKey(keys[0], keys, a.al);
   $('#detailshuffle').onclick = () => { if (!keys.length) return; const s = keys.slice().sort(() => Math.random() - .5); playKey(s[0], s, a.al); };
-  renderDetailTracks(keys, true); openDetail('album', a, nested, prevTitle);
+  renderDetailTracks(keys, true); openDetail('album', a, nested, prevTitle, anim);
 }
-function openPlaylist(p) {
+function openPlaylist(p, anim = 'push') {
   const prevTitle = $('#detailtitle').textContent;
   const keys = p.t.map(id => `${p.i}|${id}`), nm = cleanPl(p.n), dur = fmtDur(keys.reduce((s, k) => s + (meta(k)?.d || 0), 0));
   const mKeys = p.ca ? null : (() => { const s = new Set(), out = []; for (const id of p.t) { const m = lib.tracks[id]; if (!m) continue; const sig = normStr(m.al) || id; if (!s.has(sig)) { s.add(sig); out.push(`${p.i}|${id}`); if (out.length === 4) break; } } return out; })();
   heroSetup(nm, p.s ? 'Smart playlist' : 'Playlist', `${plural(keys.length, 'song')} · ${dur}`, p.ca ? `${p.i}|__playlist__` : keys[0], null, mKeys);
   detailCtx = `pl:${p.i}`; $('#detailplay').onclick = () => keys.length && playKey(keys[0], [], nm, detailCtx);
   $('#detailshuffle').onclick = () => { if (!keys.length) return; const s = keys.slice().sort(() => Math.random() - .5); playKey(s[0], s, nm); };
-  renderDetailTracks(keys, false); openDetail('playlist', p, false, prevTitle);
+  renderDetailTracks(keys, false); openDetail('playlist', p, false, prevTitle, anim);
 }
-function openArtist(a, nested = false) {
+function openArtist(a, nested = false, anim = 'push') {
   const prevTitle = $('#detailtitle').textContent;
   const mp = new Map();
   for (const k of a.keys) { const m = meta(k); if (ghost(m)) continue; const ak = (m.al || '?') + '|' + (m.aa || m.a || '?'); if (!mp.has(ak)) mp.set(ak, { al: m.al || m.n, aa: m.aa || m.a, y: m.y || 0, keys: [] }); mp.get(ak).keys.push(k); }
@@ -1740,7 +1973,7 @@ function openArtist(a, nested = false) {
   $('#detailplay').onclick = () => detailKeys.length && playKey(detailKeys[0], detailKeys, a.n);
   $('#detailshuffle').onclick = () => { if (!detailKeys.length) return; const s = detailKeys.slice().sort(() => Math.random() - .5); playKey(s[0], s, a.n); };
   $('#detailbody').innerHTML = `<div class="sechead">Albums</div><div class="album-grid">${detailAlbums.map((al, i) => albCell(al, i)).join('')}</div><div class="sechead">Songs</div><div class="rows flat-list">${detailKeys.map(songRow).join('')}</div>`;
-  openDetail('artist', a, nested, prevTitle); markPlayingRows(true);
+  openDetail('artist', a, nested, prevTitle, anim); markPlayingRows(true);
 }
 on($('#detailbody'), 'click', '.album-cell', (_, c) => openAlbum(detailAlbums[+c.dataset.i], true));
 on($('#detailbody'), 'click', '.row[data-key]', (e, r) => !e.target.closest('.more') && playKey(r.dataset.key, detailCtx ? [] : detailKeys, $('#detailtitle').textContent, detailCtx));
@@ -1856,6 +2089,11 @@ function renderEQ() {
   const filtered = eqCatFilter === 'All' ? profs : profs.filter(p => p.category === eqCatFilter);
   $('#eqactivebadge').textContent = ap?.name || eqState.profileName || 'Custom';
   $('#eqactivedesc').textContent = ap?.description || 'Custom 10-band curve';
+  const tgt = eqState.outputTarget || 'auto', resolved = eqState.resolvedTarget || 'airpods';
+  const tgtLabels = { airpods: 'AirPods hi-fi', speaker: 'Speaker bass-balanced', iphone: 'iPhone max loudness', reference: 'Reference flat' };
+  const tn = $('#eqtargetnote');
+  if (tn) tn.textContent = tgt === 'auto' ? `Auto · ${tgtLabels[resolved] || 'AirPods hi-fi'}` : (tgtLabels[tgt] || tgt);
+  syncSeg($('#eqtargetseg'), tgt, 'target');
   $('#eqcount').textContent = filtered.length;
   const sig = `${eqCatFilter}|${profs.map(p => p.id).join(',')}`;
   if (sig !== lastEQSig) {
@@ -1886,6 +2124,10 @@ $('#eqflatten').onclick = () => { if (eqState) Object.assign(eqState, { preset: 
 $('#eqrematch').onclick = () => { eqSend({ action: 'rematch' }); toast('Matching track…'); };
 $('#eqon').addEventListener('change', e => { S.s.eq = e.target.checked; if (eqState) eqState.enabled = e.target.checked; renderEQ(); renderPlayer(); eqSend({ enabled: e.target.checked }); });
 $('#autoeqon').addEventListener('change', e => { if (eqState) eqState.autoEQ = e.target.checked; eqSend({ autoEQ: e.target.checked }); toast(e.target.checked ? 'Smart Auto-EQ on' : 'Smart Auto-EQ off'); });
+on($('#eqtargetseg'), 'click', 'button[data-target]', (_, b) => {
+  const t = b.dataset.target; if (eqState) eqState.outputTarget = t;
+  syncSeg($('#eqtargetseg'), t, 'target'); eqSend({ outputTarget: t });
+});
 
 /* ============ Settings, AutoMix, Devices & Outputs ============ */
 let pingDone = false;
@@ -1915,6 +2157,8 @@ $('#unpairbtn').onclick = () => {
     return;
   }
   clearTimeout(unpairArm); unpairArm = null; btn.textContent = 'Unpair'; btn.classList.remove('confirming');
+  const oldID = DEVICE_ID;
+  fetch(qs('/api/devices/remove'), { method: 'POST', headers: { 'Content-Type': 'application/json', ...authHeaders() }, body: JSON.stringify({ id: oldID }) }).catch(() => {});
   localStorage.removeItem('sonoris_key'); KEY = '';
   history.replaceState(null, '', location.pathname);
   showAuth('Unpaired. Enter a new PIN or access key.');
@@ -1960,7 +2204,16 @@ async function loadDevices() {
 on($('#deviceslist'), 'click', 'button[data-da]', (_, b) => {
   const row = b.closest('.dev-row');
   if (b.dataset.da === 'rename') { renameId = row.dataset.id; $('#renameinput').value = row.dataset.name; renDlg.showModal(); setTimeout(() => $('#renameinput').select(), 30); }
-  else api('/api/devices/remove', { method: 'POST', body: JSON.stringify({ id: row.dataset.id }) }).then(loadDevices);
+  else {
+    const id = row.dataset.id;
+    row.style.opacity = '.4'; row.style.pointerEvents = 'none';
+    api('/api/devices/remove', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id }) })
+      .then(devs => {
+        if (Array.isArray(devs)) { $('#devcount').textContent = devs.length; loadDevices(); }
+        else loadDevices();
+      })
+      .catch(() => { row.style.opacity = ''; row.style.pointerEvents = ''; toast('Could not remove device'); });
+  }
 });
 
 /* ============ AirPlay & Phone Audio Stream ============ */
@@ -1975,7 +2228,7 @@ function imaDecode(code, st) {
 }
 
 const SELF_LABEL = () => /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) ? 'This phone' : 'This browser';
-let streamOn = false, streamCtx = null, streamWS = null, streamMeta = { permissionOK: true }, apList = [];
+let streamOn = false, streamCtx = null, streamWS = null, streamNode = null, streamMeta = { permissionOK: true }, apList = [];
 const updateAirPlayBtn = () => {
   const sel = apList.find(d => d.selected);
   const label = streamOn ? SELF_LABEL() : (sel ? sel.name : 'Mac');
@@ -1983,32 +2236,126 @@ const updateAirPlayBtn = () => {
   $('#npairplay')?.classList.toggle('on', streamOn || !!sel && sel.source === 'airplay');
 };
 const stopStream = (unmute = true) => {
-  streamOn = false; try { streamWS?.close(); } catch {} try { streamCtx?.close(); } catch {} streamWS = streamCtx = null;
+  streamOn = false;
+  try { streamNode?.disconnect(); } catch {} streamNode = null;
+  try { streamWS?.close(); } catch {} try { streamCtx?.close(); } catch {} streamWS = streamCtx = null;
   const au = $('#liveaudio'); if (au) { au.pause(); au.srcObject = null; au.removeAttribute('src'); }
   updateAirPlayBtn(); if (unmute && S.s.mute) control('mute', 0);
 };
-function toggleStream() {
+const STREAM_WORKLET_CODE = `class SonorisJitter extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.cap = 16384; this.mask = 16383;
+    this.bufL = new Float32Array(16384); this.bufR = new Float32Array(16384);
+    this.wr = 0; this.rd = 0; this.primed = false; this.target = 4320;
+    this.fade = 0; this.lastL = 0; this.lastR = 0;
+    this.port.onmessage = e => {
+      const { l, r } = e.data; const n = l.length;
+      let fill = this.wr - Math.floor(this.rd);
+      if (fill + n >= this.cap - 256) { this.rd = this.wr - this.target; }
+      for (let i = 0; i < n; i++) { const idx = this.wr & this.mask; this.bufL[idx] = l[i]; this.bufR[idx] = r[i]; this.wr++; }
+    };
+  }
+  process(_, outputs) {
+    const out = outputs[0]; if (!out || !out[0]) return true;
+    const oL = out[0], oR = out[1] || out[0], len = oL.length;
+    const fill = this.wr - this.rd;
+    if (!this.primed) {
+      if (fill >= this.target) { this.primed = true; this.fade = 0; }
+      else { oL.fill(0); if (oR !== oL) oR.fill(0); return true; }
+    }
+    if (fill < len + 16) {
+      for (let i = 0; i < len; i++) { const g = Math.max(0, 1 - i / len); oL[i] = this.lastL * g; if (oR !== oL) oR[i] = this.lastR * g; }
+      this.lastL = this.lastR = 0; this.primed = false; return true;
+    }
+    const err = fill - this.target;
+    const rate = Math.max(0.994, Math.min(1.006, 1.0 + err * 0.0000018));
+    for (let i = 0; i < len; i++) {
+      const i0 = Math.floor(this.rd), frac = this.rd - i0;
+      const a = i0 & this.mask, b = (i0 + 1) & this.mask;
+      let sL = this.bufL[a] + (this.bufL[b] - this.bufL[a]) * frac;
+      let sR = this.bufR[a] + (this.bufR[b] - this.bufR[a]) * frac;
+      if (this.fade < 192) { const g = this.fade++ / 192; sL *= g; sR *= g; }
+      oL[i] = sL; if (oR !== oL) oR[i] = sR;
+      this.lastL = sL; this.lastR = sR; this.rd += rate;
+    }
+    return true;
+  }
+}
+registerProcessor('sonoris-jitter', SonorisJitter);`;
+
+async function toggleStream() {
   if (streamOn) { stopStream(true); loadAirPlay(); return toast('Switched back to Mac'); }
   if (!streamMeta.permissionOK) { api('/api/stream', { method: 'POST', body: JSON.stringify({ requestPermission: true }) }).catch(() => {}); return toast('Allow Screen Recording on your Mac first'); }
   const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return toast('Web Audio unsupported');
   try {
-    const ctx = new AC({ sampleRate: 48000 }); ctx.resume?.().catch(() => {});
+    const ctx = new AC({ sampleRate: 48000, latencyHint: 'interactive' }); ctx.resume?.().catch(() => {});
     const dest = ctx.createMediaStreamDestination(), au = $('#liveaudio');
     if (au) { au.srcObject = dest.stream; au.play?.().catch(() => {}); }
+    streamCtx = ctx; streamOn = true;
+
+    let pushFrame = null;
+    if (ctx.audioWorklet && window.isSecureContext) {
+      try {
+        const blob = new Blob([STREAM_WORKLET_CODE], { type: 'application/javascript' });
+        const url = URL.createObjectURL(blob);
+        await ctx.audioWorklet.addModule(url); URL.revokeObjectURL(url);
+        if (!streamOn || streamCtx !== ctx) return;
+        const node = new AudioWorkletNode(ctx, 'sonoris-jitter', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2] });
+        node.connect(dest); streamNode = node;
+        pushFrame = (l, r) => node.port.postMessage({ l, r }, [l.buffer, r.buffer]);
+      } catch {}
+    }
+    if (!pushFrame) {
+      // Plain-HTTP LAN path (iOS Safari over Wi-Fi): identical ring buffer + adaptive resampling
+      const cap = 16384, mask = 16383, bufL = new Float32Array(cap), bufR = new Float32Array(cap);
+      let wr = 0, rd = 0, primed = false, fade = 0, lastL = 0, lastR = 0; const target = 4320;
+      const sp = ctx.createScriptProcessor(1024, 0, 2);
+      sp.onaudioprocess = ev => {
+        const oL = ev.outputBuffer.getChannelData(0), oR = ev.outputBuffer.getChannelData(1), len = oL.length;
+        const fill = wr - rd;
+        if (!primed) {
+          if (fill >= target) { primed = true; fade = 0; }
+          else { oL.fill(0); oR.fill(0); return; }
+        }
+        if (fill < len + 16) {
+          for (let i = 0; i < len; i++) { const g = Math.max(0, 1 - i / len); oL[i] = lastL * g; oR[i] = lastR * g; }
+          lastL = lastR = 0; primed = false; return;
+        }
+        const rate = Math.max(0.994, Math.min(1.006, 1.0 + (fill - target) * 0.0000018));
+        for (let i = 0; i < len; i++) {
+          const i0 = Math.floor(rd), frac = rd - i0, a = i0 & mask, b = (i0 + 1) & mask;
+          let sL = bufL[a] + (bufL[b] - bufL[a]) * frac, sR = bufR[a] + (bufR[b] - bufR[a]) * frac;
+          if (fade < 192) { const g = fade++ / 192; sL *= g; sR *= g; }
+          oL[i] = sL; oR[i] = sR; lastL = sL; lastR = sR; rd += rate;
+        }
+      };
+      sp.connect(dest); streamNode = sp;
+      pushFrame = (l, r) => {
+        const n = l.length;
+        if ((wr - Math.floor(rd)) + n >= cap - 256) rd = wr - target;
+        for (let i = 0; i < n; i++) { const idx = wr & mask; bufL[idx] = l[i]; bufR[idx] = r[i]; wr++; }
+      };
+    }
+
     const wsA = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws-audio?key=${encodeURIComponent(KEY)}`);
-    wsA.binaryType = 'arraybuffer'; streamCtx = ctx; streamWS = wsA; streamOn = true;
-    let nextT = ctx.currentTime + 0.08;
+    wsA.binaryType = 'arraybuffer'; streamWS = wsA;
+    let lastSeq = -1;
     wsA.onmessage = ev => {
       if (!streamOn || !(ev.data instanceof ArrayBuffer) || ev.data.byteLength < 13) return;
-      const v = new DataView(ev.data), frames = ev.data.byteLength - 12;
+      const v = new DataView(ev.data), seq = v.getUint32(0, true), frames = ev.data.byteLength - 12;
       const lSt = { pred: v.getInt16(4, true), idx: Math.min(88, v.getUint8(6)) };
       const rSt = { pred: v.getInt16(8, true), idx: Math.min(88, v.getUint8(10)) };
-      const buf = ctx.createBuffer(2, frames, 48000), chL = buf.getChannelData(0), chR = buf.getChannelData(1);
+      const chL = new Float32Array(frames), chR = new Float32Array(frames);
       const bytes = new Uint8Array(ev.data, 12);
       for (let i = 0; i < frames; i++) { const b = bytes[i]; chL[i] = imaDecode(b & 15, lSt); chR[i] = imaDecode(b >> 4, rSt); }
-      const src = ctx.createBufferSource(); src.buffer = buf; src.connect(dest);
-      const now = ctx.currentTime; if (nextT < now + 0.015 || nextT > now + 0.35) nextT = now + 0.08;
-      src.start(nextT); nextT += buf.duration;
+      // Smooth 2.5ms de-click ramp if a packet was dropped over Wi-Fi
+      if (lastSeq >= 0 && seq !== ((lastSeq + 1) >>> 0)) {
+        const ramp = Math.min(120, frames);
+        for (let i = 0; i < ramp; i++) { const g = i / ramp; chL[i] *= g; chR[i] *= g; }
+      }
+      lastSeq = seq;
+      pushFrame(chL, chR);
     };
     wsA.onclose = () => { if (streamOn) { stopStream(true); loadAirPlay(); toast('Audio stream closed'); } };
     wsA.onerror = () => wsA.close();
@@ -2054,7 +2401,7 @@ document.addEventListener('keydown', e => {
 });
 
 function boot() {
-  $('#auth').hidden = true; $('#app').hidden = false; applyAppearance(); syncMiniBar();
+  $('#auth').hidden = true; $('#app').hidden = false; activeViewEl = $('#view-now'); applyAppearance(); syncMiniBar();
   requestAnimationFrame(() => { positionTabLens(TABS.indexOf(activeTab), false); LiquidGL.resizeAll(); });
   loadLibrary(); loadAirPlay(); loadEQ(); connect();
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('/sw.js').catch(() => {});
@@ -2071,6 +2418,7 @@ mountSwitch($('#autoeqon').closest('.ui-switch'));
 mountSeg($('#authmode'), b => setAuthMode(b.dataset.mode));
 mountSeg($('#themeseg'), b => { themePref = b.dataset.theme; localStorage.setItem('sonoris_theme', themePref); applyAppearance(); });
 mountSeg($('#automixseg'), b => setAutoMix({ mode: b.dataset.am }));
+mountSeg($('#eqtargetseg'), b => { const t = b.dataset.target; if (eqState) eqState.outputTarget = t; syncSeg($('#eqtargetseg'), t, 'target'); eqSend({ outputTarget: t }); });
 document.fonts?.ready?.then(() => { positionTabLens(TABS.indexOf(activeTab), false); LiquidGL.resizeAll(); });
 KEY ? boot() : showAuth();
 })();

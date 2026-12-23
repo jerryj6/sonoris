@@ -104,11 +104,27 @@ final class AppleScript: @unchecked Sendable {
 
     private func enqueue(_ label: String, priority: Bool, _ work: @escaping (AppleScript) -> Result<NSAppleEventDescriptor, Error>) throws -> NSAppleEventDescriptor {
         let sem = DispatchSemaphore(value: 0)
-        var out: Result<NSAppleEventDescriptor, Error>!
+        var out: Result<NSAppleEventDescriptor, Error> = .failure(ASErr.exec("timed out"))
+        let lock = NSLock()
+        var timedOut = false
         cond.lock()
-        let j = Job(label: label, work: work) { out = $0; sem.signal() }
+        // Prevent duplicate low-priority polls from stacking if Music stalls
+        if !priority && lowQ.count >= 4 {
+            lowQ.removeAll { $0.label == label }
+        }
+        let j = Job(label: label, work: work) { res in
+            lock.lock()
+            if !timedOut { out = res }
+            lock.unlock()
+            sem.signal()
+        }
         if priority { highQ.append(j) } else { lowQ.append(j) }
-        cond.signal(); cond.unlock(); sem.wait()
+        cond.signal(); cond.unlock()
+        if sem.wait(timeout: .now() + 8.0) == .timedOut {
+            lock.lock(); timedOut = true; lock.unlock()
+            NSLog("[Sonoris] AppleScript job %@ timed out after 8s", label)
+            throw ASErr.exec("AppleScript timed out (\(label))")
+        }
         return try out.get()
     }
 

@@ -92,7 +92,7 @@ final class AudioStreamer: NSObject, @unchecked Sendable, SCStreamOutput, SCStre
 
     func subscribeADPCM(demoMode: Bool) -> (id: UUID, stream: AsyncStream<Data>) {
         let id = UUID()
-        let s = AsyncStream<Data>(bufferingPolicy: .bufferingNewest(24)) { c in
+        let s = AsyncStream<Data>(bufferingPolicy: .bufferingNewest(64)) { c in
             lock.lock(); adpcmClients[id] = c; let start = !isCapturing; lock.unlock()
             c.onTermination = { [weak self] _ in self?.unsubscribe(id) }
             if start { Task { await self.startCapture(demoMode: demoMode) } }
@@ -146,10 +146,16 @@ final class AudioStreamer: NSObject, @unchecked Sendable, SCStreamOutput, SCStre
         lock.lock()
         pcmAccum.append(contentsOf: samples)
         let stride = packetFrames * 2
+        let fullCount = (pcmAccum.count / stride) * stride
         var chunks: [[Int16]] = []
-        while pcmAccum.count >= stride {
-            chunks.append(Array(pcmAccum[0..<stride]))
-            pcmAccum.removeFirst(stride)
+        if fullCount > 0 {
+            chunks.reserveCapacity(fullCount / stride)
+            var off = 0
+            while off < fullCount {
+                chunks.append(Array(pcmAccum[off..<(off + stride)]))
+                off += stride
+            }
+            pcmAccum.removeFirst(fullCount)
         }
         lock.unlock()
         for ch in chunks { emitADPCM(ch[...]) }
@@ -193,16 +199,37 @@ final class AudioStreamer: NSObject, @unchecked Sendable, SCStreamOutput, SCStre
     private func startTimers(demo: Bool) {
         let silence16 = [Int16](repeating: 0, count: packetFrames * 2)
         let silence24 = Data(count: packetFrames * 6)
+        var wasIdle = false
         let t = DispatchSource.makeTimerSource(queue: queue)
-        t.schedule(deadline: .now() + .milliseconds(demo ? 0 : 80), repeating: .milliseconds(demo ? 20 : 50))
+        t.schedule(deadline: .now() + .milliseconds(demo ? 0 : 120), repeating: .milliseconds(20), leeway: .milliseconds(2))
         t.setEventHandler { [weak self] in
             guard let self else { return }
             self.lock.lock()
             let active = self.isCapturing, idle = CFAbsoluteTimeGetCurrent() - self.lastAudioAt
             let needWS = !self.adpcmClients.isEmpty, needWAV = !self.wavClients.isEmpty
+            if !demo && idle <= 0.12 { wasIdle = false; self.lock.unlock(); return }
+            let enteringIdle = !demo && !wasIdle
+            if enteringIdle {
+                wasIdle = true
+                self.pcmAccum.removeAll(keepingCapacity: true)
+            }
+            let prevL = self.stL.pred, prevR = self.stR.pred
             self.lock.unlock()
-            guard active, (demo || idle > 0.08) else { return }
-            if needWS { self.emitADPCM(silence16[...]) }
+            guard active else { return }
+            if needWS {
+                if enteringIdle && (abs(prevL) > 32 || abs(prevR) > 32) {
+                    var ramp = [Int16](repeating: 0, count: self.packetFrames * 2)
+                    let n = min(192, self.packetFrames)
+                    for i in 0..<n {
+                        let g = Double(n - 1 - i) / Double(n)
+                        ramp[i * 2] = Int16(max(-32768, min(32767, Int((Double(prevL) * g).rounded()))))
+                        ramp[i * 2 + 1] = Int16(max(-32768, min(32767, Int((Double(prevR) * g).rounded()))))
+                    }
+                    self.emitADPCM(ramp[...])
+                } else {
+                    self.emitADPCM(silence16[...])
+                }
+            }
             if needWAV { self.broadcastWAV(silence24) }
         }
         lock.lock()

@@ -98,7 +98,7 @@ final class RelayServer: @unchecked Sendable {
             let band: (Int, Double)? = (o["band"] as? NSNumber).flatMap { b in (o["value"] as? NSNumber).map { (b.intValue, $0.doubleValue) } }
             await core.applyEQ(enabled: (o["enabled"] as? NSNumber)?.boolValue, preamp: (o["preamp"] as? NSNumber)?.doubleValue, band: band,
                                profileID: (o["preset"] as? String) ?? (o["profileId"] as? String), autoEQ: (o["autoEQ"] as? NSNumber)?.boolValue,
-                               fallbackID: o["fallback"] as? String, action: o["action"] as? String)
+                               fallbackID: o["fallback"] as? String, outputTarget: o["outputTarget"] as? String, action: o["action"] as? String)
         case "automix":
             _ = await core.setAutoMix(mode: o["mode"] as? String, seconds: (o["seconds"] as? NSNumber)?.intValue)
         default: break
@@ -256,6 +256,7 @@ struct RelayWSHandler: WSMessageHandler {
             cont.yield(.text(core.helloJSON(libVer: await core.currentLibVer())))
             cont.yield(.text(await core.stateJSON(includeQueue: true)))
             for await msg in client {
+                if let d = deviceID, AuthCache.shared.isRevoked(d) { break }
                 guard case .text(let s) = msg, let data = s.data(using: .utf8),
                       let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                       let t = o["t"] as? String else { continue }
@@ -279,7 +280,7 @@ struct RelayWSHandler: WSMessageHandler {
 struct AudioStreamWSHandler: WSMessageHandler {
     let demoMode: Bool
     func makeMessages(for client: AsyncStream<WSMessage>) async throws -> AsyncStream<WSMessage> {
-        let (out, cont) = AsyncStream<WSMessage>.makeStream(bufferingPolicy: .bufferingNewest(24))
+        let (out, cont) = AsyncStream<WSMessage>.makeStream(bufferingPolicy: .bufferingNewest(64))
         let sub = AudioStreamer.shared.subscribeADPCM(demoMode: demoMode)
         Task {
             let pump = Task { for await pkt in sub.stream { cont.yield(.data(pkt)) }; cont.finish() }

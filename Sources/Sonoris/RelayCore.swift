@@ -58,6 +58,10 @@ final class AuthCache: @unchecked Sendable {
         if let id = deviceID, !id.isEmpty, revoked.contains(id) { return false }
         return true
     }
+    func isRevoked(_ deviceID: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return !deviceID.isEmpty && revoked.contains(deviceID)
+    }
     var isDemo: Bool { lock.lock(); defer { lock.unlock() }; return demo }
 }
 
@@ -89,7 +93,11 @@ actor WSHub {
     func add(_ id: UUID, deviceID: String?, _ c: AsyncStream<WSMessage>.Continuation) { clients[id] = (deviceID, c) }
     @discardableResult func remove(_ id: UUID) -> String? { clients.removeValue(forKey: id)?.deviceID }
     func disconnectDevice(_ deviceID: String) {
-        for (id, e) in clients where e.deviceID == deviceID { e.cont.finish(); clients.removeValue(forKey: id) }
+        for (id, e) in clients where e.deviceID == deviceID {
+            e.cont.yield(.text("{\"t\":\"revoked\"}"))
+            e.cont.finish()
+            clients.removeValue(forKey: id)
+        }
     }
     func broadcast(_ text: String) { for e in clients.values { e.cont.yield(.text(text)) } }
 }
@@ -137,6 +145,10 @@ final class RelayCore: ObservableObject {
         get { UserDefaults.standard.string(forKey: "sonorisEQProfile") ?? "harman-warmth" }
         set { UserDefaults.standard.set(newValue, forKey: "sonorisEQProfile") }
     }
+    var eqOutputTarget: EQOutputTarget {
+        get { EQOutputTarget(rawValue: UserDefaults.standard.string(forKey: "sonorisEQOutputTarget") ?? "auto") ?? .auto }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: "sonorisEQOutputTarget") }
+    }
     var autoMixMode: String {
         get { UserDefaults.standard.string(forKey: "sonorisAutoMixMode") ?? "off" }
         set { UserDefaults.standard.set(newValue, forKey: "sonorisAutoMixMode") }
@@ -174,6 +186,7 @@ final class RelayCore: ObservableObject {
 
     private var pollTask: Task<Void, Never>?
     private var pollWake: CheckedContinuation<Void, Never>?
+    private var pollGen: UInt64 = 0
     private var pollNeedsImmediate = false
     private var saveDevicesTask: Task<Void, Never>?
     private var fadeResetTask: Task<Void, Never>?
@@ -380,9 +393,19 @@ final class RelayCore: ObservableObject {
         devices[i].name = name.trimmingCharacters(in: .whitespacesAndNewlines); saveDevicesNow()
     }
     func removeDevice(id: String) {
+        guard !id.isEmpty else { return }
+        saveDevicesTask?.cancel()
         revokedIDs.insert(id); saveRevoked()
         devices.removeAll { $0.id == id }; saveDevicesNow()
-        Task { await hub.disconnectDevice(id) }
+        Task {
+            await hub.disconnectDevice(id)
+            let online = await hub.activeDeviceIDs
+            await MainActor.run {
+                self.syncOnlineDevices(online)
+                self.clientCount = online.count
+            }
+            await hub.broadcast("{\"t\":\"devices\"}")
+        }
     }
     func devicesJSON() -> String { (try? JSONEncoder().encode(devices)).flatMap { String(data: $0, encoding: .utf8) } ?? "[]" }
 
@@ -426,6 +449,9 @@ final class RelayCore: ObservableObject {
             }
             if let enc = try? JSONEncoder().encode(arr), let s = String(data: enc, encoding: .utf8) { cachedAirPlay = s }
         }
+        if eqOutputTarget == .auto && eq.enabled {
+            await applyEQ(profileID: eqActiveProfileID)
+        }
         Task { try? await Task.sleep(nanoseconds: 500_000_000); await self.refreshAirPlayCache() }
         return cachedAirPlay
     }
@@ -450,17 +476,22 @@ final class RelayCore: ObservableObject {
     }
 
     func wakePoll() {
+        pollGen &+= 1
         if let cont = pollWake { pollWake = nil; cont.resume() }
         else { pollNeedsImmediate = true }
     }
 
     private func sleepPoll(seconds: TimeInterval) async {
+        pollGen &+= 1
+        let myGen = pollGen
         await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
             pollWake = cont
             let ns = UInt64(max(0.1, seconds) * 1_000_000_000)
             Task { @MainActor [weak self] in
                 try? await Task.sleep(nanoseconds: ns)
-                if let c = self?.pollWake { self?.pollWake = nil; c.resume() }
+                guard let self, self.pollGen == myGen, let c = self.pollWake else { return }
+                self.pollWake = nil
+                c.resume()
             }
         }
     }
@@ -797,8 +828,29 @@ final class RelayCore: ObservableObject {
 
     // MARK: - Smart Auto-EQ
 
+    private func resolvedEQTarget() -> EQOutputTarget {
+        let pref = eqOutputTarget
+        if pref != .auto { return pref }
+        if (AudioStreamer.shared.stats()["clients"] as? Int ?? 0) > 0 { return .iphone }
+        if let data = cachedAirPlay.data(using: .utf8),
+           let arr = try? JSONDecoder().decode([AirPlayDeviceInfo].self, from: data),
+           let sel = arr.first(where: { $0.selected }) {
+            let n = (sel.name + " " + sel.kind).lowercased()
+            if n.contains("airpods") || n.contains("bluetooth") || n.contains("headphone") || n.contains("beats") || n.contains("buds") { return .airpods }
+            if n.contains("iphone") { return .iphone }
+            if n.contains("speaker") || n.contains("macbook") || n.contains("imac") || n.contains("homepod") || n.contains("studio") || n.contains("mini") { return .speaker }
+        }
+        return .airpods
+    }
+
     func eqJSON(includeProfiles: Bool = true) -> String {
-        var d: [String: Any] = ["enabled":eq.enabled,"preamp":eq.preamp,"bands":eq.bands,"preset":eq.preset,"profileName":eq.profileName,"autoEQ":eqAutoEnabled,"autoReason":eq.autoReason]
+        let res = resolvedEQTarget()
+        var d: [String: Any] = [
+            "enabled": eq.enabled, "preamp": eq.preamp, "bands": eq.bands,
+            "preset": eq.preset, "profileName": eq.profileName,
+            "autoEQ": eqAutoEnabled, "autoReason": eq.autoReason,
+            "outputTarget": eqOutputTarget.rawValue, "resolvedTarget": res.rawValue
+        ]
         if includeProfiles { d["profiles"] = cachedProfilesObj }
         return (try? JSONSerialization.data(withJSONObject: d)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
     }
@@ -812,25 +864,32 @@ final class RelayCore: ObservableObject {
         guard !isDemoMode else { return }
         if let r = await Task.detached(operation: { self.music.readEQ() }).value {
             eq.enabled = r.enabled; eq.preamp = r.preamp; eq.bands = r.bands
-            if let m = EQCatalog.matchingProfile(preamp: r.preamp, bands: r.bands) { eq.preset = m.id; eq.profileName = m.name }
+            if let m = EQCatalog.matchingProfile(preamp: r.preamp, bands: r.bands, target: resolvedEQTarget()) { eq.preset = m.id; eq.profileName = m.name }
             eqPrimed = true
         }
     }
 
-    func applyEQ(enabled: Bool? = nil, preamp: Double? = nil, band: (Int, Double)? = nil, profileID: String? = nil, autoEQ: Bool? = nil, fallbackID: String? = nil, action: String? = nil) async {
+    func applyEQ(enabled: Bool? = nil, preamp: Double? = nil, band: (Int, Double)? = nil, profileID: String? = nil, autoEQ: Bool? = nil, fallbackID: String? = nil, outputTarget: String? = nil, action: String? = nil) async {
         if let autoEQ { eqAutoEnabled = autoEQ; eq.autoEQ = autoEQ }
         if let fallbackID { eqFallbackID = fallbackID }
+        var recomputeProfile = false
+        if let ot = outputTarget, let parsed = EQOutputTarget(rawValue: ot) {
+            eqOutputTarget = parsed
+            recomputeProfile = true
+        }
         if action == "flatten" {
             eq.preset = "reference-flat"; eq.profileName = "Reference Flat"; eq.preamp = 0; eq.bands = Array(repeating: 0, count: 10); eq.autoReason = "Flattened"
             if !isDemoMode { Task.detached { [music] in try? music.writeManual(preamp: 0, bands: Array(repeating: 0, count: 10)) } }
         } else if action == "rematch", let t = snapshot.track {
             eqManualOverrideID = ""; await runSmartAutoEQ(for: t); return
         }
-        if let pid = profileID, let p = EQCatalog.profile(id: pid) {
-            eq.preset = p.id; eq.profileName = p.name; eq.preamp = p.preamp; eq.bands = p.bands; eq.enabled = true; eqActiveProfileID = p.id
-            eqManualOverrideID = snapshot.track?.id ?? ""; eq.autoReason = "Manual: \(p.name)"
+        let target = resolvedEQTarget()
+        if let pid = profileID ?? (recomputeProfile && eq.preset != "custom" ? eq.preset : nil), let p = EQCatalog.profile(id: pid) {
+            let comp = EQCatalog.composed(profile: p, target: target)
+            eq.preset = p.id; eq.profileName = p.name; eq.preamp = comp.preamp; eq.bands = comp.bands; eq.enabled = true; eqActiveProfileID = p.id
+            if profileID != nil { eqManualOverrideID = snapshot.track?.id ?? ""; eq.autoReason = "Manual: \(p.name) (\(target.shortLabel))" }
             if !isDemoMode {
-                let pr = p.preamp, bs = p.bands
+                let pr = comp.preamp, bs = comp.bands
                 Task.detached { [music] in try? music.writeManual(preamp: pr, bands: bs); try? music.setEQEnabled(true, ensureManual: true) }
             }
         }
@@ -851,10 +910,12 @@ final class RelayCore: ObservableObject {
             input = TrackEQInput(title: t.name, artist: t.artist, album: t.album, genre: genre, year: 0)
         }
         let res = SmartEQEngine.match(input, fallbackID: eqFallbackID)
-        eq.preset = res.profile.id; eq.profileName = res.profile.name; eq.preamp = res.profile.preamp
-        eq.bands = res.profile.bands; eq.autoReason = res.reason; eq.enabled = true; eqActiveProfileID = res.profile.id
+        let target = resolvedEQTarget()
+        let comp = EQCatalog.composed(profile: res.profile, target: target)
+        eq.preset = res.profile.id; eq.profileName = res.profile.name; eq.preamp = comp.preamp
+        eq.bands = comp.bands; eq.autoReason = "\(res.reason) · \(target.shortLabel)"; eq.enabled = true; eqActiveProfileID = res.profile.id
         if !isDemoMode {
-            let pr = res.profile.preamp, bs = res.profile.bands
+            let pr = comp.preamp, bs = comp.bands
             Task.detached { [music] in try? music.writeManual(preamp: pr, bands: bs); try? music.setEQEnabled(true, ensureManual: true) }
         }
         pushEQ(); pushState(force: true)

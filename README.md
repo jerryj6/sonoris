@@ -39,7 +39,7 @@ Sonoris runs in your macOS menu bar and serves a web remote on port `7777` over 
 | --- | --- |
 | **Now & queue** | Player controls, draggable Up next queue, swipe left to remove, swipe right to play next, and tap artwork to focus the cover. |
 | **Library & search** | Inline search across your library and Apple Music catalog, custom playlist covers, Favorites, album and artist views, and `Library` vs `All + playlists` scope. |
-| **Equalizer** | Master switch, 22 ten-band EQ profiles, Smart Auto-EQ matching per track, and light/dark frequency curve. |
+| **Equalizer** | Master switch, 42 ten-band EQ profiles, Smart Auto-EQ per track, and output tuning for AirPods, Mac speakers, and iPhone speaker. |
 | **Outputs & streaming** | Switch between Mac speakers, AirPlay, and Bluetooth, or stream audio from your Mac to your phone. |
 | **Mac host** | Menu bar setup window, QR code, 6-digit pairing PIN, connected device list, and launch at login. |
 
@@ -105,7 +105,7 @@ flowchart LR
 
 | Module | Role | Path |
 | --- | --- | --- |
-| `SonorisCore` | 22 EQ profiles and genre matching engine | [`Sources/SonorisCore/EQProfiles.swift`](Sources/SonorisCore/EQProfiles.swift) |
+| `SonorisCore` | 42 EQ profiles, output-target curves, and genre matching engine | [`Sources/SonorisCore/EQProfiles.swift`](Sources/SonorisCore/EQProfiles.swift) |
 | `SonorisApp` | Menu bar app, setup window, and device controls | [`Sources/Sonoris/SonorisApp.swift`](Sources/Sonoris/SonorisApp.swift) |
 | `RelayCore` | Playback state, queue, discovery, artwork cache, and demo data | [`Sources/Sonoris/RelayCore.swift`](Sources/Sonoris/RelayCore.swift) |
 | `MusicController` | `ITLibrary` indexing, CoreAudio volume/outputs, AX actions, and EQ writes | [`Sources/Sonoris/MusicController.swift`](Sources/Sonoris/MusicController.swift) |
@@ -116,7 +116,7 @@ flowchart LR
 
 ## Smart Auto-EQ
 
-`SmartEQEngine` picks one of 22 ten-band EQ profiles (`32 Hz` to `16 kHz`) when the track changes. It scores local genre tags, title and album cues, cached iTunes genre lookups, and artist defaults. Changes write to `Music.app`'s `Manual` EQ preset silently.
+`SmartEQEngine` picks one of 42 ten-band EQ profiles (`32 Hz` to `16 kHz`) when the track changes. It scores local genre tags, title and album cues, cached iTunes genre lookups, and artist defaults, then composites the curve for your active output (`AirPods`, `Speaker`, or `iPhone`) with safe zero-clipping preamp headroom. Changes write to `Music.app`'s `Manual` EQ preset silently.
 
 ## Audio streaming
 
