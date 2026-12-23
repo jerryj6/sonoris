@@ -59,83 +59,441 @@ function toast(msg, ms = 2200) {
   toastT = setTimeout(() => { t.style.opacity = 0; setTimeout(() => { t.hidden = true; }, 260); }, ms);
 }
 
-/* ============ WebGL Liquid Glass Slider ============ */
-class LiquidSliderGL {
-  constructor(shell, input) {
-    this.shell = shell; this.input = input; this.canvas = shell?.querySelector('canvas');
-    this.fraction = 0; this.target = 0; this.pressed = 0; this.dragging = false;
-    this.raf = 0; this.width = 1; this.height = 44;
-    if (!this.canvas) return;
-    this.initGL();
-    if (this.gl) { new ResizeObserver(() => this.resize()).observe(this.canvas); this.resize(); }
-  }
-  initGL() {
-    const gl = this.canvas.getContext('webgl', { alpha: true, antialias: true, powerPreference: 'low-power' });
-    if (!gl) return;
-    const vs = 'attribute vec2 a;varying vec2 uv;void main(){uv=a*.5+.5;gl_Position=vec4(a,0.,1.);}';
-    const fs = `precision highp float;varying vec2 uv;uniform vec2 size;uniform float pos,press,dark;uniform vec3 accent;
-      float rr(vec2 p,vec2 b,float r){vec2 q=abs(p)-b+r;return min(max(q.x,q.y),0.)+length(max(q,0.))-r;}
-      vec4 sc(vec2 p){float rd=length(vec2(max(abs(p.x)-(size.x*.5-26.),0.),p.y));float tr=1.-smoothstep(2.0,3.0,rd);
-        vec3 rail=mix(vec3(.68,.68,.70),vec3(.30,.31,.35),dark);float fm=1.-smoothstep(pos-1.,pos+1.,p.x);
-        return vec4(mix(rail,accent,fm)*tr,tr*mix(mix(.52,.60,dark),.96,fm));}
-      void main(){vec2 p=(uv-.5)*size;vec2 hs=mix(vec2(11.,6.5),vec2(21.,13.),press);vec2 l=p-vec2(pos,0.);
-        float d=rr(l,hs,hs.y);vec4 b=sc(p);float sh=exp(-max(rr(l-vec2(0.,-2.2),hs,hs.y),0.)*.32)*(1.-smoothstep(0.,1.,-d));
-        b.rgb*=1.-sh*mix(.24,.18,dark);b.a=max(b.a,sh*mix(.32,.22,dark));
-        if(d<1.2){float ins=max(-d,0.);float bv=1.-smoothstep(0.,8.,ins);float e=.6;
-          vec2 n=vec2(rr(l+vec2(e,0.),hs,hs.y)-rr(l-vec2(e,0.),hs,hs.y),rr(l+vec2(0.,e),hs,hs.y)-rr(l-vec2(0.,e),hs,hs.y));
-          vec4 rR=sc(p-n*bv*6.8-l*.07),rG=sc(p-n*bv*5.3-l*.05),rB=sc(p-n*bv*3.8-l*.03);
+/* ============ Shared Single-Context WebGL Liquid Glass Engine ============ */
+const LiquidGL = (() => {
+  const VS = 'attribute vec2 a;varying vec2 uv;void main(){uv=a*.5+.5;gl_Position=vec4(a,0.,1.);}';
+  const COMMON = 'precision highp float;varying vec2 uv;float rr(vec2 p,vec2 b,float r){vec2 q=abs(p)-b+r;return min(max(q.x,q.y),0.)+length(max(q,0.))-r;}vec2 nrm(vec2 l,vec2 hs,float r){float e=.6;return normalize(vec2(rr(l+vec2(e,0.),hs,r)-rr(l-vec2(e,0.),hs,r),rr(l+vec2(0.,e),hs,r)-rr(l-vec2(0.,e),hs,r))+1e-5);}';
+  const FS = {
+    slider: COMMON + `uniform vec2 size;uniform float pos,zero,press,dark,vert,ticks,vel,pad;uniform vec3 accent;
+      vec4 sc(vec2 q,float trv){float rd=length(vec2(max(abs(q.x)-trv*.5,0.),q.y));float tr=1.-smoothstep(1.9,2.9,rd);
+        float px=(pos-.5)*trv,zx=(zero-.5)*trv;
+        float fm=zero<.01?(1.-smoothstep(px-1.,px+1.,q.x)):smoothstep(min(px,zx)-1.,min(px,zx)+1.,q.x)*(1.-smoothstep(max(px,zx)-1.,max(px,zx)+1.,q.x));
+        vec3 rail=mix(vec3(.74,.74,.78),vec3(.30,.31,.35),dark);
+        vec3 rc=mix(rail,accent,fm);float ra=tr*mix(mix(.52,.60,dark),.96,fm);
+        if(ticks>1.5){float sp=trv/max(1.,ticks-1.);float idx=clamp(floor((q.x+trv*.5)/sp+.5),0.,ticks-1.);float td=length(q-vec2(-trv*.5+idx*sp,0.));float ta=(1.-smoothstep(.9,1.7,td))*mix(.24,.30,dark)*(1.-fm*.45);rc=mix(rc,mix(vec3(.2),vec3(.9),dark),ta*(1.-ra*.4));ra=max(ra,ta);}
+        if(zero>.25){float nd=rr(q-vec2(zx,0.),vec2(.8,5.2),.8);float na=(1.-smoothstep(-.3,.7,nd))*mix(.26,.28,dark);if(na>0.){rc=mix(mix(vec3(.25),vec3(.88),dark),rc,ra);ra=max(ra,na);}}
+        return vec4(rc,ra);}
+      void main(){vec2 raw=(uv-.5)*size;vec2 p=vert>.5?vec2(raw.y,raw.x):raw;vec2 sz=vert>.5?vec2(size.y,size.x):size;
+        float trv=max(10.,sz.x-pad*2.);float px=(pos-.5)*trv;
+        vec2 hs=vert>.5?mix(vec2(6.5,11.5),vec2(12.,17.5),press):mix(vec2(13.5,8.),vec2(21.5,13.5),press);
+        float st=min(abs(vel)*2.8,3.6)*press;hs+=vec2(st,-st*.28);float rad=min(hs.x,hs.y);
+        vec2 l=p-vec2(px,0.);float d=rr(l,hs,rad);vec4 b=sc(p,trv);
+        vec2 shOff=vert>.5?vec2(-1.8,0.):vec2(0.,-2.2);
+        float sh=exp(-max(rr(l-shOff,hs,rad),0.)*.30)*(1.-smoothstep(0.,1.,-d));
+        float sha=sh*mix(mix(.20,.30,press),mix(.34,.40,press),dark);
+        b.rgb=mix(vec3(0.),b.rgb,clamp(b.a/(b.a+sha+1e-4),0.,1.));b.a=max(b.a,sha);
+        if(d<1.2){float ins=max(-d,0.);float bv=1.-smoothstep(0.,8.5,ins);vec2 n=nrm(l,hs,rad);
+          vec2 sn=vert>.5?vec2(n.y,-n.x):n;
+          vec4 rR=sc(p-n*bv*7.2-l*.08,trv),rG=sc(p-n*bv*5.4-l*.05,trv),rB=sc(p-n*bv*3.6-l*.03,trv);
           float rA=clamp((rR.a+rG.a+rB.a)/3.,0.,1.);
-          vec3 gt=mix(vec3(.98,.99,1.),vec3(.90,.94,1.),dark);
-          vec3 disp=mix(gt*.9,vec3(rR.r,rG.g,rB.b),rA)+vec3(max(0.,n.x),0.,max(0.,-n.x))*bv*press*.15;
-          vec3 g=mix(vec3(1.),disp,press*.86);float rim=1.-smoothstep(.25,1.8,ins);
-          g+=vec3(rim*mix(mix(-.08,0.,dark),.22+.4*clamp(.5+n.y*.5,0.,1.),press));
-          float cv=1.-smoothstep(-.75,.75,d);b.rgb=mix(b.rgb,g,cv);b.a=mix(b.a,mix(1.,mix(.48,.78,rA)+rim*.22,press),cv);}
-        gl_FragColor=vec4(b.rgb*b.a,b.a);}`;
+          vec3 gt=mix(vec3(.98,.99,1.),vec3(.88,.93,1.),dark);
+          vec3 disp=mix(gt*.96,vec3(rR.r,rG.g,rB.b),rA)+vec3(max(0.,sn.x),0.,max(0.,-sn.x))*bv*press*.20;
+          vec3 g=mix(vec3(1.),disp,press*.94);
+          float rim=1.-smoothstep(.22,1.65,ins);
+          float fr=pow(clamp(dot(sn,normalize(vec2(-.7,.7))),0.,1.),2.)*.68+pow(clamp(dot(sn,normalize(vec2(.7,-.7))),0.,1.),2.3)*.44;
+          float ca=smoothstep(.1,.8,-sn.y)*(1.-smoothstep(1.1,4.,ins))*press*.24;
+          g+=vec3(rim*mix(mix(-.07,.04,dark),.24+fr*.74,press)+ca);
+          float cv=1.-smoothstep(-.75,.75,d);
+          b.rgb=mix(b.rgb,g,cv);b.a=mix(b.a,mix(.99,mix(.18,.78,rA)+rim*.36+ca*.38,press),cv);}
+        gl_FragColor=vec4(clamp(b.rgb,0.,1.)*clamp(b.a,0.,1.),clamp(b.a,0.,1.));}`,
+
+    switch: COMMON + `uniform vec2 size;uniform float val,press,dark,vel;uniform vec3 accent;
+      vec4 sc(vec2 q){vec2 tb=vec2(30.,14.);float td=rr(q,tb,14.);float tm=1.-smoothstep(-.6,.6,td);
+        vec3 offC=mix(vec3(.78,.78,.80),vec3(.30,.30,.34),dark);
+        vec3 tc=mix(offC,accent,val);float ta=tm*mix(mix(.52,.72,dark),1.,val);
+        float rim=tm*(1.-smoothstep(0.,1.2,abs(td)));tc=mix(tc,vec3(1.),rim*mix(.28,.16,dark));
+        return vec4(tc,ta);}
+      void main(){vec2 p=(uv-.5)*size;float tx=mix(-10.,10.,val);vec2 l=p-vec2(tx,0.);
+        vec2 hs=mix(vec2(18.,12.),vec2(21.5,15.5),press);float st=min(abs(vel)*2.8,3.6)*press;hs+=vec2(st,-st*.25);float rad=min(hs.x,hs.y);
+        float d=rr(l,hs,rad);vec4 b=sc(p);
+        float sh=exp(-max(rr(l-vec2(0.,-1.8),hs,rad),0.)*.32)*(1.-smoothstep(0.,1.,-d));
+        float sha=sh*mix(.22,.36,dark);
+        b.rgb=mix(vec3(0.),b.rgb,clamp(b.a/(b.a+sha+1e-4),0.,1.));b.a=max(b.a,sha);
+        if(d<1.2){float ins=max(-d,0.);float bv=1.-smoothstep(0.,9.,ins);vec2 n=nrm(l,hs,rad);
+          vec4 rR=sc(p-n*bv*7.5-l*.08),rG=sc(p-n*bv*5.6-l*.05),rB=sc(p-n*bv*3.7-l*.03);
+          float rA=clamp((rR.a+rG.a+rB.a)/3.,0.,1.);
+          vec3 gt=mix(vec3(.98,.99,1.),vec3(.88,.93,1.),dark);
+          vec3 disp=mix(gt*.96,vec3(rR.r,rG.g,rB.b),rA)+vec3(max(0.,n.x),0.,max(0.,-n.x))*bv*press*.20;
+          vec3 g=mix(vec3(1.),disp,press*.96);
+          float rim=1.-smoothstep(.22,1.65,ins);
+          float fr=pow(clamp(dot(n,normalize(vec2(-.7,.7))),0.,1.),2.)*.68+pow(clamp(dot(n,normalize(vec2(.7,-.7))),0.,1.),2.3)*.44;
+          float ca=smoothstep(.1,.8,-n.y)*(1.-smoothstep(1.1,4.2,ins))*press*.24;
+          g+=vec3(rim*mix(.04,.24+fr*.74,press)+ca);
+          float cv=1.-smoothstep(-.75,.75,d);
+          b.rgb=mix(b.rgb,g,cv);b.a=mix(b.a,mix(.99,mix(.16,.84,rA)+rim*.36+ca*.38,press),cv);}
+        gl_FragColor=vec4(clamp(b.rgb,0.,1.)*clamp(b.a,0.,1.),clamp(b.a,0.,1.));}`,
+
+    seg: COMMON + `uniform vec2 size,box;uniform float thumbX,thumbW,press,dark,vel;
+      vec4 sc(vec2 q){vec2 tb=box*.5;float td=rr(q,tb,tb.y);float tm=1.-smoothstep(-.6,.6,td);
+        vec3 tc=mix(vec3(.46,.46,.50),vec3(1.),dark);float ta=tm*mix(.11,.10,dark);
+        float rim=tm*(1.-smoothstep(0.,1.2,-td));float ea=rim*mix(.12,.14,dark);
+        tc=mix(tc,vec3(mix(.2,1.,dark)),ea);ta=max(ta,ea);return vec4(tc,ta);}
+      void main(){vec2 p=(uv-.5)*size;vec2 tb=box*.5;float cx=-tb.x+thumbX+thumbW*.5;
+        vec2 l=p-vec2(cx,0.);vec2 hs=vec2(thumbW*.5+press*3.5,tb.y-2.+press*6.);
+        float st=min(abs(vel)*3.,4.)*press;hs+=vec2(st,-st*.22);float rad=min(hs.x,hs.y);
+        float d=rr(l,hs,rad);vec4 b=sc(p);
+        float sh=exp(-max(rr(l-vec2(0.,-1.8),hs,rad),0.)*.32)*(1.-smoothstep(0.,1.,-d));
+        float sha=sh*mix(mix(.12,.22,press),mix(.24,.38,press),dark);
+        b.rgb=mix(vec3(0.),b.rgb,clamp(b.a/(b.a+sha+1e-4),0.,1.));b.a=max(b.a,sha);
+        if(d<1.2){float ins=max(-d,0.);float bv=1.-smoothstep(0.,9.,ins);vec2 n=nrm(l,hs,rad);
+          vec4 rR=sc(p-n*bv*7.8-l*.08),rG=sc(p-n*bv*5.8-l*.05),rB=sc(p-n*bv*3.8-l*.03);
+          float rA=clamp((rR.a+rG.a+rB.a)/3.,0.,1.);
+          vec3 gt=mix(vec3(.98,.99,1.),vec3(.88,.93,1.),dark);
+          vec3 disp=mix(gt*.96,vec3(rR.r,rG.g,rB.b),rA)+vec3(max(0.,n.x),0.,max(0.,-n.x))*bv*press*.20;
+          vec3 restC=vec3(1.);float restA=mix(.98,.20,dark);
+          vec3 g=mix(restC,disp,press*.96);
+          float rim=1.-smoothstep(.22,1.65,ins);
+          float fr=pow(clamp(dot(n,normalize(vec2(-.7,.7))),0.,1.),2.)*.68+pow(clamp(dot(n,normalize(vec2(.7,-.7))),0.,1.),2.3)*.46;
+          float ca=smoothstep(.1,.8,-n.y)*(1.-smoothstep(1.1,4.2,ins))*press*.24;
+          g+=vec3(rim*mix(mix(.02,.20,dark),.24+fr*.74,press)+ca);
+          float cv=1.-smoothstep(-.75,.75,d);
+          b.rgb=mix(b.rgb,g,cv);b.a=mix(b.a,mix(restA,mix(.14,.64,rA)+rim*.38+ca*.38,press),cv);}
+        gl_FragColor=vec4(clamp(b.rgb,0.,1.)*clamp(b.a,0.,1.),clamp(b.a,0.,1.));}`,
+
+    tabbar: COMMON + `uniform vec2 size,box;uniform float thumbX,thumbW,press,dark,vel;
+      vec4 sc(vec2 q){vec2 tb=box*.5;float td=rr(q,tb,tb.y);float tm=1.-smoothstep(-.6,.6,td);
+        float ins=max(-td,0.);vec2 n=nrm(q,tb,tb.y);
+        float edge=1.-smoothstep(.1,1.15,ins);
+        float fr=pow(clamp(dot(n,normalize(vec2(-.7,.7))),0.,1.),1.8)*.75+pow(clamp(dot(n,normalize(vec2(.7,-.7))),0.,1.),2.2)*.52;
+        float ca=smoothstep(.15,.85,-n.y)*(1.-smoothstep(1.2,5.,ins));
+        float outerE=(1.-smoothstep(0.,.9,abs(td)));
+        vec3 col=vec3(1.)*(edge*(mix(.18,.12,dark)+fr*mix(.72,.38,dark))+ca*mix(.18,.10,dark));
+        float a=tm*clamp(edge*(mix(.22,.12,dark)+fr*mix(.66,.32,dark))+ca*mix(.16,.09,dark),0.,1.);
+        float ea=outerE*mix(.10,.14,dark);
+        col=mix(mix(vec3(0.),vec3(1.),dark),col,clamp(a/(a+ea+1e-4),0.,1.));a=max(a,ea);
+        return vec4(col,a);}
+      void main(){vec2 p=(uv-.5)*size;vec2 tb=box*.5;float od=rr(p,tb,tb.y);
+        float osh=exp(-max(rr(p-vec2(0.,-6.),tb,tb.y),0.)*.14)*(1.-smoothstep(0.,1.5,-od));
+        vec4 b=sc(p);float osha=osh*mix(.11,.46,dark);
+        b.rgb=mix(vec3(0.),b.rgb,clamp(b.a/(b.a+osha+1e-4),0.,1.));b.a=max(b.a,osha);
+        float cx=-tb.x+thumbX+thumbW*.5;vec2 l=p-vec2(cx,0.);
+        vec2 hs=vec2(thumbW*.5+press*4.5,tb.y-4.+press*9.);
+        float st=min(abs(vel)*4.2,5.5)*press;hs+=vec2(st,-st*.18);float rad=min(hs.x,hs.y);
+        float d=rr(l,hs,rad);
+        float sh=exp(-max(rr(l-vec2(0.,-2.5),hs,rad),0.)*.26)*(1.-smoothstep(0.,1.,-d));
+        float sha=sh*mix(mix(.09,.24,press),mix(.22,.40,press),dark);
+        b.rgb=mix(vec3(0.),b.rgb,clamp(b.a/(b.a+sha+1e-4),0.,1.));b.a=max(b.a,sha);
+        if(d<1.2){float ins=max(-d,0.);float bv=1.-smoothstep(0.,11.,ins);vec2 n=nrm(l,hs,rad);
+          vec4 rR=sc(p-n*bv*9.5-l*.09),rG=sc(p-n*bv*7.0-l*.06),rB=sc(p-n*bv*4.5-l*.03);
+          float rA=clamp((rR.a+rG.a+rB.a)/3.,0.,1.);
+          vec3 gt=mix(vec3(.98,.99,1.),vec3(.90,.95,1.),dark);
+          vec3 disp=mix(gt*.96,vec3(rR.r,rG.g,rB.b),rA)+vec3(max(0.,n.x),0.,max(0.,-n.x))*bv*press*.22+vec3(0.,0.,max(0.,-n.y))*bv*press*.12;
+          vec3 restC=vec3(1.);float restA=mix(.92,.17,dark);
+          vec3 g=mix(restC,disp,press*.96);
+          float rim=1.-smoothstep(.22,1.65,ins);
+          float fr=pow(clamp(dot(n,normalize(vec2(-.7,.7))),0.,1.),1.8)*.78+pow(clamp(dot(n,normalize(vec2(.7,-.7))),0.,1.),2.2)*.56;
+          float ca=smoothstep(.1,.82,-n.y)*(1.-smoothstep(1.1,4.8,ins))*press*.28;
+          g+=vec3(rim*mix(mix(.05,.22,dark),.26+fr*.78,press)+ca);
+          float cv=1.-smoothstep(-.75,.75,d);
+          b.rgb=mix(b.rgb,g,cv);b.a=mix(b.a,mix(restA,mix(.14,.70,rA)+rim*.40+ca*.40,press),cv);}
+        gl_FragColor=vec4(clamp(b.rgb,0.,1.)*clamp(b.a,0.,1.),clamp(b.a,0.,1.));}`,
+
+    orb: COMMON + `uniform vec2 size;uniform float radius,press,dark;
+      void main(){vec2 p=(uv-.5)*size;float r=radius*mix(1.,.93,press);float d=length(p)-r;
+        float sh=exp(-max(length(p-vec2(0.,-4.5))-r,0.)*.18)*(1.-smoothstep(0.,1.,-d));
+        vec4 b=vec4(0.,0.,0.,sh*mix(.15,.44,dark));
+        if(d<1.2){float ins=max(-d,0.);vec2 n=normalize(p+1e-5);
+          float fr=pow(clamp(dot(n,normalize(vec2(-.7,.7))),0.,1.),1.8)*.75+pow(clamp(dot(n,normalize(vec2(.7,-.7))),0.,1.),2.2)*.48;
+          float edge=1.-smoothstep(.2,1.6,ins);
+          float ca=smoothstep(.15,.85,-n.y)*(1.-smoothstep(1.2,5.5,ins));
+          vec3 ch=vec3(max(0.,n.x),0.,max(0.,-n.x))*(1.-smoothstep(1.5,8.,ins))*mix(.07,.14,press);
+          vec3 g=mix(vec3(.98,.99,1.),vec3(.88,.92,1.),dark)*.94+ch+vec3(edge*(.18+fr*.72)+ca*mix(.18,.26,press));
+          float a=mix(mix(.44,.62,press),mix(.15,.28,press),dark)+edge*mix(.28,.38,dark)+ca*.14;
+          float cv=1.-smoothstep(-.75,.75,d);
+          b.rgb=mix(b.rgb,g,cv);b.a=mix(b.a,clamp(a,0.,1.),cv);}
+        gl_FragColor=vec4(clamp(b.rgb,0.,1.)*clamp(b.a,0.,1.),clamp(b.a,0.,1.));}`,
+  };
+  let glCanvas = null, gl = null;
+  const progs = {}, widgets = new Set(), dirty = new Set();
+  let raf = 0;
+
+  function ensureGL() {
+    if (gl) return gl;
+    if (glCanvas) return null;
+    glCanvas = document.createElement('canvas');
+    glCanvas.width = 512; glCanvas.height = 256;
+    gl = glCanvas.getContext('webgl', { alpha: true, premultipliedAlpha: true, antialias: false, preserveDrawingBuffer: true, powerPreference: 'low-power' });
+    if (!gl) return null;
     const mk = (t, s) => { const o = gl.createShader(t); gl.shaderSource(o, s); gl.compileShader(o); return gl.getShaderParameter(o, gl.COMPILE_STATUS) ? o : null; };
-    const p = gl.createProgram(), v = mk(gl.VERTEX_SHADER, vs), f = mk(gl.FRAGMENT_SHADER, fs);
-    if (!v || !f) return;
-    gl.attachShader(p, v); gl.attachShader(p, f); gl.linkProgram(p);
-    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) return;
-    gl.useProgram(p);
+    const v = mk(gl.VERTEX_SHADER, VS); if (!v) { gl = null; return null; }
     const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1,1,-1,-1,1,1,1]), gl.STATIC_DRAW);
-    const loc = gl.getAttribLocation(p, 'a'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
-    this.gl = gl; this.prog = p;
-    this.u = Object.fromEntries(['size','pos','press','dark','accent'].map(k => [k, gl.getUniformLocation(p, k)]));
-    this.shell.dataset.gl = 'true';
+    for (const [name, fs] of Object.entries(FS)) {
+      const f = mk(gl.FRAGMENT_SHADER, fs); if (!f) continue;
+      const p = gl.createProgram(); gl.attachShader(p, v); gl.attachShader(p, f); gl.linkProgram(p);
+      if (!gl.getProgramParameter(p, gl.LINK_STATUS)) continue;
+      const u = {};
+      const n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
+      for (let i = 0; i < n; i++) { const info = gl.getActiveUniform(p, i); u[info.name] = gl.getUniformLocation(p, info.name); }
+      progs[name] = { p, u, a: gl.getAttribLocation(p, 'a') };
+    }
+    gl.enable(gl.SCISSOR_TEST);
+    return gl;
   }
-  resize() {
-    const r = this.canvas.getBoundingClientRect(), dpr = Math.min(devicePixelRatio || 1, 3);
-    this.width = r.width || 1; this.height = r.height || 44;
-    const w = Math.max(1, Math.round(this.width * dpr)), h = Math.max(1, Math.round(this.height * dpr));
-    if (this.canvas.width !== w || this.canvas.height !== h) { this.canvas.width = w; this.canvas.height = h; }
-    this.kick();
-  }
-  sync() {
-    const mn = +this.input.min || 0, mx = +this.input.max || 100;
-    this.target = mx > mn ? (+this.input.value - mn) / (mx - mn) : 0;
-    this.kick();
-  }
-  kick() { if (this.gl && !this.raf) this.raf = requestAnimationFrame(this.draw); }
-  draw = () => {
-    this.raf = 0; if (!this.gl || !this.width) return;
-    const df = this.target - this.fraction, dp = (this.dragging ? 1 : 0) - this.pressed;
-    this.fraction += df * (this.dragging ? 0.58 : 0.30);
-    this.pressed += dp * 0.26;
-    const gl = this.gl;
-    gl.viewport(0, 0, this.canvas.width, this.canvas.height);
-    gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
-    gl.useProgram(this.prog);
-    gl.uniform2f(this.u.size, this.width, this.height);
-    gl.uniform1f(this.u.pos, (this.fraction - 0.5) * Math.max(10, this.width - 52));
-    gl.uniform1f(this.u.press, this.pressed);
-    gl.uniform1f(this.u.dark, isDark() ? 1 : 0);
-    gl.uniform3f(this.u.accent, accentNorm[0], accentNorm[1], accentNorm[2]);
+
+  function render(target, progName, uniforms) {
+    if (!gl || !progs[progName]) return;
+    const pw = target.width, ph = target.height;
+    if (pw < 2 || ph < 2) return;
+    if (glCanvas.width < pw || glCanvas.height < ph) {
+      glCanvas.width = Math.min(1400, Math.max(glCanvas.width, pw));
+      glCanvas.height = Math.min(800, Math.max(glCanvas.height, ph));
+    }
+    const cw = Math.min(pw, glCanvas.width), ch = Math.min(ph, glCanvas.height);
+    gl.viewport(0, 0, cw, ch);
+    gl.scissor(0, 0, cw, ch);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    const { p, u, a } = progs[progName];
+    gl.useProgram(p);
+    gl.enableVertexAttribArray(a);
+    gl.vertexAttribPointer(a, 2, gl.FLOAT, false, 0, 0);
+    for (const [k, v] of Object.entries(uniforms)) {
+      if (u[k] == null) continue;
+      if (Array.isArray(v)) { if (v.length === 2) gl.uniform2f(u[k], v[0], v[1]); else if (v.length === 3) gl.uniform3f(u[k], v[0], v[1], v[2]); }
+      else gl.uniform1f(u[k], v);
+    }
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-    if (Math.abs(df) > 0.0008 || Math.abs(dp) > 0.002) this.kick();
+    const ctx = target.getContext('2d');
+    if (ctx) { ctx.clearRect(0, 0, pw, ph); ctx.drawImage(glCanvas, 0, glCanvas.height - ch, cw, ch, 0, 0, pw, ph); }
+  }
+
+  function prune() {
+    for (const w of widgets) if (!w.el.isConnected) { w.ro?.disconnect(); widgets.delete(w); dirty.delete(w); }
+  }
+  function tick() {
+    raf = 0; prune();
+    const list = [...dirty]; dirty.clear();
+    for (const w of list) if (w.draw()) dirty.add(w);
+    if (dirty.size) raf = requestAnimationFrame(tick);
+  }
+  function kick(w) { if (!gl || !w) return; dirty.add(w); if (!raf) raf = requestAnimationFrame(tick); }
+  function sizeCanvas(w) {
+    const r = w.canvas.getBoundingClientRect();
+    const dpr = Math.min(devicePixelRatio || 1, 3);
+    w.width = r.width; w.height = r.height;
+    if (r.width < 2 || r.height < 2) return false;
+    const pw = Math.max(2, Math.round(r.width * dpr)), ph = Math.max(2, Math.round(r.height * dpr));
+    if (w.canvas.width !== pw || w.canvas.height !== ph) { w.canvas.width = pw; w.canvas.height = ph; }
+    return true;
+  }
+  function register(w) {
+    if (!ensureGL() || !progs[w.prog]) return null;
+    w.el.dataset.gl = 'true';
+    w.ro = new ResizeObserver(() => { if (sizeCanvas(w)) { w.onResize?.(); kick(w); } });
+    w.ro.observe(w.el); w.ro.observe(w.canvas);
+    widgets.add(w);
+    if (sizeCanvas(w)) { w.onResize?.(); kick(w); }
+    return w;
+  }
+  return {
+    register, render, kick,
+    kickAll() { prune(); for (const w of widgets) kick(w); },
+    resizeAll() { prune(); for (const w of widgets) if (sizeCanvas(w)) { w.onResize?.(); kick(w); } },
   };
+})();
+
+const sliderWidgets = new Map();
+function mountSlider(shell, input, opts = {}) {
+  const canvas = shell?.querySelector('canvas.liquid-gl'); if (!canvas || !input) return null;
+  const mn = () => +input.min || 0, mx = () => +input.max || 100;
+  const norm = () => mx() > mn() ? (+input.value - mn()) / (mx() - mn()) : 0;
+  const w = {
+    el: shell, canvas, prog: 'slider', width: 1, height: 34,
+    val: norm(), target: norm(), press: 0, dragging: false, vel: 0,
+    sync() { this.target = norm(); LiquidGL.kick(this); },
+    draw() {
+      if (this.width < 2 || this.height < 2) return false;
+      const prev = this.val, dv = this.target - this.val, dp = (this.dragging ? 1 : 0) - this.press;
+      this.val += dv * (this.dragging ? 0.62 : 0.30);
+      this.press += dp * 0.28;
+      this.vel = this.vel * 0.55 + (this.val - prev) * 18;
+      if (Math.abs(dv) < 0.0007) this.val = this.target;
+      if (Math.abs(dp) < 0.002) this.press = this.dragging ? 1 : 0;
+      const vert = opts.vertical ? 1 : 0;
+      LiquidGL.render(this.canvas, 'slider', {
+        size: [this.width, this.height], pos: this.val, zero: opts.bipolar ? 0.5 : 0,
+        press: this.press, dark: isDark() ? 1 : 0, vert, ticks: opts.ticks || 0,
+        vel: Math.max(-1.5, Math.min(1.5, this.vel)), pad: vert ? 20.5 : 29.5, accent: accentNorm,
+      });
+      return Math.abs(this.target - this.val) > 0.0007 || Math.abs((this.dragging ? 1 : 0) - this.press) > 0.002 || Math.abs(this.vel) > 0.015;
+    },
+  };
+  input.addEventListener('pointerdown', () => { w.dragging = true; shell.closest('.eq-band')?.classList.add('is-dragging'); LiquidGL.kick(w); });
+  const end = () => { if (!w.dragging) return; w.dragging = false; shell.closest('.eq-band')?.classList.remove('is-dragging'); LiquidGL.kick(w); };
+  addEventListener('pointerup', end); addEventListener('pointercancel', end);
+  input.addEventListener('input', () => w.sync());
+  const reg = LiquidGL.register(w);
+  if (reg) sliderWidgets.set(input, reg);
+  return reg;
 }
-let seekGL = null, volGL = null;
+
+const switchWidgets = new Map();
+function mountSwitch(labelEl) {
+  const input = labelEl?.querySelector('input[type=checkbox]'), canvas = labelEl?.querySelector('canvas.ui-switch-gl');
+  if (!input || !canvas) return null;
+  const w = {
+    el: labelEl, canvas, prog: 'switch', width: 80, height: 48,
+    val: input.checked ? 1 : 0, target: input.checked ? 1 : 0, press: 0, dragging: false, vel: 0, pulse: 0,
+    sync() { this.target = input.checked ? 1 : 0; LiquidGL.kick(this); },
+    draw() {
+      if (this.width < 2 || this.height < 2) return false;
+      const prev = this.val, goalP = this.dragging ? 1 : this.pulse;
+      const dv = this.target - this.val, dp = goalP - this.press;
+      this.val += dv * (this.dragging ? 0.65 : 0.28);
+      this.press += dp * 0.28;
+      this.pulse *= 0.80; if (this.pulse < 0.01) this.pulse = 0;
+      this.vel = this.vel * 0.55 + (this.val - prev) * 14;
+      if (Math.abs(dv) < 0.001) this.val = this.target;
+      if (Math.abs(dp) < 0.002 && !this.pulse) this.press = goalP;
+      LiquidGL.render(this.canvas, 'switch', {
+        size: [this.width, this.height], val: this.val, press: this.press,
+        dark: isDark() ? 1 : 0, vel: Math.max(-1.5, Math.min(1.5, this.vel)), accent: accentNorm,
+      });
+      return Math.abs(this.target - this.val) > 0.001 || Math.abs(goalP - this.press) > 0.002 || this.pulse > 0.01 || Math.abs(this.vel) > 0.015;
+    },
+  };
+  let active = false, moved = false, suppressClick = false, sx = 0, sv = 0;
+  const mv = e => {
+    if (!active) return;
+    const dx = e.clientX - sx;
+    if (Math.abs(dx) > 5) moved = true;
+    if (moved) { w.target = Math.max(0, Math.min(1, sv + dx / 24)); LiquidGL.kick(w); }
+  };
+  const end = () => {
+    if (!active) return; active = false; w.dragging = false;
+    removeEventListener('pointermove', mv); removeEventListener('pointerup', end); removeEventListener('pointercancel', end);
+    if (moved) {
+      const next = w.target >= 0.5; suppressClick = true; setTimeout(() => { suppressClick = false; }, 140);
+      w.target = next ? 1 : 0;
+      if (input.checked !== next) { input.checked = next; input.dispatchEvent(new Event('change', { bubbles: true })); }
+    } else w.pulse = 0.72;
+    LiquidGL.kick(w);
+  };
+  labelEl.addEventListener('pointerdown', e => {
+    active = true; moved = false; sx = e.clientX; sv = input.checked ? 1 : 0; w.dragging = true;
+    addEventListener('pointermove', mv); addEventListener('pointerup', end); addEventListener('pointercancel', end);
+    LiquidGL.kick(w);
+  });
+  labelEl.addEventListener('click', e => { if (suppressClick) { e.preventDefault(); e.stopPropagation(); } }, true);
+  input.addEventListener('change', () => { w.pulse = Math.max(w.pulse, 0.55); w.sync(); });
+  const reg = LiquidGL.register(w);
+  if (reg) switchWidgets.set(input, reg);
+  return reg;
+}
+
+const segWidgets = new Map();
+function mountSeg(segEl, onSelect) {
+  const canvas = segEl?.querySelector('canvas.seg-gl'); if (!canvas) return null;
+  const btns = () => [...segEl.querySelectorAll('button')];
+  const rectOf = b => b && b.offsetWidth ? [b.offsetLeft, b.offsetWidth] : null;
+  const activeRect = () => rectOf(btns().find(b => b.classList.contains('on')) || btns()[0]);
+  const w = {
+    el: segEl, canvas, prog: 'seg', width: 1, height: 1,
+    tx: 2, tw: 48, x: 2, wd: 48, press: 0, dragging: false, vel: 0, inited: false,
+    onResize() { const r = activeRect(); if (r) { this.tx = r[0]; this.tw = r[1]; if (!this.inited) { this.x = r[0]; this.wd = r[1]; this.inited = true; } } },
+    sync(anim = true) { const r = activeRect(); if (!r) return; this.tx = r[0]; this.tw = r[1]; if (!anim || !this.inited) { this.x = r[0]; this.wd = r[1]; this.inited = true; } LiquidGL.kick(this); },
+    draw() {
+      if (this.width < 22 || this.height < 22) return false;
+      const prev = this.x, dx = this.tx - this.x, dw = this.tw - this.wd, dp = (this.dragging ? 1 : 0) - this.press;
+      this.x += dx * (this.dragging ? 0.58 : 0.28); this.wd += dw * (this.dragging ? 0.58 : 0.28); this.press += dp * 0.28;
+      this.vel = this.vel * 0.55 + ((this.x - prev) / Math.max(10, this.width - 20)) * 20;
+      if (Math.abs(dx) < 0.15) this.x = this.tx; if (Math.abs(dw) < 0.15) this.wd = this.tw; if (Math.abs(dp) < 0.002) this.press = this.dragging ? 1 : 0;
+      LiquidGL.render(this.canvas, 'seg', {
+        size: [this.width, this.height], box: [this.width - 20, this.height - 20],
+        thumbX: this.x, thumbW: this.wd, press: this.press, dark: isDark() ? 1 : 0, vel: Math.max(-1.5, Math.min(1.5, this.vel)),
+      });
+      return Math.abs(this.tx - this.x) > 0.15 || Math.abs(this.tw - this.wd) > 0.15 || Math.abs((this.dragging ? 1 : 0) - this.press) > 0.002 || Math.abs(this.vel) > 0.015;
+    },
+  };
+  let dr = false, moved = false, suppressClick = false, sx = 0, lastHit = null;
+  const hitBtn = cx => {
+    const r = segEl.getBoundingClientRect(), bs = btns();
+    const x = Math.max(0, Math.min(r.width - 1, cx - r.left));
+    return bs.find(b => x >= b.offsetLeft && x <= b.offsetLeft + b.offsetWidth) || bs[Math.min(bs.length - 1, Math.floor((x / Math.max(1, r.width)) * bs.length))];
+  };
+  const mv = e => {
+    if (!dr) return;
+    if (Math.abs(e.clientX - sx) > 5) moved = true;
+    const h = hitBtn(e.clientX);
+    if (moved && h) {
+      const r = segEl.getBoundingClientRect(), bw = h.offsetWidth || 48;
+      w.tx = Math.max(2, Math.min(r.width - bw - 2, e.clientX - r.left - bw / 2)); w.tw = bw;
+      if (h !== lastHit) { lastHit = h; btns().forEach(b => b.classList.toggle('on', b === h)); }
+      LiquidGL.kick(w);
+    }
+  };
+  const end = () => {
+    if (!dr) return; dr = false; w.dragging = false;
+    removeEventListener('pointermove', mv); removeEventListener('pointerup', end); removeEventListener('pointercancel', cancel);
+    if (moved && lastHit) {
+      suppressClick = true; setTimeout(() => { suppressClick = false; }, 140);
+      w.sync(true); onSelect?.(lastHit);
+    } else LiquidGL.kick(w);
+  };
+  const cancel = () => {
+    if (!dr) return; dr = false; w.dragging = false;
+    removeEventListener('pointermove', mv); removeEventListener('pointerup', end); removeEventListener('pointercancel', cancel);
+    w.sync(true);
+  };
+  segEl.addEventListener('pointerdown', e => {
+    if (!e.target.closest('button')) return;
+    dr = true; moved = false; sx = e.clientX; w.dragging = true; lastHit = hitBtn(e.clientX);
+    addEventListener('pointermove', mv); addEventListener('pointerup', end); addEventListener('pointercancel', cancel);
+    LiquidGL.kick(w);
+  });
+  segEl.addEventListener('click', e => { if (suppressClick) { e.preventDefault(); e.stopPropagation(); } }, true);
+  const reg = LiquidGL.register(w);
+  if (reg) segWidgets.set(segEl, reg);
+  return reg;
+}
+
+let tabBarGL = null;
+function mountTabBar(barEl) {
+  const canvas = barEl?.querySelector('#tabbar-gl'); if (!canvas) return null;
+  const w = {
+    el: barEl, canvas, prog: 'tabbar', width: 1, height: 1,
+    tx: 4, tw: 85, x: 4, wd: 85, press: 0, dragging: false, vel: 0, inited: false,
+    onResize() { const b = barEl.querySelectorAll('button')[TABS.indexOf(activeTab)]; if (b?.offsetWidth) { this.tx = b.offsetLeft; this.tw = b.offsetWidth; if (!this.inited) { this.x = b.offsetLeft; this.wd = b.offsetWidth; this.inited = true; } } },
+    setTarget(x, wd, anim = true) { this.tx = x; this.tw = wd; if (!anim || !this.inited) { this.x = x; this.wd = wd; this.inited = true; } LiquidGL.kick(this); },
+    draw() {
+      if (this.width < 30 || this.height < 38) return false;
+      const prev = this.x, dx = this.tx - this.x, dw = this.tw - this.wd, dp = (this.dragging ? 1 : 0) - this.press;
+      this.x += dx * (this.dragging ? 0.56 : 0.28); this.wd += dw * (this.dragging ? 0.56 : 0.28); this.press += dp * 0.28;
+      this.vel = this.vel * 0.55 + ((this.x - prev) / Math.max(10, this.width - 28)) * 22;
+      if (Math.abs(dx) < 0.15) this.x = this.tx; if (Math.abs(dw) < 0.15) this.wd = this.tw; if (Math.abs(dp) < 0.002) this.press = this.dragging ? 1 : 0;
+      LiquidGL.render(this.canvas, 'tabbar', {
+        size: [this.width, this.height], box: [this.width - 28, this.height - 36],
+        thumbX: this.x, thumbW: this.wd, press: this.press, dark: isDark() ? 1 : 0, vel: Math.max(-1.5, Math.min(1.5, this.vel)),
+      });
+      return Math.abs(this.tx - this.x) > 0.15 || Math.abs(this.tw - this.wd) > 0.15 || Math.abs((this.dragging ? 1 : 0) - this.press) > 0.002 || Math.abs(this.vel) > 0.015;
+    },
+  };
+  return (tabBarGL = LiquidGL.register(w));
+}
+
+function mountOrb(btnEl) {
+  const canvas = btnEl?.querySelector('canvas.np-play-gl'); if (!canvas) return null;
+  const w = {
+    el: btnEl, canvas, prog: 'orb', width: 86, height: 86, press: 0, dragging: false,
+    draw() {
+      if (this.width < 28 || this.height < 28) return false;
+      const dp = (this.dragging ? 1 : 0) - this.press;
+      this.press += dp * 0.30;
+      if (Math.abs(dp) < 0.002) this.press = this.dragging ? 1 : 0;
+      LiquidGL.render(this.canvas, 'orb', {
+        size: [this.width, this.height], radius: Math.max(16, (Math.min(this.width, this.height) - 28) * 0.5),
+        press: this.press, dark: isDark() ? 1 : 0,
+      });
+      return Math.abs((this.dragging ? 1 : 0) - this.press) > 0.002;
+    },
+  };
+  btnEl.addEventListener('pointerdown', () => { w.dragging = true; LiquidGL.kick(w); });
+  const end = () => { if (!w.dragging) return; w.dragging = false; LiquidGL.kick(w); };
+  addEventListener('pointerup', end); addEventListener('pointercancel', end);
+  return LiquidGL.register(w);
+}
+let seekGL = null, volGL = null, preampGL = null, crossfadeGL = null;
 
 /* ============ Theme & Accent Color ============ */
 const ACCENTS = [
@@ -171,7 +529,7 @@ function applyAppearance() {
   if ($('#accenthex') && document.activeElement !== $('#accenthex')) $('#accenthex').value = hex.slice(1);
   if ($('#accenthexlabel')) $('#accenthexlabel').textContent = hex;
   if ($('#accentwheelring')) $('#accentwheelring').style.boxShadow = `inset 0 0 0 2px ${hex}`;
-  seekGL?.kick(); volGL?.kick();
+  LiquidGL.kickAll();
 }
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyAppearance);
 
@@ -180,7 +538,8 @@ function syncSeg(seg, val, attr) {
   const btns = [...seg.querySelectorAll('button')], t = btns.find(b => b.dataset[attr] === val) || btns[0];
   btns.forEach(b => b.classList.toggle('on', b === t));
   const th = seg.querySelector('.seg-thumb');
-  if (th && t?.offsetWidth) { th.style.width = t.offsetWidth + 'px'; th.style.transform = `translateX(${t.offsetLeft - 3}px)`; }
+  if (th && t?.offsetWidth) { th.style.width = t.offsetWidth + 'px'; th.style.transform = `translateX(${t.offsetLeft - 2}px)`; }
+  segWidgets.get(seg)?.sync(true);
 }
 const bindDialog = dlg => {
   if (!dlg || 'closedBy' in HTMLDialogElement.prototype) return;
@@ -202,16 +561,17 @@ function showAuth(msg) {
   const tip = $('.auth-tip'); if (tip) tip.hidden = IS_PWA() || !IS_IOS();
   setAuthErr('');
   $('#authmsg').textContent = msg || (authMode === 'pin' ? 'Enter the 6-digit PIN from the Sonoris menu bar app on your Mac.' : 'Paste the access key from the Sonoris menu bar app.');
-  requestAnimationFrame(() => syncSeg($('#authmode'), authMode, 'mode'));
+  requestAnimationFrame(() => { syncSeg($('#authmode'), authMode, 'mode'); LiquidGL.resizeAll(); });
 }
-on($('#authmode'), 'click', 'button[data-mode]', (_, b) => {
-  authMode = b.dataset.mode; syncSeg($('#authmode'), authMode, 'mode'); setAuthErr('');
+function setAuthMode(mode) {
+  authMode = mode; syncSeg($('#authmode'), authMode, 'mode'); setAuthErr('');
   $('#authmsg').textContent = authMode === 'pin' ? 'Enter the 6-digit PIN from the Sonoris menu bar app on your Mac.' : 'Paste the access key from the Sonoris menu bar app.';
   const inp = $('#authkey'); inp.value = '';
   inp.inputMode = authMode === 'pin' ? 'numeric' : 'text';
   inp.placeholder = authMode === 'pin' ? '6-digit PIN' : 'Paste access key';
   inp.focus();
-});
+}
+on($('#authmode'), 'click', 'button[data-mode]', (_, b) => setAuthMode(b.dataset.mode));
 $('#authkey').addEventListener('input', () => setAuthErr(''));
 $('#authform').addEventListener('submit', async e => {
   e.preventDefault(); const val = $('#authkey').value.trim(); if (!val) return;
@@ -422,21 +782,17 @@ function renderSeek() {
 }
 
 const dragging = new Set(), held = el => dragging.has(el);
-document.addEventListener('pointerdown', e => {
-  if (e.target.type !== 'range') return;
-  dragging.add(e.target);
-  const g = e.target.id === 'npseek' ? seekGL : (e.target.id === 'npvol' ? volGL : null);
-  if (g) { g.dragging = true; g.kick(); }
-}, true);
-const relDrag = () => { dragging.clear(); [seekGL, volGL].forEach(g => { if (g?.dragging) { g.dragging = false; g.kick(); } }); };
+document.addEventListener('pointerdown', e => { if (e.target.type === 'range') dragging.add(e.target); }, true);
+const relDrag = () => dragging.clear();
 document.addEventListener('pointerup', relDrag, true);
 document.addEventListener('pointercancel', relDrag, true);
 const setFill = sl => {
   const mn = +sl.min || 0, mx = +sl.max || 100, p = mx > mn ? (sl.value - mn) / (mx - mn) * 100 : 0;
   sl.style.setProperty('--fill', p + '%');
   if (sl.classList.contains('eq-bipolar')) { sl.style.setProperty('--lo', Math.min(50, p) + '%'); sl.style.setProperty('--hi', Math.max(50, p) + '%'); }
+  sliderWidgets.get(sl)?.sync();
 };
-document.addEventListener('input', e => { if (e.target.type !== 'range') return; setFill(e.target); if (e.target.id === 'npseek') seekGL?.sync(); if (e.target.id === 'npvol') volGL?.sync(); });
+document.addEventListener('input', e => { if (e.target.type === 'range') setFill(e.target); });
 
 let lastCurSig = '';
 function markPlayingRows(force = false) {
@@ -493,7 +849,7 @@ $('#npsub').onclick = () => {
 // Focus Cover Mode Morph + Draggable Sheet Handle
 const setFocusMode = on => {
   $('#nowshell').classList.toggle('focus', on);
-  setTimeout(() => { seekGL?.resize(); volGL?.resize(); }, 380);
+  setTimeout(() => LiquidGL.resizeAll(), 380);
 };
 $('#npartwrap').onclick = () => { if (matchMedia('(max-width: 859px)').matches) setFocusMode(!$('#nowshell').classList.contains('focus')); };
 $('#npartwrap').addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setFocusMode(!$('#nowshell').classList.contains('focus')); } });
@@ -779,7 +1135,8 @@ const TAB_META = [['now', 'Now', 'i-now'], ['library', 'Library', 'i-lib'], ['eq
 let activeTab = 'now', nav = { cat: null, detail: null, prev: null };
 
 function buildChrome() {
-  $('#tabbar').innerHTML = `<div id="tab-lens"></div>` + TAB_META.map(([id, lab, ic], i) => `<button type="button" data-tab="${id}" class="${i === 0 ? 'on' : ''}">${svgIcon(ic, 21)}<span>${lab}</span></button>`).join('');
+  $('#tabbar').innerHTML = `<canvas id="tabbar-gl" class="liquid-gl" aria-hidden="true"></canvas><div id="tab-lens"></div>` + TAB_META.map(([id, lab, ic], i) => `<button type="button" data-tab="${id}" class="${i === 0 ? 'on' : ''}">${svgIcon(ic, 21)}<span>${lab}</span></button>`).join('');
+  mountTabBar($('#tabbar'));
   $('#sidebar').innerHTML = `<div class="sb-brand"><img src="/icon-192.png" alt="Sonoris" class="sb-icon"><div><div class="sb-name">Sonoris</div><div class="sb-status" id="sbstatus">Connecting…</div></div></div>`
     + `<div class="sb-group">${TAB_META.map(([id, lab, ic], i) => `<button type="button" class="sb-item ${i === 0 ? 'on' : ''}" data-nav="${id}"><span class="sb-ic">${svgIcon(ic, 18)}</span><span>${id === 'eq' ? 'Equalizer' : (id === 'settings' ? 'Settings' : lab)}</span></button>`).join('')}</div>`
     + `<div class="sb-sep"></div><div class="sb-label">Browse</div><div class="sb-group">${CATS.map(c => `<button type="button" class="sb-item" data-cat="${c.id}"><span>${c.label}</span></button>`).join('')}</div>`;
@@ -791,22 +1148,24 @@ function positionTabLens(idx, anim = true) {
   if (!anim) lens.style.transition = 'none';
   lens.style.width = btn.offsetWidth + 'px'; lens.style.transform = `translateX(${btn.offsetLeft - 4}px)`;
   if (!anim) requestAnimationFrame(() => { lens.style.transition = ''; });
+  tabBarGL?.setTarget(btn.offsetLeft, btn.offsetWidth, anim);
 }
 (() => {
   const bar = $('#tabbar'); let dr = false, sx = 0, lx = 0, lt = 0;
   const move = (cx, vx) => {
-    const r = bar.getBoundingClientRect(), lw = $('#tab-lens').offsetWidth || r.width / 4;
-    const x = Math.max(0, Math.min(r.width - lw - 8, cx - r.left - lw / 2)), sp = Math.min(1, Math.abs(vx) * 0.4);
-    bar.style.setProperty('--drag-x', `translateX(${x}px)`);
+    const r = bar.getBoundingClientRect(), lw = (bar.querySelector('button')?.offsetWidth) || r.width / 4;
+    const x = Math.max(4, Math.min(r.width - lw - 4, cx - r.left - lw / 2)), sp = Math.min(1, Math.abs(vx) * 0.4);
+    bar.style.setProperty('--drag-x', `translateX(${x - 4}px)`);
     bar.style.setProperty('--drag-sx', (1.06 + sp * 0.12).toFixed(3));
     bar.style.setProperty('--drag-sy', (1.18 - sp * 0.06).toFixed(3));
+    tabBarGL?.setTarget(x, lw, true);
     const hi = Math.floor(Math.max(0, Math.min(0.999, (cx - r.left) / r.width)) * 4);
     $$('#tabbar button').forEach((b, i) => b.classList.toggle('on', i === hi));
   };
-  bar.addEventListener('pointerdown', e => { if (!e.target.closest('button[data-tab]')) return; dr = true; sx = lx = e.clientX; lt = performance.now(); try { bar.setPointerCapture(e.pointerId); } catch {} bar.classList.add('pressed'); move(e.clientX, 0); });
+  bar.addEventListener('pointerdown', e => { if (!e.target.closest('button[data-tab]')) return; dr = true; sx = lx = e.clientX; lt = performance.now(); try { bar.setPointerCapture(e.pointerId); } catch {} bar.classList.add('pressed'); if (tabBarGL) { tabBarGL.dragging = true; } move(e.clientX, 0); });
   bar.addEventListener('pointermove', e => { if (!dr) return; const n = performance.now(), vx = (e.clientX - lx) / Math.max(8, n - lt); lx = e.clientX; lt = n; if (Math.abs(e.clientX - sx) > 4) bar.classList.add('dragging'); move(e.clientX, vx); });
   bar.addEventListener('touchmove', e => dr && e.preventDefault(), { passive: false });
-  const reset = () => { dr = false; bar.classList.remove('pressed', 'dragging'); ['--drag-x', '--drag-sx', '--drag-sy'].forEach(p => bar.style.removeProperty(p)); };
+  const reset = () => { dr = false; bar.classList.remove('pressed', 'dragging'); ['--drag-x', '--drag-sx', '--drag-sy'].forEach(p => bar.style.removeProperty(p)); if (tabBarGL) { tabBarGL.dragging = false; LiquidGL.kick(tabBarGL); } };
   bar.addEventListener('pointerup', e => { if (!dr) return; reset(); const r = bar.getBoundingClientRect(); switchTab(TABS[Math.floor(Math.max(0, Math.min(0.999, (e.clientX - r.left) / r.width)) * 4)] || 'now'); });
   bar.addEventListener('pointercancel', () => { if (!dr) return; reset(); $$('#tabbar button').forEach(b => b.classList.toggle('on', b.dataset.tab === activeTab)); positionTabLens(TABS.indexOf(activeTab), true); });
 })();
@@ -820,12 +1179,13 @@ function switchTab(name) {
   const re = activeTab === name; activeTab = name;
   $$('#tabbar button').forEach(b => b.classList.toggle('on', b.dataset.tab === name));
   positionTabLens(TABS.indexOf(name), true);
-  if (name === 'now') { showView($('#view-now')); requestAnimationFrame(() => { seekGL?.resize(); volGL?.resize(); }); }
+  if (name === 'now') showView($('#view-now'));
   else if (name === 'library') {
     re && (nav.detail || nav.cat) ? (nav.detail = nav.cat = null, showView($('#view-library'))) : re ? $('#libscroll').scrollTo({ top: 0, behavior: 'smooth' }) : nav.detail ? showView($('#view-detail')) : nav.cat ? (showView($('#view-libcat')), renderCat(nav.cat)) : showView($('#view-library'));
   } else if (name === 'eq') { showView($('#view-eq')); re ? $('#view-eq .scroll').scrollTo({ top: 0, behavior: 'smooth' }) : loadEQ(); }
   else { showView($('#view-settings')); re ? $('#view-settings .scroll').scrollTo({ top: 0, behavior: 'smooth' }) : (renderSettings(), loadDevices(), loadAirPlay(), lazyPing()); }
   syncMiniBar(); syncSidebar();
+  requestAnimationFrame(() => LiquidGL.resizeAll());
 }
 on($('#sidebar'), 'click', '.sb-item[data-nav]', (_, b) => switchTab(b.dataset.nav));
 on($('#sidebar'), 'click', '.sb-item[data-cat]', (_, b) => { activeTab = 'library'; nav.prev = null; $$('#tabbar button').forEach(x => x.classList.toggle('on', x.dataset.tab === 'library')); openCategory(b.dataset.cat); syncMiniBar(); });
@@ -862,7 +1222,8 @@ let homeLayout = (() => {
 })();
 const saveHome = () => { localStorage.setItem('sonoris_home_layout', JSON.stringify(homeLayout.map(x => ({ id: x.id, visible: x.visible })))); renderHome(); renderHomeEd(); };
 const renderHomeEd = () => {
-  $('#homeeditor').innerHTML = homeLayout.map((s, i) => `<div class="he-row" data-idx="${i}"><div class="he-move"><button type="button" data-dir="-1" ${i === 0 ? 'disabled' : ''}>↑</button><button type="button" data-dir="1" ${i === homeLayout.length - 1 ? 'disabled' : ''}>↓</button></div><span class="he-name">${esc(s.label)}</span><label class="ui-switch"><input type="checkbox" ${s.visible ? 'checked' : ''} data-sec="${esc(s.id)}"><span class="ui-switch-track"><span class="ui-switch-thumb"></span></span></label></div>`).join('');
+  $('#homeeditor').innerHTML = homeLayout.map((s, i) => `<div class="he-row" data-idx="${i}"><div class="he-move"><button type="button" data-dir="-1" ${i === 0 ? 'disabled' : ''}>↑</button><button type="button" data-dir="1" ${i === homeLayout.length - 1 ? 'disabled' : ''}>↓</button></div><span class="he-name">${esc(s.label)}</span><label class="ui-switch"><input type="checkbox" ${s.visible ? 'checked' : ''} data-sec="${esc(s.id)}"><span class="ui-switch-track"><span class="ui-switch-thumb"></span></span><canvas class="liquid-gl ui-switch-gl" aria-hidden="true"></canvas></label></div>`).join('');
+  $$('#homeeditor .ui-switch').forEach(mountSwitch);
 };
 on($('#homeeditor'), 'change', 'input[type=checkbox]', (_, cb) => { const x = homeLayout.find(i => i.id === cb.dataset.sec); if (x) { x.visible = cb.checked; saveHome(); } });
 on($('#homeeditor'), 'click', '.he-move button', (_, b) => {
@@ -872,7 +1233,7 @@ on($('#homeeditor'), 'click', '.he-move button', (_, b) => {
 });
 const homeDlg = $('#homemodal'), renDlg = $('#renamemodal'), apDlg = $('#airplaymodal');
 [homeDlg, renDlg, apDlg].forEach(bindDialog);
-$('#libedit').onclick = $('#openhomeedit').onclick = () => { renderHomeEd(); homeDlg.showModal(); };
+$('#libedit').onclick = $('#openhomeedit').onclick = () => { renderHomeEd(); homeDlg.showModal(); requestAnimationFrame(() => LiquidGL.resizeAll()); };
 $('#homedone').onclick = () => homeDlg.close();
 
 /* ============ Library Index & Rendering ============ */
@@ -975,7 +1336,7 @@ on($('#libsections'), 'click', '#playallfav', () => favKeys.length && playKey(fa
 on($('#libsections'), 'click', '#lib-qm .row', (e, r) => !e.target.closest('.more') && playKey(r.dataset.key, qmKeys, 'Quick mix'));
 on($('#libsections'), 'click', '#playqm', () => { if (!qmKeys.length) return; const s = qmKeys.slice().sort(() => Math.random() - .5); playKey(s[0], s, 'Quick mix'); });
 
-const scopeHTML = lab => `<div class="scope-wrap"><span class="secsub">${esc(lab)}</span><div class="seg scope-seg"><div class="seg-thumb"></div><button type="button" data-scope="library">Library</button><button type="button" data-scope="all">All + playlists</button></div></div>`;
+const scopeHTML = lab => `<div class="scope-wrap"><span class="secsub">${esc(lab)}</span><div class="seg scope-seg"><canvas class="liquid-gl seg-gl" aria-hidden="true"></canvas><div class="seg-thumb"></div><button type="button" data-scope="library">Library</button><button type="button" data-scope="all">All + playlists</button></div></div>`;
 let songObs = null, catSongs = [];
 function renderCat(c) {
   songObs?.disconnect(); const el = $('#catcontent');
@@ -1000,7 +1361,11 @@ function renderCat(c) {
       songObs.observe($('#songsent'));
     }
   }
-  const seg = el.querySelector('.scope-seg'); if (seg) requestAnimationFrame(() => syncSeg(seg, libScope, 'scope'));
+  const seg = el.querySelector('.scope-seg');
+  if (seg) {
+    mountSeg(seg, b => { libScope = b.dataset.scope; localStorage.setItem('sonoris_lib_scope', libScope); $('#catscroll').scrollTop = 0; renderCat(nav.cat); });
+    requestAnimationFrame(() => { syncSeg(seg, libScope, 'scope'); LiquidGL.resizeAll(); });
+  }
   markPlayingRows(true);
 }
 on($('#catcontent'), 'click', '.scope-seg button', (_, b) => { libScope = b.dataset.scope; localStorage.setItem('sonoris_lib_scope', libScope); $('#catscroll').scrollTop = 0; renderCat(nav.cat); });
@@ -1154,6 +1519,7 @@ function renderEQ() {
   if (!eqState) return;
   $('#view-eq').classList.toggle('eq-off', !eqState.enabled);
   $('#eqon').checked = !!eqState.enabled; $('#autoeqon').checked = !!eqState.autoEQ;
+  switchWidgets.get($('#eqon'))?.sync(); switchWidgets.get($('#autoeqon'))?.sync();
   const isCustomOrOverride = eqState.autoEQ && eqState.autoReason && eqState.autoReason.startsWith('Manual:');
   $('#autoeqreason').textContent = !eqState.autoEQ ? 'Off — using manual EQ' : (isCustomOrOverride ? 'Manual override for this song' : (eqState.autoReason || 'Matches profiles to each song’s genre'));
   const profs = eqState.profiles || [], ap = profs.find(p => p.id === eqState.preset);
@@ -1170,7 +1536,10 @@ function renderEQ() {
   const pr = $('#eqpreamp'); if (!held(pr)) { pr.value = eqState.preamp; setFill(pr); }
   $('#eqpreampv').textContent = `${fmtDB(eqState.preamp)} dB`;
   const w = $('#eqbands');
-  if (!w.children.length) w.innerHTML = BANDS.map((f, i) => `<div class="eq-band"><div class="sl"><input type="range" class="eq-bipolar" min="-12" max="12" step="0.5" data-b="${i + 1}" aria-label="${f} Hz"></div><div class="db" id="eqdb${i + 1}">0.0</div><div class="freq">${f}</div></div>`).join('');
+  if (!w.children.length) {
+    w.innerHTML = BANDS.map((f, i) => `<div class="eq-band"><div class="sl"><div class="liquid-slider-shell vertical"><canvas class="liquid-gl" aria-hidden="true"></canvas><input type="range" class="eq-bipolar" min="-12" max="12" step="0.5" data-b="${i + 1}" aria-label="${f} Hz"></div></div><div class="db" id="eqdb${i + 1}">0.0</div><div class="freq">${f}</div></div>`).join('');
+    w.querySelectorAll('.liquid-slider-shell').forEach(sh => mountSlider(sh, sh.querySelector('input'), { vertical: true, bipolar: true }));
+  }
   w.querySelectorAll('input').forEach(sl => { const i = +sl.dataset.b, dbEl = $(`#eqdb${i}`); if (!held(sl)) { sl.value = eqState.bands[i - 1] ?? 0; dbEl.textContent = fmtDB(sl.value); dbEl.classList.toggle('nz', +sl.value !== 0); } setFill(sl); });
   renderEQGraph(eqState.bands);
 }
@@ -1232,7 +1601,7 @@ const syncAutoMixUI = () => {
   syncSeg($('#automixseg'), m, 'am');
   const cfRow = $('#crossfaderow'), wasHidden = cfRow.hidden;
   cfRow.hidden = m !== 'crossfade'; $('#crossfadeval').textContent = `${sec} s`;
-  if (wasHidden && !cfRow.hidden) setTimeout(() => cfRow.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 60);
+  if (wasHidden && !cfRow.hidden) { requestAnimationFrame(() => LiquidGL.resizeAll()); setTimeout(() => cfRow.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 60); }
   if (!held($('#crossfadesec'))) { $('#crossfadesec').value = sec; setFill($('#crossfadesec')); }
 };
 const setAutoMix = p => {
@@ -1350,14 +1719,22 @@ document.addEventListener('keydown', e => {
 
 function boot() {
   $('#auth').hidden = true; $('#app').hidden = false; applyAppearance(); syncMiniBar();
-  requestAnimationFrame(() => { positionTabLens(TABS.indexOf(activeTab), false); seekGL?.resize(); volGL?.resize(); });
+  requestAnimationFrame(() => { positionTabLens(TABS.indexOf(activeTab), false); LiquidGL.resizeAll(); });
   loadLibrary(); loadAirPlay(); loadEQ(); connect();
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('/sw.js').catch(() => {});
 }
 
 buildChrome(); applyAppearance();
-seekGL = new LiquidSliderGL($('#npseek-shell'), $('#npseek'));
-volGL = new LiquidSliderGL($('#npvol-shell'), $('#npvol'));
-document.fonts?.ready?.then(() => positionTabLens(TABS.indexOf(activeTab), false));
+seekGL = mountSlider($('#npseek-shell'), $('#npseek'));
+volGL = mountSlider($('#npvol-shell'), $('#npvol'));
+preampGL = mountSlider($('#eqpreamp-shell'), $('#eqpreamp'), { bipolar: true });
+crossfadeGL = mountSlider($('#crossfade-shell'), $('#crossfadesec'), { ticks: 11 });
+mountOrb($('#nppp'));
+mountSwitch($('#eqon').closest('.ui-switch'));
+mountSwitch($('#autoeqon').closest('.ui-switch'));
+mountSeg($('#authmode'), b => setAuthMode(b.dataset.mode));
+mountSeg($('#themeseg'), b => { themePref = b.dataset.theme; localStorage.setItem('sonoris_theme', themePref); applyAppearance(); });
+mountSeg($('#automixseg'), b => setAutoMix({ mode: b.dataset.am }));
+document.fonts?.ready?.then(() => { positionTabLens(TABS.indexOf(activeTab), false); LiquidGL.resizeAll(); });
 KEY ? boot() : showAuth();
 })();
