@@ -91,14 +91,26 @@ final class MusicController: @unchecked Sendable {
 
     private static let fastHandlersScript = """
     on playLibTrack(tid)
-        tell application "Music" to play (first track of library playlist 1 whose persistent ID is tid)
+        tell application "Music" to play (first track of library playlist 1 whose persistent ID is tid) once false
     end playLibTrack
     on playPlaylistTrack(pid, tid)
         tell application "Music"
             try
-                play (first track of (first playlist whose persistent ID is pid) whose persistent ID is tid)
+                set pl to (first playlist whose persistent ID is pid)
+                set t to (first track of pl whose persistent ID is tid)
+                try
+                    set curPID to persistent ID of current playlist
+                on error
+                    set curPID to ""
+                end try
+                if curPID is not pid then
+                    try
+                        set view of front browser window to pl
+                    end try
+                end if
+                play t once false
             on error
-                play (first track of library playlist 1 whose persistent ID is tid)
+                play (first track of library playlist 1 whose persistent ID is tid) once false
             end try
         end tell
     end playPlaylistTrack
@@ -197,7 +209,7 @@ final class MusicController: @unchecked Sendable {
 
     // MARK: - CoreAudio Volume & Output Devices
 
-    private func defaultOutputDeviceID() -> AudioDeviceID {
+    func defaultOutputDeviceID() -> AudioDeviceID {
         var dev = AudioDeviceID(kAudioObjectUnknown), size = UInt32(MemoryLayout<AudioDeviceID>.size)
         var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
         _ = AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &dev)
@@ -464,20 +476,42 @@ final class MusicController: @unchecked Sendable {
     func openLocation(_ url: String) throws { try tell("open location \"\(url.replacingOccurrences(of: "\"", with: ""))\"") }
     func playStreamURL(_ url: String) throws { try openLocation(url) }
 
-    // MARK: - Catalog AX Automation
+    func currentTrackLyrics() -> String? {
+        guard isRunning() else { return nil }
+        let script = """
+        tell application "Music"
+            try
+                return lyrics of current track
+            on error
+                return ""
+            end try
+        end tell
+        """
+        guard let s = try? `as`.executeBackground(script, cacheable: true, label: "as.lyrics").stringValue else { return nil }
+        let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    // MARK: - Catalog AX Automation (Background, Non-Activating)
 
     func performCatalogAction(url rawURL: String, trackName: String, action: CatalogAction) -> Bool {
         guard isAccessibilityTrusted(prompt: false) else { return false }
         ensureRunning()
-        guard let pid = musicPID() else { return false }
-        let prev = NSWorkspace.shared.frontmostApplication
-        guard (try? openLocation(rawURL.replacingOccurrences(of: "https://music.apple.com", with: "music://music.apple.com"))) != nil else { return false }
-        NSRunningApplication(processIdentifier: pid)?.activate()
-        usleep(450_000)
-        defer { if let prev, prev.processIdentifier != pid { prev.activate() } }
+        guard let pid = musicPID(),
+              let targetURL = URL(string: rawURL.replacingOccurrences(of: "https://music.apple.com", with: "music://music.apple.com")),
+              let musicAppURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: musicBundleID) else { return false }
+
+        // Open deep-link directly inside Music.app WITHOUT activating or flashing its window to the foreground.
+        let cfg = NSWorkspace.OpenConfiguration()
+        cfg.activates = false
+        cfg.hides = false
+        let openSem = DispatchSemaphore(value: 0)
+        NSWorkspace.shared.open([targetURL], withApplicationAt: musicAppURL, configuration: cfg) { _, _ in openSem.signal() }
+        _ = openSem.wait(timeout: .now() + 1.5)
+        usleep(320_000)
 
         let app = AXUIElementCreateApplication(pid)
-        let deadline = Date().addingTimeInterval(5.5)
+        let deadline = Date().addingTimeInterval(4.5)
         var moreBtn: AXUIElement?, playBtn: AXUIElement?
         while Date() < deadline {
             for w in (ax(app, kAXWindowsAttribute) as? [AXUIElement] ?? []) {
@@ -487,27 +521,22 @@ final class MusicController: @unchecked Sendable {
                 }
             }
             if moreBtn != nil || playBtn != nil { break }
-            usleep(250_000)
+            usleep(120_000)
         }
-        if action == .play, let playBtn, let pt = axCenter(playBtn) { click(pt); usleep(200_000); return true }
-        guard let moreBtn, let mc = axCenter(moreBtn) else { return false }
-        click(mc); usleep(450_000)
-        var ok = false
-        for _ in 0..<6 {
-            let item = findMenu(moreBtn, action.rawValue) ?? (ax(app, kAXWindowsAttribute) as? [AXUIElement] ?? []).lazy.compactMap { self.findMenu($0, action.rawValue) }.first
-            if let item {
-                if AXUIElementPerformAction(item, kAXPressAction as CFString) == .success { ok = true }
-                else if let pt = axCenter(item) { click(pt); ok = true }
-                break
-            }
-            usleep(150_000)
+        // Pure Accessibility IPC press — never steals focus or hijacks the mouse cursor.
+        if action == .play, let playBtn {
+            if AXUIElementPerformAction(playBtn, kAXPressAction as CFString) == .success { return true }
         }
-        if !ok {
-            let src = CGEventSource(stateID: .hidSystemState)
-            CGEvent(keyboardEventSource: src, virtualKey: 53, keyDown: true)?.post(tap: .cghidEventTap)
-            CGEvent(keyboardEventSource: src, virtualKey: 53, keyDown: false)?.post(tap: .cghidEventTap)
+        guard let moreBtn else { return false }
+        if AXUIElementPerformAction(moreBtn, kAXPressAction as CFString) != .success { return false }
+        usleep(220_000)
+        for _ in 0..<8 {
+            let item = findMenu(moreBtn, action.rawValue)
+                ?? (ax(app, kAXWindowsAttribute) as? [AXUIElement] ?? []).lazy.compactMap { self.findMenu($0, action.rawValue) }.first
+            if let item, AXUIElementPerformAction(item, kAXPressAction as CFString) == .success { return true }
+            usleep(100_000)
         }
-        return ok
+        return false
     }
 
     private func ax(_ el: AXUIElement, _ k: String) -> AnyObject? { var v: AnyObject?; AXUIElementCopyAttributeValue(el, k as CFString, &v); return v }

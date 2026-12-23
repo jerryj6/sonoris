@@ -238,10 +238,21 @@ final class RelayServer: @unchecked Sendable {
                 return jsonRes(await core.setAirPlay(name: n, selected: (o["selected"] as? NSNumber)?.boolValue, volume: (o["volume"] as? NSNumber)?.intValue, exclusive: (o["exclusive"] as? NSNumber)?.boolValue ?? false), req: req)
             }
             return jsonRes(await core.airPlayJSON(), req: req)
+        case "/api/lyrics":
+            return jsonRes(await core.currentLyricsPayload(), req: req)
         case "/api/stream":
             if req.method == .POST, let o = try? JSONSerialization.jsonObject(with: await req.bodyData) as? [String: Any], (o["requestPermission"] as? NSNumber)?.boolValue == true { _ = AudioStreamer.requestPermission() }
             var st = AudioStreamer.shared.stats(); st["permissionOK"] = AudioStreamer.hasPermission() || AuthCache.shared.isDemo
             return jsonRes((try? JSONSerialization.data(withJSONObject: st)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}", req: req)
+        case "/api/stream-log":
+            if let o = try? JSONSerialization.jsonObject(with: await req.bodyData) as? [String: Any],
+               let evs = o["events"] as? [[String: Any]] {
+                AudioStreamer.shared.recordClientLogs(evs)
+            }
+            return jsonRes("{\"ok\":true}")
+        case "/api/stream-debug":
+            let d = AudioStreamer.shared.debugReport()
+            return jsonRes((try? JSONSerialization.data(withJSONObject: d)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}", req: req)
         case "/api/perf":
             let d: [String: Any] = ["appleScript": PerfMetrics.shared.snapshotDict(), "audioStream": AudioStreamer.shared.stats()]
             return jsonRes((try? JSONSerialization.data(withJSONObject: d)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}", req: req)
@@ -250,6 +261,8 @@ final class RelayServer: @unchecked Sendable {
             return HTTPResponse(statusCode: .ok, headers: [.contentType: "audio/wav", .cacheControl: "no-store"], body: HTTPBodySequence(from: AudioChunkByteSequence(stream: sub.stream), suggestedBufferSize: 16_384))
         case "/ws-audio":
             return try await WebSocketHTTPHandler(handler: MessageFrameWSHandler(handler: AudioStreamWSHandler(demoMode: AuthCache.shared.isDemo))).handleRequest(req)
+        case "/ws-audio-aac":
+            return try await WebSocketHTTPHandler(handler: MessageFrameWSHandler(handler: AudioStreamAACWSHandler(demoMode: AuthCache.shared.isDemo))).handleRequest(req)
         case "/art":
             let pl = req.query["pl"] ?? "library", id = req.query["id"] ?? "", w = Int(req.query["w"] ?? "300") ?? 300
             if let data = await core.sizedArtwork(trackID: id, playlist: pl, width: w) {
@@ -313,6 +326,20 @@ struct AudioStreamWSHandler: WSMessageHandler {
         let sub = AudioStreamer.shared.subscribeADPCM(demoMode: demoMode)
         Task {
             let pump = Task { for await pkt in sub.stream { cont.yield(.data(pkt)) }; cont.finish() }
+            for await _ in client {}
+            pump.cancel(); AudioStreamer.shared.unsubscribe(sub.id); cont.finish()
+        }
+        return out
+    }
+}
+
+struct AudioStreamAACWSHandler: WSMessageHandler {
+    let demoMode: Bool
+    func makeMessages(for client: AsyncStream<WSMessage>) async throws -> AsyncStream<WSMessage> {
+        let (out, cont) = AsyncStream<WSMessage>.makeStream(bufferingPolicy: .bufferingNewest(64))
+        let sub = AudioStreamer.shared.subscribeAAC(demoMode: demoMode)
+        Task {
+            let pump = Task { for await frag in sub.stream { cont.yield(.data(frag)) }; cont.finish() }
             for await _ in client {}
             pump.cancel(); AudioStreamer.shared.unsubscribe(sub.id); cont.finish()
         }

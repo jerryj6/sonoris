@@ -1,6 +1,8 @@
 import Foundation
 import CoreGraphics
 import CoreMedia
+import CoreAudio
+import AudioToolbox
 import ScreenCaptureKit
 import FlyingSocks
 
@@ -32,26 +34,48 @@ private struct IMAState {
 }
 
 /// Captures Music.app audio via ScreenCaptureKit:
-/// - `/ws-audio`: 48 kHz stereo IMA-ADPCM (4:1 compressed, 384 kbps, 20ms packets)
-/// - `/stream`:   48 kHz / 24-bit WAV (2304 kbps lossless)
+/// - `/ws-audio-aac`: 48 kHz stereo hardware AAC-LC (192 kbps) in 106.7 ms fMP4 fragments for ManagedMediaSource/MSE
+/// - `/ws-audio`:     48 kHz stereo IMA-ADPCM (384 kbps, 20 ms packets) fallback
+/// - `/stream`:       48 kHz / 24-bit WAV (2304 kbps lossless)
 final class AudioStreamer: NSObject, @unchecked Sendable, SCStreamOutput, SCStreamDelegate {
     static let shared = AudioStreamer()
     private let lock = NSLock()
     private let queue = DispatchQueue(label: "sonoris.audio", qos: .userInteractive)
+    private let guardQueue = DispatchQueue(label: "sonoris.muteguard", qos: .userInitiated)
     private var wavClients: [UUID: AsyncStream<Data>.Continuation] = [:]
     private var adpcmClients: [UUID: AsyncStream<Data>.Continuation] = [:]
+    private var aacClients: [UUID: AsyncStream<Data>.Continuation] = [:]
+    private let aacEncoder = AACFMP4Encoder()
     private var stream: SCStream?
     private var demoTimer: DispatchSourceTimer?, keepaliveTimer: DispatchSourceTimer?
     private var isCapturing = false
+    private var isDemoCapture = false
     private let packetFrames = 960 // 20ms @ 48 kHz
     private var pcmAccum: [Int16] = []
     private var stL = IMAState(), stR = IMAState()
     private var seq: UInt32 = 0
+    private var aacSeq: UInt32 = 0
     private var lastAudioAt = CFAbsoluteTimeGetCurrent()
+    private var lastSCAt: CFAbsoluteTime = 0
     private var lastPacketAt: CFAbsoluteTime = 0
     private var lastIntervalMs: Double = 0
+    private var scGapsOver45ms: UInt64 = 0
+    private var scMaxGapMs: Double = 0
+    private var scSampleRate: Double = 48_000
     private var packetsSent: UInt64 = 0, packetsDropped: UInt64 = 0
+    private var aacFragsSent: UInt64 = 0
+    private var preStreamMacVolume: Int? = nil
     private var preStreamMacMuted: Bool? = nil
+    private var guardedDeviceID: AudioDeviceID = AudioDeviceID(kAudioObjectUnknown)
+    private var devVolBlock: AudioObjectPropertyListenerBlock?
+    private var devMuteBlock: AudioObjectPropertyListenerBlock?
+    private var sysOutBlock: AudioObjectPropertyListenerBlock?
+    private var debugEvents: [[String: Any]] = []
+    private let debugLogURL: URL = {
+        let d = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("Sonoris", isDirectory: true)
+        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        return d.appendingPathComponent("stream-debug.jsonl")
+    }()
 
     static func hasPermission() -> Bool { CGPreflightScreenCaptureAccess() }
     @discardableResult static func requestPermission() -> Bool { CGRequestScreenCaptureAccess() }
@@ -67,16 +91,58 @@ final class AudioStreamer: NSObject, @unchecked Sendable, SCStreamOutput, SCStre
         return d
     }
 
-    var activeClientCount: Int { lock.lock(); defer { lock.unlock() }; return wavClients.count + adpcmClients.count }
+    var activeClientCount: Int { lock.lock(); defer { lock.unlock() }; return wavClients.count + adpcmClients.count + aacClients.count }
+
+    func logDebugEvent(_ source: String, _ event: String, extra: [String: Any] = [:]) {
+        var row: [String: Any] = ["ts": Int64(Date().timeIntervalSince1970 * 1000), "src": source, "ev": event]
+        for (k, v) in extra { row[k] = v }
+        lock.lock()
+        debugEvents.append(row)
+        if debugEvents.count > 250 { debugEvents.removeFirst(debugEvents.count - 250) }
+        lock.unlock()
+        if let d = try? JSONSerialization.data(withJSONObject: row), var line = String(data: d, encoding: .utf8) {
+            line.append("\n")
+            let url = debugLogURL
+            guardQueue.async {
+                if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+                   let sz = attrs[.size] as? UInt64, sz > 512_000 {
+                    try? FileManager.default.removeItem(at: url)
+                }
+                if let fh = try? FileHandle(forWritingTo: url) {
+                    _ = try? fh.seekToEnd(); fh.write(Data(line.utf8)); try? fh.close()
+                } else {
+                    try? Data(line.utf8).write(to: url, options: .atomic)
+                }
+            }
+        }
+    }
+
+    func recordClientLogs(_ events: [[String: Any]]) {
+        for e in events.prefix(60) {
+            var copy = e
+            let ev = (copy.removeValue(forKey: "ev") as? String) ?? (copy.removeValue(forKey: "type") as? String) ?? "client"
+            logDebugEvent("client", ev, extra: copy)
+        }
+    }
+
+    func debugReport() -> [String: Any] {
+        lock.lock(); let evs = debugEvents; lock.unlock()
+        return ["stats": stats(), "logPath": debugLogURL.path, "events": evs]
+    }
 
     func stats() -> [String: Any] {
         lock.lock(); defer { lock.unlock() }
         return [
             "active": isCapturing, "wavClients": wavClients.count, "wsClients": adpcmClients.count,
-            "clients": wavClients.count + adpcmClients.count, "packetsSent": packetsSent,
+            "aacClients": aacClients.count, "aacSupported": aacEncoder != nil,
+            "clients": wavClients.count + adpcmClients.count + aacClients.count,
+            "packetsSent": packetsSent, "aacFragsSent": aacFragsSent,
             "packetsDropped": packetsDropped, "lastPacketIntervalMs": (lastIntervalMs * 10).rounded() / 10,
-            "format": "48 kHz Stereo Low-Latency Stream (384 kbps)", "wavFormat": "48 kHz / 24-bit Lossless WAV (2304 kbps)",
-            "bitrateKbps": 384
+            "scGapsOver45ms": scGapsOver45ms, "scMaxGapMs": (scMaxGapMs * 10).rounded() / 10,
+            "scSampleRate": scSampleRate, "aacAvgEncodeMs": aacEncoder?.avgEncodeMs ?? 0,
+            "macMuteLocked": preStreamMacVolume != nil,
+            "format": "48 kHz Stereo AAC-LC fMP4 (192 kbps)", "wavFormat": "48 kHz / 24-bit Lossless WAV (2304 kbps)",
+            "bitrateKbps": 192
         ]
     }
 
@@ -96,6 +162,21 @@ final class AudioStreamer: NSObject, @unchecked Sendable, SCStreamOutput, SCStre
         let s = AsyncStream<Data>(bufferingPolicy: .bufferingNewest(128)) { c in
             lock.lock(); adpcmClients[id] = c; let start = !isCapturing; lock.unlock()
             c.onTermination = { [weak self] _ in self?.unsubscribe(id) }
+            logDebugEvent("server", "sub_adpcm", extra: ["demo": demoMode])
+            if start { Task { await self.startCapture(demoMode: demoMode) } }
+        }
+        return (id, s)
+    }
+
+    /// Subscribes to hardware-encoded 48 kHz Stereo AAC-LC fMP4 stream.
+    /// Frame 0 is the raw `ftyp+moov` init segment; subsequent frames are 106.7 ms `moof+mdat` fragments.
+    func subscribeAAC(demoMode: Bool) -> (id: UUID, stream: AsyncStream<Data>) {
+        let id = UUID()
+        let s = AsyncStream<Data>(bufferingPolicy: .bufferingNewest(64)) { c in
+            if let enc = aacEncoder { c.yield(enc.initSegment) }
+            lock.lock(); aacClients[id] = c; let start = !isCapturing; lock.unlock()
+            c.onTermination = { [weak self] _ in self?.unsubscribe(id) }
+            logDebugEvent("server", "sub_aac", extra: ["demo": demoMode, "initBytes": aacEncoder?.initSegment.count ?? 0])
             if start { Task { await self.startCapture(demoMode: demoMode) } }
         }
         return (id, s)
@@ -103,10 +184,76 @@ final class AudioStreamer: NSObject, @unchecked Sendable, SCStreamOutput, SCStre
 
     func unsubscribe(_ id: UUID) {
         lock.lock()
-        wavClients.removeValue(forKey: id); adpcmClients.removeValue(forKey: id)
-        let empty = wavClients.isEmpty && adpcmClients.isEmpty
+        wavClients.removeValue(forKey: id); adpcmClients.removeValue(forKey: id); aacClients.removeValue(forKey: id)
+        let empty = wavClients.isEmpty && adpcmClients.isEmpty && aacClients.isEmpty
         lock.unlock()
         if empty { Task { await stopCapture() } }
+    }
+
+    private func broadcastAAC(_ frags: [Data]) {
+        guard !frags.isEmpty else { return }
+        lock.lock(); let targets = Array(aacClients.values); aacFragsSent += UInt64(frags.count); lock.unlock()
+        for f in frags {
+            for c in targets { if case .dropped = c.yield(f) { lock.lock(); packetsDropped += 1; lock.unlock() } }
+        }
+    }
+
+    // MARK: - Hard Mac Mute Lock via CoreAudio Property Listener
+
+    private func enforceMacZeroLocked() {
+        _ = MusicController.shared.setSystemMute(true)
+        _ = MusicController.shared.setSystemVolume(0)
+    }
+
+    private func installMacMuteGuard() {
+        removeMacMuteGuard()
+        let dev = MusicController.shared.defaultOutputDeviceID()
+        guard dev != AudioDeviceID(kAudioObjectUnknown) else { return }
+        guardedDeviceID = dev
+        var volAddr = AudioObjectPropertyAddress(mSelector: kAudioHardwareServiceDeviceProperty_VirtualMainVolume, mScope: kAudioDevicePropertyScopeOutput, mElement: kAudioObjectPropertyElementMain)
+        var muteAddr = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyMute, mScope: kAudioDevicePropertyScopeOutput, mElement: kAudioObjectPropertyElementMain)
+        var sysAddr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+
+        let enforceBlock: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            guard let self else { return }
+            self.lock.lock(); let active = self.isCapturing && !self.isDemoCapture; lock.unlock()
+            guard active else { return }
+            if let sv = MusicController.shared.systemVolume(), !sv.muted || sv.volume > 0 {
+                self.enforceMacZeroLocked()
+                self.logDebugEvent("server", "mute_guard_reasserted", extra: ["attemptedVol": sv.volume, "attemptedMute": sv.muted])
+            }
+        }
+        let routeBlock: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            guard let self else { return }
+            self.lock.lock(); let active = self.isCapturing && !self.isDemoCapture; lock.unlock()
+            guard active else { return }
+            self.enforceMacZeroLocked()
+            self.installMacMuteGuard()
+        }
+        devVolBlock = enforceBlock; devMuteBlock = enforceBlock; sysOutBlock = routeBlock
+        AudioObjectAddPropertyListenerBlock(dev, &volAddr, guardQueue, enforceBlock)
+        AudioObjectAddPropertyListenerBlock(dev, &muteAddr, guardQueue, enforceBlock)
+        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &sysAddr, guardQueue, routeBlock)
+    }
+
+    private func removeMacMuteGuard() {
+        let dev = guardedDeviceID
+        if dev != AudioDeviceID(kAudioObjectUnknown) {
+            if let b = devVolBlock {
+                var volAddr = AudioObjectPropertyAddress(mSelector: kAudioHardwareServiceDeviceProperty_VirtualMainVolume, mScope: kAudioDevicePropertyScopeOutput, mElement: kAudioObjectPropertyElementMain)
+                AudioObjectRemovePropertyListenerBlock(dev, &volAddr, guardQueue, b)
+            }
+            if let b = devMuteBlock {
+                var muteAddr = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyMute, mScope: kAudioDevicePropertyScopeOutput, mElement: kAudioObjectPropertyElementMain)
+                AudioObjectRemovePropertyListenerBlock(dev, &muteAddr, guardQueue, b)
+            }
+        }
+        if let b = sysOutBlock {
+            var sysAddr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+            AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &sysAddr, guardQueue, b)
+        }
+        guardedDeviceID = AudioDeviceID(kAudioObjectUnknown)
+        devVolBlock = nil; devMuteBlock = nil; sysOutBlock = nil
     }
 
     private func broadcastWAV(_ d: Data) {
@@ -165,19 +312,27 @@ final class AudioStreamer: NSObject, @unchecked Sendable, SCStreamOutput, SCStre
     private func startCapture(demoMode: Bool) async {
         lock.lock()
         if isCapturing { lock.unlock(); return }
-        isCapturing = true; lastAudioAt = CFAbsoluteTimeGetCurrent()
+        isCapturing = true; isDemoCapture = demoMode
+        lastAudioAt = CFAbsoluteTimeGetCurrent(); lastSCAt = 0; scGapsOver45ms = 0; scMaxGapMs = 0
         pcmAccum.removeAll(keepingCapacity: true); stL = IMAState(); stR = IMAState()
-        let shouldMuteMac = !demoMode && preStreamMacMuted == nil
+        aacEncoder?.reset()
+        let shouldLockMac = !demoMode && preStreamMacVolume == nil
         lock.unlock()
-        if shouldMuteMac {
-            let wasMuted = await Task.detached(priority: .userInitiated) {
-                let prev = MusicController.shared.systemVolume()?.muted ?? false
+        if shouldLockMac {
+            let snap = await Task.detached(priority: .userInitiated) { () -> (Int, Bool) in
+                let prev = MusicController.shared.systemVolume() ?? (50, false)
                 _ = MusicController.shared.setSystemMute(true)
+                _ = MusicController.shared.setSystemVolume(0)
                 return prev
             }.value
             lock.lock()
-            if isCapturing && preStreamMacMuted == nil { preStreamMacMuted = wasMuted }
+            if isCapturing && preStreamMacVolume == nil {
+                preStreamMacVolume = snap.0
+                preStreamMacMuted = snap.1
+            }
             lock.unlock()
+            guardQueue.async { self.installMacMuteGuard() }
+            logDebugEvent("server", "mac_mute_locked", extra: ["savedVol": snap.0, "savedMute": snap.1])
         }
         startTimers(demo: demoMode)
         if demoMode { return }
@@ -210,6 +365,7 @@ final class AudioStreamer: NSObject, @unchecked Sendable, SCStreamOutput, SCStre
 
     private func startTimers(demo: Bool) {
         let silence16 = [Int16](repeating: 0, count: packetFrames * 2)
+        let silenceF32 = [Float](repeating: 0, count: packetFrames * 2)
         let silence24 = Data(count: packetFrames * 6)
         var wasIdle = false
         let t = DispatchSource.makeTimerSource(queue: queue)
@@ -218,7 +374,7 @@ final class AudioStreamer: NSObject, @unchecked Sendable, SCStreamOutput, SCStre
             guard let self else { return }
             self.lock.lock()
             let active = self.isCapturing, idle = CFAbsoluteTimeGetCurrent() - self.lastAudioAt
-            let needWS = !self.adpcmClients.isEmpty, needWAV = !self.wavClients.isEmpty
+            let needWS = !self.adpcmClients.isEmpty, needWAV = !self.wavClients.isEmpty, needAAC = !self.aacClients.isEmpty
             if !demo && idle <= 0.12 { wasIdle = false; self.lock.unlock(); return }
             let enteringIdle = !demo && !wasIdle
             if enteringIdle {
@@ -228,6 +384,10 @@ final class AudioStreamer: NSObject, @unchecked Sendable, SCStreamOutput, SCStre
             let prevL = self.stL.pred, prevR = self.stR.pred
             self.lock.unlock()
             guard active else { return }
+            if needAAC, let enc = self.aacEncoder {
+                let frags = enc.feed(interleavedStereo: silenceF32)
+                if !frags.isEmpty { self.broadcastAAC(frags) }
+            }
             if needWS {
                 if enteringIdle && (abs(prevL) > 32 || abs(prevR) > 32) {
                     var ramp = [Int16](repeating: 0, count: self.packetFrames * 2)
@@ -253,17 +413,24 @@ final class AudioStreamer: NSObject, @unchecked Sendable, SCStreamOutput, SCStre
 
     func stopCapture(force: Bool = false) async {
         lock.lock()
-        if !force && (!wavClients.isEmpty || !adpcmClients.isEmpty) { lock.unlock(); return }
+        if !force && (!wavClients.isEmpty || !adpcmClients.isEmpty || !aacClients.isEmpty) { lock.unlock(); return }
         let sc = stream; stream = nil
         let dt = demoTimer; demoTimer = nil
         let kt = keepaliveTimer; keepaliveTimer = nil
+        let restoreVol = preStreamMacVolume; preStreamMacVolume = nil
         let restoreMute = preStreamMacMuted; preStreamMacMuted = nil
         isCapturing = false; pcmAccum.removeAll(keepingCapacity: false)
         lock.unlock()
         dt?.cancel(); kt?.cancel()
+        guardQueue.sync { self.removeMacMuteGuard() }
         if let sc { try? await sc.stopCapture() }
-        if let wasMuted = restoreMute, !wasMuted {
-            Task.detached(priority: .utility) { _ = MusicController.shared.setSystemMute(false) }
+        if let vol = restoreVol {
+            let wasMuted = restoreMute ?? false
+            logDebugEvent("server", "mac_mute_restored", extra: ["vol": vol, "muted": wasMuted])
+            Task.detached(priority: .userInitiated) {
+                if vol > 0 { _ = MusicController.shared.setSystemVolume(vol) }
+                _ = MusicController.shared.setSystemMute(wasMuted)
+            }
         }
     }
 
@@ -284,9 +451,19 @@ final class AudioStreamer: NSObject, @unchecked Sendable, SCStreamOutput, SCStre
         let nonInterleaved = (asbd.mFormatFlags & kAudioFormatFlagIsNonInterleaved) != 0
         guard !bufs.isEmpty else { return }
 
-        lock.lock(); lastAudioAt = CFAbsoluteTimeGetCurrent()
-        let needWAV = !wavClients.isEmpty, needWS = !adpcmClients.isEmpty
+        let nowSC = CFAbsoluteTimeGetCurrent()
+        lock.lock()
+        if lastSCAt > 0 {
+            let gapMs = (nowSC - lastSCAt) * 1000
+            if gapMs > scMaxGapMs { scMaxGapMs = gapMs }
+            if gapMs > 45 { scGapsOver45ms += 1 }
+        }
+        let logGap = lastSCAt > 0 && (nowSC - lastSCAt) * 1000 > 65
+        let gapVal = lastSCAt > 0 ? ((nowSC - lastSCAt) * 10000).rounded() / 10 : 0
+        lastSCAt = nowSC; lastAudioAt = nowSC; scSampleRate = asbd.mSampleRate
+        let needWAV = !wavClients.isEmpty, needWS = !adpcmClients.isEmpty, needAAC = !aacClients.isEmpty
         lock.unlock()
+        if logGap { logDebugEvent("server", "sc_gap", extra: ["gapMs": gapVal, "frames": frames, "sr": asbd.mSampleRate]) }
 
         func samplePair(_ i: Int) -> (Float, Float) {
             if nonInterleaved && bufs.count >= 2,
@@ -315,29 +492,38 @@ final class AudioStreamer: NSObject, @unchecked Sendable, SCStreamOutput, SCStre
             }
             broadcastWAV(d)
         }
-        if needWS {
+        if needAAC || needWS {
             let srcRate = asbd.mSampleRate > 1000 ? asbd.mSampleRate : 48_000
+            let f32: [Float]
             if abs(srcRate - 48_000) < 10 {
-                var s16 = [Int16](repeating: 0, count: frames * 2)
+                var arr = [Float](repeating: 0, count: frames * 2)
                 for i in 0..<frames {
                     let (lf, rf) = samplePair(i)
-                    s16[i * 2] = Int16((Double(max(-1, min(1, lf))) * 32_767).rounded())
-                    s16[i * 2 + 1] = Int16((Double(max(-1, min(1, rf))) * 32_767).rounded())
+                    arr[i * 2] = max(-1, min(1, lf))
+                    arr[i * 2 + 1] = max(-1, min(1, rf))
                 }
-                pushPCM16(s16)
+                f32 = arr
             } else {
                 let ratio = srcRate / 48_000
                 let outFrames = max(1, Int((Double(frames) / ratio).rounded()))
-                var s16 = [Int16](repeating: 0, count: outFrames * 2)
+                var arr = [Float](repeating: 0, count: outFrames * 2)
                 for i in 0..<outFrames {
                     let pos = Double(i) * ratio
                     let i0 = min(frames - 1, Int(pos)), i1 = min(frames - 1, i0 + 1)
                     let frac = Float(pos - Double(i0))
                     let (l0, r0) = samplePair(i0), (l1, r1) = samplePair(i1)
-                    let lf = l0 + (l1 - l0) * frac, rf = r0 + (r1 - r0) * frac
-                    s16[i * 2] = Int16((Double(max(-1, min(1, lf))) * 32_767).rounded())
-                    s16[i * 2 + 1] = Int16((Double(max(-1, min(1, rf))) * 32_767).rounded())
+                    arr[i * 2] = max(-1, min(1, l0 + (l1 - l0) * frac))
+                    arr[i * 2 + 1] = max(-1, min(1, r0 + (r1 - r0) * frac))
                 }
+                f32 = arr
+            }
+            if needAAC, let enc = aacEncoder {
+                let frags = enc.feed(interleavedStereo: f32)
+                if !frags.isEmpty { broadcastAAC(frags) }
+            }
+            if needWS {
+                var s16 = [Int16](repeating: 0, count: f32.count)
+                for i in 0..<f32.count { s16[i] = Int16((Double(f32[i]) * 32_767).rounded()) }
                 pushPCM16(s16)
             }
         }
