@@ -12,6 +12,7 @@ struct TrackMeta: Codable, Sendable {
     var g: String
     var da: Double
     var c: Bool = false
+    var fav: Bool = false
 }
 
 struct PlaylistMeta: Codable, Sendable {
@@ -126,6 +127,25 @@ final class MusicController: @unchecked Sendable {
     end setRepeatMode
     """
 
+    private static let fastPollScript = """
+    tell application "Music"
+        try
+            set s to player state
+        on error
+            return "stopped"
+        end try
+        set pos to 0
+        try
+            set pos to player position
+        end try
+        set tid to ""
+        try
+            set tid to persistent ID of current track
+        end try
+        return {s, pos, tid}
+    end tell
+    """
+
     private static let pollScript = """
     tell application "Music"
         try
@@ -152,12 +172,18 @@ final class MusicController: @unchecked Sendable {
         set out to {s, pos, sh, rp, eqOn}
         try
             set t to current track
+            set p to properties of t
             set g to ""
             try
-                set g to genre of t
+                set g to genre of p
             end try
-            set out to out & {persistent ID of t, name of t, artist of t, album of t, album artist of t, duration of t, track number of t, disc number of t, g}
+            set favFlag to false
+            try
+                set favFlag to favorited of p
+            end try
+            set out to out & {persistent ID of p, name of p, artist of p, album of p, album artist of p, duration of p, track number of p, disc number of p, g}
         on error
+            set favFlag to false
             set out to out & {"","","","","",0,0,0,""}
         end try
         try
@@ -165,12 +191,7 @@ final class MusicController: @unchecked Sendable {
         on error
             set out to out & {""}
         end try
-        try
-            set out to out & {favorited of current track}
-        on error
-            set out to out & {false}
-        end try
-        return out
+        return out & {favFlag}
     end tell
     """
 
@@ -255,6 +276,27 @@ final class MusicController: @unchecked Sendable {
 
     // MARK: - Poll & Controls
 
+    /// Ultra-lightweight steady-state poll (~10 ms): only fetches state, position, and track ID.
+    func fastPoll() -> (connected: Bool, state: PlayState, position: Double, trackID: String, volume: Int, muted: Bool) {
+        let sv = systemVolume()
+        guard isRunning() else { return (false, .stopped, 0, "", sv?.volume ?? 0, sv?.muted ?? false) }
+        do {
+            let d = try `as`.executeBackground(Self.fastPollScript, cacheable: true, label: "as.fastPoll")
+            if d.stringValue == "stopped" { return (true, .stopped, 0, "", sv?.volume ?? 0, sv?.muted ?? false) }
+            let st: PlayState
+            switch AppleScript.osTypeString(AppleScript.code(d, at: 1) ?? 0) {
+            case "kPSP": st = .playing
+            case "kPSp": st = .paused
+            case "kPSF": st = .fastForwarding
+            case "kPSR": st = .rewinding
+            default: st = .stopped
+            }
+            return (true, st, AppleScript.double(d, at: 2) ?? 0, AppleScript.string(d, at: 3) ?? "", sv?.volume ?? 0, sv?.muted ?? false)
+        } catch {
+            return (false, .stopped, 0, "", sv?.volume ?? 0, sv?.muted ?? false)
+        }
+    }
+
     func poll() -> PlayerSnapshot {
         let sv = systemVolume()
         guard isRunning() else {
@@ -333,66 +375,17 @@ final class MusicController: @unchecked Sendable {
         }
     }
 
-    static let nativeQueuePlaylistName = "Sonoris Queue"
-
-    /// Syncs the queue into a real Music.app user playlist so Mac's Continue Playing queue
-    /// and native Apple Music AutoMix / Crossfade work natively across albums, artists, and edits.
-    func syncNativeQueue(trackIDs: [String], playNow: Bool) throws {
-        guard isRunning(), !trackIDs.isEmpty else { return }
-        let capped = Array(trackIDs.prefix(45)).map { $0.replacingOccurrences(of: "\"", with: "") }
-        let idList = capped.map { "\"\($0)\"" }.joined(separator: ", ")
-        let script: String
-        if playNow {
-            script = """
-            tell application "Music"
-                if not (exists user playlist "\(Self.nativeQueuePlaylistName)") then
-                    make new user playlist with properties {name:"\(Self.nativeQueuePlaylistName)"}
-                end if
-                set qp to user playlist "\(Self.nativeQueuePlaylistName)"
-                try
-                    delete every track of qp
-                end try
-                set lib to library playlist 1
-                repeat with tid in {\(idList)}
-                    try
-                        duplicate (first track of lib whose persistent ID is (tid as text)) to qp
-                    end try
-                end repeat
-                if (count of tracks of qp) > 0 then
-                    play track 1 of qp
-                end if
-            end tell
-            """
-        } else {
-            // Update upcoming tracks after the currently playing track without interrupting playback
-            script = """
-            tell application "Music"
-                if not (exists user playlist "\(Self.nativeQueuePlaylistName)") then return
-                set qp to user playlist "\(Self.nativeQueuePlaylistName)"
-                set curID to ""
-                try
-                    set curID to persistent ID of current track
-                end try
-                set n to count of tracks of qp
-                repeat with idx from n to 1 by -1
-                    try
-                        if (persistent ID of track idx of qp) is not curID then
-                            delete track idx of qp
-                        end if
-                    end try
-                end repeat
-                set lib to library playlist 1
-                repeat with tid in {\(idList)}
-                    if (tid as text) is not curID then
-                        try
-                            duplicate (first track of lib whose persistent ID is (tid as text)) to qp
-                        end try
-                    end if
-                end repeat
-            end tell
-            """
-        }
-        _ = try `as`.execute(script, priority: playNow, label: playNow ? "as.nativeQueuePlay" : "as.nativeQueueSync")
+    /// Removes any legacy "Sonoris Queue" playlist left over from earlier versions without touching user playlists.
+    func cleanupLegacyQueuePlaylist() {
+        guard isRunning() else { return }
+        let script = """
+        tell application "Music"
+            try
+                if exists user playlist "Sonoris Queue" then delete user playlist "Sonoris Queue"
+            end try
+        end tell
+        """
+        _ = try? `as`.executeBackground(script, cacheable: true, label: "as.cleanupQueue")
     }
 
     /// Reads the currently playing Music.app playlist so Sonoris mirrors queues started directly on the Mac.
@@ -422,7 +415,7 @@ final class MusicController: @unchecked Sendable {
               let name = arr[0] as? String,
               let pid = arr[1] as? String,
               let tids = arr[2] as? [String], !tids.isEmpty else { return nil }
-        return (name == Self.nativeQueuePlaylistName ? "Up next" : name, pid, tids)
+        return (name, pid, tids)
     }
 
     /// Toggles macOS Music.app's real native Song Transitions (AutoMix / Crossfade / Off) when Accessibility is granted.
@@ -591,10 +584,12 @@ final class MusicController: @unchecked Sendable {
             }
             guard (pl.distinguishedKind == .kindNone || pl.distinguishedKind.rawValue == 52), !pl.items.isEmpty else { continue }
             let clean = pl.name.replacingOccurrences(of: "\u{200D}", with: "").replacingOccurrences(of: "\u{200B}", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
-            if clean == Self.nativeQueuePlaylistName { continue }
+            if clean == "Sonoris Queue" { continue }
             let tids = pl.items.filter { $0.mediaKind == .kindSong }.map { String(format: "%016llX", $0.persistentID.uint64Value) }.filter { tracks[$0] != nil }
+            let isFavPl = pl.distinguishedKind.rawValue == 52 || clean.caseInsensitiveCompare("Favorite Songs") == .orderedSame
+            if isFavPl { for id in tids { tracks[id]?.fav = true } }
             if !tids.isEmpty {
-                playlists.append(PlaylistMeta(i: pid, n: clean.isEmpty ? "Untitled Playlist" : pl.name, t: tids, s: pl.distinguishedKind.rawValue == 52, ca: customArt.contains(pid)))
+                playlists.append(PlaylistMeta(i: pid, n: clean.isEmpty ? "Untitled Playlist" : pl.name, t: tids, s: isFavPl, ca: customArt.contains(pid)))
             }
         }
         if libOrder.isEmpty { libOrder = Array(tracks.keys) }
@@ -701,12 +696,18 @@ final class MusicController: @unchecked Sendable {
             let script = """
             use framework "Foundation"
             tell application "Music"
-                set rows to {}
-                repeat with d in (every AirPlay device)
-                    try
-                        set end of rows to {(name of d) as text, (kind of d as text), selected of d, available of d, sound volume of d}
-                    end try
-                end repeat
+                try
+                    set nms to name of every AirPlay device
+                    set kds to kind of every AirPlay device
+                    set sels to selected of every AirPlay device
+                    set avs to available of every AirPlay device
+                    set rows to {}
+                    repeat with i from 1 to count of nms
+                        set end of rows to {(item i of nms) as text, (item i of kds) as text, item i of sels, item i of avs, 100}
+                    end repeat
+                on error
+                    set rows to {}
+                end try
             end tell
             set dat to current application's NSJSONSerialization's dataWithJSONObject:rows options:0 |error|:(missing value)
             return (current application's NSString's alloc()'s initWithData:dat encoding:(current application's NSUTF8StringEncoding)) as text

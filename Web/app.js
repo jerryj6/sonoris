@@ -507,12 +507,66 @@ const LiquidGL = (() => {
   function sizeCanvas(w) {
     if (!isVis(w)) return false;
     const r = w.canvas.getBoundingClientRect();
-    const dpr = Math.min(devicePixelRatio || 1, 3);
+    const dpr = Math.min(devicePixelRatio || 1, 2);
     w.width = r.width; w.height = r.height; w.dpr = dpr;
     if (r.width < 2 || r.height < 2) return false;
     const pw = Math.max(2, Math.round(r.width * dpr)), ph = Math.max(2, Math.round(r.height * dpr));
-    if (w.canvas.width !== pw || w.canvas.height !== ph) { w.canvas.width = pw; w.canvas.height = ph; }
-    return true;
+    const changed = w.canvas.width !== pw || w.canvas.height !== ph || !w._sized;
+    if (changed) { w.canvas.width = pw; w.canvas.height = ph; w._sized = true; }
+    return changed;
+  }
+  // Dedicated direct WebGL context for high-frequency widgets (e.g. tab bar) — eliminates 2D drawImage GPU readback
+  function makeDirect(canvas, progName) {
+    if (!FS[progName]) return null;
+    const dgl = canvas.getContext('webgl', { alpha: true, premultipliedAlpha: true, antialias: false, powerPreference: 'low-power' });
+    if (!dgl) return null;
+    dgl.pixelStorei(dgl.UNPACK_FLIP_Y_WEBGL, true);
+    dgl.pixelStorei(dgl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+    const vs = dgl.createShader(dgl.VERTEX_SHADER); dgl.shaderSource(vs, VS); dgl.compileShader(vs);
+    const fs = dgl.createShader(dgl.FRAGMENT_SHADER); dgl.shaderSource(fs, FS[progName]); dgl.compileShader(fs);
+    if (!dgl.getShaderParameter(vs, dgl.COMPILE_STATUS) || !dgl.getShaderParameter(fs, dgl.COMPILE_STATUS)) return null;
+    const p = dgl.createProgram(); dgl.attachShader(p, vs); dgl.attachShader(p, fs); dgl.linkProgram(p);
+    if (!dgl.getProgramParameter(p, dgl.LINK_STATUS)) return null;
+    const u = {};
+    const n = dgl.getProgramParameter(p, dgl.ACTIVE_UNIFORMS);
+    for (let i = 0; i < n; i++) { const info = dgl.getActiveUniform(p, i); u[info.name] = dgl.getUniformLocation(p, info.name); }
+    const a = dgl.getAttribLocation(p, 'a');
+    const buf = dgl.createBuffer(); dgl.bindBuffer(dgl.ARRAY_BUFFER, buf);
+    dgl.bufferData(dgl.ARRAY_BUFFER, new Float32Array([-1,-1,1,-1,-1,1,1,1]), dgl.STATIC_DRAW);
+    const tex = dgl.createTexture(); dgl.bindTexture(dgl.TEXTURE_2D, tex);
+    dgl.texParameteri(dgl.TEXTURE_2D, dgl.TEXTURE_WRAP_S, dgl.CLAMP_TO_EDGE);
+    dgl.texParameteri(dgl.TEXTURE_2D, dgl.TEXTURE_WRAP_T, dgl.CLAMP_TO_EDGE);
+    dgl.texParameteri(dgl.TEXTURE_2D, dgl.TEXTURE_MIN_FILTER, dgl.LINEAR);
+    dgl.texParameteri(dgl.TEXTURE_2D, dgl.TEXTURE_MAG_FILTER, dgl.LINEAR);
+    return {
+      gl: dgl, tex,
+      upload(src) {
+        if (dgl.isContextLost() || !src || src.width < 2 || src.height < 2) return;
+        dgl.bindTexture(dgl.TEXTURE_2D, tex);
+        dgl.texImage2D(dgl.TEXTURE_2D, 0, dgl.RGBA, dgl.RGBA, dgl.UNSIGNED_BYTE, src);
+      },
+      render(uniforms) {
+        if (dgl.isContextLost()) return;
+        const pw = canvas.width, ph = canvas.height;
+        if (pw < 2 || ph < 2) return;
+        dgl.viewport(0, 0, pw, ph);
+        dgl.clearColor(0, 0, 0, 0);
+        dgl.clear(dgl.COLOR_BUFFER_BIT);
+        dgl.useProgram(p);
+        dgl.bindBuffer(dgl.ARRAY_BUFFER, buf);
+        dgl.enableVertexAttribArray(a);
+        dgl.vertexAttribPointer(a, 2, dgl.FLOAT, false, 0, 0);
+        if (u.fg != null) { dgl.activeTexture(dgl.TEXTURE0); dgl.bindTexture(dgl.TEXTURE_2D, tex); dgl.uniform1i(u.fg, 0); }
+        for (const [k, v] of Object.entries(uniforms)) {
+          const loc = u[k] || u[k + '[0]'];
+          if (loc == null) continue;
+          if (v instanceof Float32Array) dgl.uniform1fv(loc, v);
+          else if (Array.isArray(v)) { if (v.length === 2) dgl.uniform2f(loc, v[0], v[1]); else if (v.length === 3) dgl.uniform3f(loc, v[0], v[1], v[2]); }
+          else dgl.uniform1f(loc, v);
+        }
+        dgl.drawArrays(dgl.TRIANGLE_STRIP, 0, 4);
+      }
+    };
   }
   function register(w) {
     if (!FS[w.prog]) return null;
@@ -523,12 +577,13 @@ const LiquidGL = (() => {
     return w;
   }
   return {
-    register, render, kick, makeTex, uploadTex, stepSpring,
+    register, render, kick, makeTex, uploadTex, makeDirect, stepSpring,
     ensureHealthy() {
       if (glLost || (gl && gl.isContextLost())) { for (const w of widgets) delete w.el.dataset.gl; return; }
-      for (const w of widgets) if (isVis(w)) { w.el.dataset.gl = 'true'; if (sizeCanvas(w)) { w.onResize?.(); if (w.markDirty) w.markDirty(); kick(w); } }
+      for (const w of widgets) if (isVis(w)) { w.el.dataset.gl = 'true'; if (sizeCanvas(w)) { w.onResize?.(); if (w.markDirty) w.markDirty(); } kick(w); }
     },
     kickAll(dirtyTex = false) { prune(); for (const w of widgets) if (isVis(w)) { if (dirtyTex && w.markDirty) w.markDirty(); kick(w); } },
+    resizeUninit() { prune(); for (const w of widgets) if (!w._sized && isVis(w)) { if (sizeCanvas(w)) { w.onResize?.(); if (w.markDirty) w.markDirty(); kick(w); } } },
     resizeAll() { prune(); for (const w of widgets) if (sizeCanvas(w)) { w.onResize?.(); if (w.markDirty) w.markDirty(); kick(w); } },
   };
 })();
@@ -781,17 +836,18 @@ let tabBarGL = null;
 function mountTabBar(barEl) {
   const canvas = barEl?.querySelector('#tabbar-gl'); if (!canvas) return null;
   const fgCanvas = document.createElement('canvas');
-  let tex = null;
+  let direct = null, tex = null;
   const w = {
     el: barEl, canvas, prog: 'tabbar', tex: null, width: 1, height: 1, dpr: 2, texDirty: true,
     tx: 4, tw: 85, stX: { v: 4, vel: 0 }, stW: { v: 85, vel: 0 }, stPr: { v: 0, vel: 0 }, dragging: false, inited: false,
     markDirty() { this.texDirty = true; },
-    onContextRestored() { tex = null; this.tex = null; this.texDirty = true; },
+    onContextRestored() { direct = null; tex = null; this.tex = null; this.texDirty = true; },
     paintFG() {
       const pw = this.canvas.width, ph = this.canvas.height, dpr = this.dpr || 2;
       if (pw < 2 || ph < 2) return;
-      if (!tex) { tex = LiquidGL.makeTex(); this.tex = tex; }
-      if (!tex) return;
+      if (!direct) direct = LiquidGL.makeDirect(this.canvas, 'tabbar');
+      if (!direct && !tex) { tex = LiquidGL.makeTex(); this.tex = tex; }
+      if (!direct && !tex) return;
       if (fgCanvas.width !== pw || fgCanvas.height !== ph) { fgCanvas.width = pw; fgCanvas.height = ph; }
       const c = fgCanvas.getContext('2d'); c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, this.width, this.height);
       const dark = isDark(), offC = dark ? 'rgba(245,245,247,.72)' : 'rgba(17,17,20,.68)', onC = normHex(accentPref) || '#E83B4A';
@@ -807,7 +863,8 @@ function mountTabBar(barEl) {
         c.fillText(lab, 0, 12.5);
         c.restore();
       });
-      LiquidGL.uploadTex(tex, fgCanvas); this.texDirty = false;
+      if (direct) direct.upload(fgCanvas); else LiquidGL.uploadTex(tex, fgCanvas);
+      this.texDirty = false;
     },
     onResize() { this.texDirty = true; const b = barEl.querySelectorAll('button')[TABS.indexOf(activeTab)]; if (b?.offsetWidth) { this.tx = b.offsetLeft; this.tw = b.offsetWidth; if (!this.inited) { this.stX.v = b.offsetLeft; this.stW.v = b.offsetWidth; this.inited = true; } } },
     setTarget(x, wd, anim = true) { this.texDirty = true; this.tx = x; this.tw = wd; if (!anim || !this.inited) { this.stX.v = x; this.stX.vel = 0; this.stW.v = wd; this.stW.vel = 0; this.inited = true; } LiquidGL.kick(this); },
@@ -818,11 +875,12 @@ function mountTabBar(barEl) {
       const m1 = LiquidGL.stepSpring(this.stX, this.tx, k, dp, dt);
       const m2 = LiquidGL.stepSpring(this.stW, this.tw, k, dp, dt);
       const m3 = LiquidGL.stepSpring(this.stPr, this.dragging ? 1 : 0, 480, 26, dt);
-      LiquidGL.render(this.canvas, 'tabbar', {
+      const unif = {
         size: [this.width, this.height], box: [this.width - 28, this.height - 36],
         thumbX: this.stX.v, thumbW: this.stW.v, press: Math.max(0, Math.min(1.15, this.stPr.v)), dark: isDark() ? 1 : 0,
         vel: Math.max(-1.5, Math.min(1.5, (this.stX.vel / Math.max(10, this.width - 28)) * 0.40)), art: artRGB,
-      }, tex);
+      };
+      if (direct) direct.render(unif); else LiquidGL.render(this.canvas, 'tabbar', unif, tex);
       return m1 || m2 || m3;
     },
   };
@@ -1047,6 +1105,7 @@ function connect() {
     } else if (m.t === 'hello') { if (!lib.loaded || m.libVer !== lib.ver) loadLibrary(false, m.libVer); }
     else if (m.t === 'state') { onState(m); saveBootSnapshot(); }
     else if (m.t === 'library') { if (m.ver !== lib.ver) loadLibrary(false, m.ver); }
+    else if (m.t === 'fav' && m.id) { applyFavLocal(m.id, !!m.fav, m.libVer || ''); }
     else if (m.t === 'eq' && m.eq) {
       if (eqBusy()) {
         const { bands, preamp, preset, profileName, ...rest } = m.eq;
@@ -1075,6 +1134,7 @@ function connect() {
 document.addEventListener('visibilitychange', () => {
   dragging.clear();
   if (document.hidden) return;
+  if (streamOn && streamCtx && streamCtx.state !== 'running') streamCtx.resume?.().catch(() => {});
   LiquidGL.ensureHealthy();
   if (KEY && !wsOpen && (!ws || ws.readyState > 1)) { backoff = 300; connect(); }
 });
@@ -1313,7 +1373,44 @@ $('#npnext').onclick = () => skipTrack(1);
 $('#npprev').onclick = () => skipTrack(-1);
 $('#npshuffle').onclick = toggleShuffle;
 $('#nprepeat').onclick = toggleRepeat;
-$('#npfav').onclick = () => { if (!S.tr) return; S.tr.fav = !S.tr.fav; $('#npfav').innerHTML = IC.heart(S.tr.fav); $('#npfav').classList.toggle('on', S.tr.fav); control('favorite', S.tr.fav ? 1 : 0); };
+function applyFavLocal(id, fav, newLibVer = '') {
+  if (!id) return;
+  if (lib.tracks[id]) lib.tracks[id].fav = !!fav;
+  let favPl = lib.playlists.find(p => p.s || cleanPl(p.n).toLowerCase() === 'favorite songs');
+  if (!favPl && fav) {
+    favPl = { i: 'favorites', n: 'Favorite Songs', t: [], s: true, ca: false };
+    lib.playlists.unshift(favPl);
+  }
+  if (favPl) {
+    favPl.t = favPl.t.filter(x => x !== id);
+    if (fav) favPl.t.unshift(id);
+  }
+  if (newLibVer) lib.ver = newLibVer;
+  if (S.tr && S.tr.id === id) {
+    S.tr.fav = !!fav;
+    const fb = $('#npfav'); fb.innerHTML = IC.heart(!!fav); fb.classList.toggle('on', !!fav);
+  }
+  renderHome();
+  if (nav.cat === 'playlists') renderCat('playlists');
+  if (nav.detail?.kind === 'playlist' && favPl && nav.detail.p.i === favPl.i) {
+    const keys = favPl.t.map(tid => `${favPl.i}|${tid}`);
+    const dur = fmtDur(keys.reduce((s, k) => s + (meta(k)?.d || 0), 0));
+    $('#detailcap').textContent = `${favPl.s ? 'Smart playlist' : 'Playlist'} · ${plural(keys.length, 'song')} · ${dur}`;
+    renderDetailTracks(keys, false);
+  }
+  try {
+    if (lib.loaded && Object.keys(lib.tracks).length < 5000) {
+      localStorage.setItem('sonoris_lib_v2', JSON.stringify({ tracks: lib.tracks, library: lib.library, playlists: lib.playlists, ver: lib.ver }));
+    }
+  } catch {}
+}
+
+$('#npfav').onclick = () => {
+  if (!S.tr) return;
+  const next = !S.tr.fav;
+  applyFavLocal(S.tr.id, next);
+  control('favorite', next ? 1 : 0);
+};
 $('#npmute').onclick = () => {
   if (streamOn) {
     localMute = !localMute; applyLocalStreamVol();
@@ -1577,7 +1674,23 @@ on($('#npqueue'), 'click', '.qrow-rm', (e, b) => {
 });
 on($('#npqueue'), 'click', '.qrow', (e, r) => {
   if (e.target.closest('.grip,.more,.qrow-rm') || qDrag || qSuppressClick) return;
-  playKey(r.dataset.key, S.q ? S.q.ids : [r.dataset.key], S.q?.label || '');
+  const k = r.dataset.key, qi = +r.dataset.qidx;
+  if (!k) return;
+  const m = meta(k);
+  if (S.q?.active && Number.isInteger(qi) && S.q.ids?.[qi] === k) {
+    S.q.index = qi;
+    if (m) {
+      const [pl, id] = splitK(k);
+      S.tr = { id, pl, n: m.n, a: m.a || '', al: m.al || '', aa: m.aa || '', d: m.d || 0, g: m.g || '', fav: !!m.fav };
+      S.s.state = 'playing'; S.s.pos = 0; playLock = Date.now() + 2000; trackLock = Date.now() + 4500; seekLock = Date.now() + 1400;
+      lastTrackKey = k; onTrackChange(); renderPlayer(); renderQueue(true);
+    }
+    if (!wsCmd('queue', { action: 'jump', index: qi, key: k })) {
+      api('/api/queue/reorder', { method: 'POST', body: JSON.stringify({ action: 'jump', index: qi, key: k }) }).catch(() => {});
+    }
+    return;
+  }
+  playKey(k, S.q ? S.q.ids : [k], S.q?.label || '');
 });
 
 // Vertical live-shifting FLIP drag via grip
@@ -1721,7 +1834,12 @@ on($('#sheetacts'), 'click', '.sheet-btn', (_, b) => {
     return;
   }
   if (act === 'play') return playKey(k, [k], '');
-  if (act === 'fav') { control('favorite', b.dataset.favon ? 0 : 1, k); return toast(b.dataset.favon ? 'Removed from Favorites' : 'Added to Favorites'); }
+  if (act === 'fav') {
+    const next = !b.dataset.favon, [, tid] = splitK(k);
+    applyFavLocal(tid, next);
+    control('favorite', next ? 1 : 0, k);
+    return toast(next ? 'Added to Favorites' : 'Removed from Favorites');
+  }
   if (!wsCmd('play', { key: k, mode: act })) api('/api/play', { method: 'POST', body: JSON.stringify({ key: k, mode: act }) }).catch(() => {});
   toast(act === 'next' ? 'Playing next' : act === 'later' ? 'Added to end of queue' : 'Removed');
 });
@@ -1805,10 +1923,10 @@ function showView(el, anim = 'none') {
     return;
   }
   const map = {
-    push: ['v-push-in', 'v-push-out', 330],
-    pop: ['v-pop-in', 'v-pop-out', 310],
-    tab: ['v-tab-in', 'v-tab-out', 240],
-    rise: ['v-rise-in', 'v-tab-out', 340],
+    push: ['v-push-in', 'v-push-out', 290],
+    pop: ['v-pop-in', 'v-pop-out', 270],
+    tab: ['v-tab-in', 'v-tab-out', 210],
+    rise: ['v-rise-in', 'v-tab-out', 290],
   }[anim];
   if (!map) { prev.hidden = true; return; }
   el.classList.add(map[0]); prev.classList.add(map[1]);
@@ -1829,7 +1947,7 @@ function switchTab(name, anim = 'tab') {
   } else if (name === 'eq') { showView($('#view-eq'), tr); re ? $('#view-eq .scroll').scrollTo({ top: 0, behavior: 'smooth' }) : loadEQ(); }
   else { showView($('#view-settings'), tr); re ? $('#view-settings .scroll').scrollTo({ top: 0, behavior: 'smooth' }) : (renderSettings(), loadDevices(), loadAirPlay(), lazyPing()); }
   syncMiniBar(); syncSidebar();
-  requestAnimationFrame(() => LiquidGL.resizeAll());
+  setTimeout(() => LiquidGL.resizeUninit(), re ? 16 : 220);
 }
 on($('#sidebar'), 'click', '.sb-item[data-nav]', (_, b) => { b.blur(); switchTab(b.dataset.nav); });
 on($('#sidebar'), 'click', '.sb-item[data-cat]', (_, b) => { b.blur(); activeTab = 'library'; nav.prev = null; $$('#tabbar button').forEach(x => x.classList.toggle('on', x.dataset.tab === 'library')); openCategory(b.dataset.cat); syncMiniBar(); });
@@ -1962,6 +2080,14 @@ async function loadLibrary(force = false, knownVer = '') {
   } catch (e) { if (!lib.loaded && e?.message !== '401') toast('Could not load library'); }
   finally { libFetching = false; }
   renderHome(); renderQueue(true); if (nav.cat) renderCat(nav.cat); if (!$('#view-settings').hidden) renderSettings();
+  if (nav.detail?.kind === 'playlist') {
+    const updated = lib.playlists.find(p => p.i === nav.detail.p.i);
+    if (updated) {
+      nav.detail.p = updated;
+      const keys = updated.t.map(tid => `${updated.i}|${tid}`);
+      renderDetailTracks(keys, false);
+    }
+  }
 }
 $('#setrefreshlib').onclick = () => { toast('Syncing library…'); loadLibrary(true); };
 
@@ -2364,6 +2490,19 @@ on($('#deviceslist'), 'click', 'button[data-da]', (_, b) => {
 
 /* ============ AirPlay & Phone Audio Stream ============ */
 const SELF_LABEL = () => /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) ? 'This phone' : 'This browser';
+// Tiny 1-second silent 8 kHz mono PCM WAV — holds iOS background AVAudioSession & Lock Screen MediaSession
+// without piping real music through WebKit's glitchy createMediaStreamDestination() WebRTC bridge.
+const SILENT_WAV_URI = (() => {
+  const sr = 8000, n = sr, buf = new ArrayBuffer(44 + n), v = new DataView(buf);
+  const wStr = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+  wStr(0, 'RIFF'); v.setUint32(4, 36 + n, true); wStr(8, 'WAVEfmt '); v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, sr, true); v.setUint32(28, sr, true);
+  v.setUint16(32, 1, true); v.setUint16(34, 8, true); wStr(36, 'data'); v.setUint32(40, n, true);
+  new Uint8Array(buf, 44).fill(128);
+  let bin = ''; const u8 = new Uint8Array(buf);
+  for (let i = 0; i < u8.length; i++) bin += String.fromCharCode(u8[i]);
+  return 'data:audio/wav;base64,' + btoa(bin);
+})();
 let streamOn = false, streamCtx = null, streamWorker = null, streamNode = null, streamGain = null, streamSrcs = new Set();
 let localVol = Math.max(0, Math.min(100, +(localStorage.getItem('sonoris_local_vol') ?? 100) || 100)), localMute = false;
 let streamMeta = { permissionOK: true }, apList = [];
@@ -2380,13 +2519,14 @@ const updateAirPlayBtn = () => {
 };
 const stopStream = () => {
   streamOn = false;
+  window.__sonorisStreamStats = null;
   for (const s of streamSrcs) { try { s.stop(); s.disconnect(); } catch {} }
   streamSrcs.clear();
   try { streamWorker?.postMessage({ t: 'stop' }); streamWorker?.terminate(); } catch {} streamWorker = null;
   try { streamNode?.disconnect(); } catch {} streamNode = null;
   try { streamGain?.disconnect(); } catch {} streamGain = null;
   try { streamCtx?.close(); } catch {} streamCtx = null;
-  const au = $('#liveaudio'); if (au) { au.pause(); au.srcObject = null; au.removeAttribute('src'); }
+  const au = $('#liveaudio'); if (au) { au.pause(); au.loop = false; au.srcObject = null; au.removeAttribute('src'); }
   updateAirPlayBtn(); renderPlayer();
 };
 const STREAM_WORKLET_CODE = `class SonorisJitter extends AudioWorkletProcessor {
@@ -2450,14 +2590,21 @@ function imaDecode(code, st) {
   st.idx = Math.max(0, Math.min(88, st.idx + IMA_DELTA[code & 15]));
   return st.pred / 32768;
 }
-let ws = null, audioPort = null, coalesce = 0;
-let accL = null, accR = null, accLen = 0;
+let ws = null, audioPort = null, chunkFrames = 0, outRate = 48000, servoRate = 1.0;
+let accL = null, accR = null, accLen = 0, phase = 0, prevL = 0, prevR = 0;
 self.onmessage = ev => {
   const m = ev.data;
   if (m.t === 'stop') { try { ws && ws.close(); } catch {} ws = null; return; }
+  if (m.t === 'fill') {
+    const errMs = m.leadMs - m.targetMs;
+    servoRate = Math.max(0.996, Math.min(1.004, 1.0 + errMs * 0.000018));
+    return;
+  }
   if (m.t !== 'start') return;
-  audioPort = m.port || null; coalesce = m.coalesce || 0;
-  if (coalesce > 0) { accL = new Float32Array(coalesce); accR = new Float32Array(coalesce); accLen = 0; }
+  audioPort = m.port || null;
+  outRate = m.outRate || 48000;
+  chunkFrames = m.coalesce || 0;
+  if (chunkFrames > 0) { accL = new Float32Array(chunkFrames * 2); accR = new Float32Array(chunkFrames * 2); accLen = 0; phase = 0; prevL = prevR = 0; }
   let lastSeq = -1, lastAt = 0, ewmaJit = 4, packetsRx = 0, seqGaps = 0;
   const lSt = { pred: 0, idx: 0 }, rSt = { pred: 0, idx: 0 };
   ws = new WebSocket(m.url);
@@ -2485,14 +2632,29 @@ self.onmessage = ev => {
       audioPort.postMessage({ l: chL, r: chR, tgt: tgtMs * 48 }, [chL.buffer, chR.buffer]);
       if ((packetsRx & 15) === 0 || packetsRx === 1) self.postMessage({ t: 'stats', packetsRx, seqGaps, jitterMs: +ewmaJit.toFixed(1), targetMs: tgtMs });
     } else {
-      if (accLen + frames > accL.length) {
-        const nl = new Float32Array(accLen + frames), nr = new Float32Array(accLen + frames);
-        nl.set(accL.subarray(0, accLen)); nr.set(accR.subarray(0, accLen)); accL = nl; accR = nr;
+      // Continuous stateful linear resampler from 48 kHz -> ctx.sampleRate * servoRate.
+      // Outputs exact integer sample chunks at native hardware sampleRate with ZERO boundary clicks.
+      const step = (48000 / outRate) * servoRate;
+      while (phase < frames) {
+        if (accLen >= accL.length) {
+          const nl = new Float32Array(accL.length * 2), nr = new Float32Array(accR.length * 2);
+          nl.set(accL); nr.set(accR); accL = nl; accR = nr;
+        }
+        const i0 = Math.floor(phase), frac = phase - i0;
+        const aL = i0 < 0 ? prevL : chL[i0], bL = i0 + 1 < frames ? chL[i0 + 1] : chL[frames - 1];
+        const aR = i0 < 0 ? prevR : chR[i0], bR = i0 + 1 < frames ? chR[i0 + 1] : chR[frames - 1];
+        accL[accLen] = aL + (bL - aL) * frac;
+        accR[accLen] = aR + (bR - aR) * frac;
+        accLen++;
+        phase += step;
       }
-      accL.set(chL, accLen); accR.set(chR, accLen); accLen += frames;
-      if (accLen >= coalesce) {
-        const outL = accL.slice(0, accLen), outR = accR.slice(0, accLen);
-        accLen = 0;
+      phase -= frames;
+      prevL = chL[frames - 1]; prevR = chR[frames - 1];
+      while (accLen >= chunkFrames) {
+        const outL = accL.slice(0, chunkFrames), outR = accR.slice(0, chunkFrames);
+        const rem = accLen - chunkFrames;
+        if (rem > 0) { accL.copyWithin(0, chunkFrames, accLen); accR.copyWithin(0, chunkFrames, accLen); }
+        accLen = rem;
         self.postMessage({ t: 'chunk', l: outL, r: outR, tgt: tgtMs * 48, packetsRx, seqGaps, jitterMs: +ewmaJit.toFixed(1), targetMs: tgtMs }, [outL.buffer, outR.buffer]);
       }
     }
@@ -2506,15 +2668,35 @@ async function toggleStream() {
   if (!streamMeta.permissionOK) { api('/api/stream', { method: 'POST', body: JSON.stringify({ requestPermission: true }) }).catch(() => {}); return toast('Allow Screen Recording on your Mac first'); }
   const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return toast('Web Audio unsupported');
   try {
-    const ctx = new AC({ sampleRate: 48000, latencyHint: 'interactive' }); ctx.resume?.().catch(() => {});
+    const ctx = new AC({ sampleRate: 48000, latencyHint: 'interactive' });
+    const sr = ctx.sampleRate || 48000;
+    const stStats = { packetsRx: 0, seqGaps: 0, underruns: 0, jitterMs: 0, targetMs: 160, fillMs: 0, mode: 'worklet', sampleRate: sr };
+    streamCtx = ctx; streamOn = true; window.__sonorisStreamStats = stStats;
+    // Keep iOS background AVAudioSession & Lock Screen MediaSession active with an isolated silent WAV
+    const au = $('#liveaudio');
+    if (au) {
+      au.srcObject = null; au.src = SILENT_WAV_URI; au.loop = true; au.volume = 0.01;
+      try { await Promise.race([au.play(), new Promise(r => setTimeout(r, 150))]); } catch {}
+    }
+    if (!streamOn || streamCtx !== ctx) return;
+    // Wait briefly for hardware CoreAudio clock to start ticking so first buffers are never scheduled in the past
+    try { await Promise.race([ctx.resume(), new Promise(r => setTimeout(r, 350))]); } catch {}
+    if (!streamOn || streamCtx !== ctx) return;
     const gain = ctx.createGain();
-    const dest = ctx.createMediaStreamDestination(), au = $('#liveaudio');
-    gain.connect(dest);
-    if (au) { au.srcObject = dest.stream; au.play?.().catch(() => {}); }
-    streamCtx = ctx; streamGain = gain; streamOn = true; applyLocalStreamVol();
-
-    const stStats = { packetsRx: 0, seqGaps: 0, underruns: 0, jitterMs: 0, targetMs: 140, fillMs: 0, mode: 'worklet' };
-    window.__sonorisStreamStats = stStats;
+    // Connect DIRECTLY to hardware CoreAudio destination (never through createMediaStreamDestination!)
+    gain.connect(ctx.destination);
+    // Warm up hardware audio output route (e.g. AirPods A2DP / CoreAudio) before connecting /ws-audio
+    try {
+      const wb = ctx.createBuffer(1, 128, sr);
+      const ws0 = ctx.createBufferSource(); ws0.buffer = wb; ws0.connect(ctx.destination); ws0.start();
+    } catch {}
+    const tWake = performance.now(), c0 = ctx.currentTime;
+    while (performance.now() - tWake < 500 && (ctx.state !== 'running' || ctx.currentTime - c0 < 0.04)) {
+      await new Promise(r => setTimeout(r, 25));
+      if (!streamOn || streamCtx !== ctx) return;
+    }
+    ctx.onstatechange = () => { if (streamOn && streamCtx === ctx && (ctx.state === 'suspended' || ctx.state === 'interrupted')) ctx.resume?.().catch(() => {}); };
+    streamGain = gain; applyLocalStreamVol();
     let workletPort = null, onChunk = null;
     if (ctx.audioWorklet && window.isSecureContext && !window.__sonorisForceHTTPStream) {
       try {
@@ -2531,33 +2713,50 @@ async function toggleStream() {
       } catch {}
     }
     if (!workletPort) {
-      // Plain-HTTP LAN/Tailscale iOS Safari path: Worker decodes & coalesces 80ms chunks off-main-thread,
-      // then schedules onto CoreAudio's real-time C++ thread with 240-340ms lookahead (immune to UI stalls).
+      // Plain-HTTP LAN/Tailscale iOS Safari path:
+      // Worker continuously resamples to native ctx.sampleRate; main thread schedules exact sample-aligned
+      // 100ms buffers with playbackRate = 1.0 onto CoreAudio's real-time thread (zero clicks, zero drops).
       stStats.mode = 'coalescedBuffer';
-      let nextTime = 0, primed = false, needFade = true;
-      onChunk = (l, r, tgt) => {
-        const targetLead = Math.max(0.24, Math.min(0.36, (tgt / 48000) + 0.12));
+      let baseTime = 0, scheduledSamples = 0, primed = false, needFade = true, primeQ = [];
+      const schedBuf = (l, r, targetLead) => {
         const now = ctx.currentTime, n = l.length;
-        const buf = ctx.createBuffer(2, n, 48000);
+        const buf = ctx.createBuffer(2, n, sr);
         const oL = buf.getChannelData(0), oR = buf.getChannelData(1);
         oL.set(l); oR.set(r);
-        if (!primed) { primed = true; nextTime = now + targetLead; needFade = true; }
-        else if (nextTime < now + 0.015) { stStats.underruns++; nextTime = now + targetLead; needFade = true; }
-        else if (nextTime - now > targetLead + 0.25) { nextTime = now + targetLead; needFade = true; }
+        let nextTime = primed ? (baseTime + scheduledSamples / sr) : 0;
+        if (!primed) {
+          primed = true; baseTime = now + targetLead; scheduledSamples = 0; nextTime = baseTime; needFade = true;
+        } else if (nextTime < now + 0.020) {
+          stStats.underruns++; baseTime = now + targetLead; scheduledSamples = 0; nextTime = baseTime; needFade = true;
+        } else if (nextTime - now > targetLead + 0.30) {
+          baseTime = now + targetLead; scheduledSamples = 0; nextTime = baseTime; needFade = true;
+        }
         if (needFade) {
-          const ramp = Math.min(144, n);
+          const ramp = Math.min(192, n);
           for (let i = 0; i < ramp; i++) { const g = 0.5 - 0.5 * Math.cos(Math.PI * i / ramp); oL[i] *= g; oR[i] *= g; }
           needFade = false;
         }
-        const lead = nextTime - now;
-        stStats.fillMs = +(lead * 1000).toFixed(1);
-        const rate = Math.max(0.994, Math.min(1.006, 1.0 + (lead - targetLead) * 0.05));
+        const leadMs = (nextTime - now) * 1000;
+        stStats.fillMs = +leadMs.toFixed(1);
+        streamWorker?.postMessage({ t: 'fill', leadMs, targetMs: targetLead * 1000 });
         const src = ctx.createBufferSource();
-        src.buffer = buf; src.playbackRate.value = rate; src.connect(gain);
+        src.buffer = buf; src.playbackRate.value = 1.0; src.connect(gain);
         streamSrcs.add(src);
         src.onended = () => { streamSrcs.delete(src); try { src.disconnect(); } catch {} };
         src.start(nextTime);
-        nextTime += (n / 48000) / rate;
+        scheduledSamples += n;
+      };
+      onChunk = (l, r, tgt) => {
+        if (ctx.state !== 'running' || ctx.currentTime <= 0.001) { ctx.resume?.().catch(() => {}); return; }
+        const targetLead = Math.max(0.28, Math.min(0.42, (tgt / 48000) + 0.14));
+        if (!primed) {
+          primeQ.push([l, r]);
+          if (primeQ.length < 2) return;
+          for (const [pl, pr] of primeQ) schedBuf(pl, pr, targetLead);
+          primeQ = [];
+          return;
+        }
+        schedBuf(l, r, targetLead);
       };
     }
 
@@ -2578,10 +2777,10 @@ async function toggleStream() {
       }
     };
     worker.onerror = () => { if (streamOn) { stopStream(); toast('Audio stream error'); } };
-    if (workletPort) worker.postMessage({ t: 'start', url: wsURL, port: workletPort }, [workletPort]);
-    else worker.postMessage({ t: 'start', url: wsURL, coalesce: 960 * 4 });
+    if (workletPort) worker.postMessage({ t: 'start', url: wsURL, outRate: sr, port: workletPort }, [workletPort]);
+    else worker.postMessage({ t: 'start', url: wsURL, outRate: sr, coalesce: Math.round(sr * 0.1) });
 
-    updateAirPlayBtn(); renderPlayer(); loadAirPlay(); updateMediaSession(S.tr); toast('Streaming to this phone (Mac muted)');
+    updateAirPlayBtn(); renderPlayer(); renderAP(apList); updateMediaSession(S.tr); toast('Streaming to this phone (Mac muted)');
   } catch { stopStream(); toast('Could not start audio stream'); }
 }
 const apIcon = k => (k || '').toLowerCase().includes('bluetooth') ? '<svg viewBox="0 0 24 24" width="18" height="18"><path d="M6.5 6.5l11 11L12 22V2l5.5 4.5-11 11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>' : (k || '').toLowerCase().includes('computer') || (k || '').toLowerCase().includes('speaker') ? '<svg viewBox="0 0 24 24" width="18" height="18"><rect x="3" y="4" width="18" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M2 20h20" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>' : svgIcon('i-ap', 18);
@@ -2664,6 +2863,7 @@ function boot() {
   }
 }
 
+if (IS_PWA()) document.documentElement.classList.add('is-pwa');
 buildChrome(); applyAppearance();
 seekGL = mountSlider($('#npseek-shell'), $('#npseek'));
 volGL = mountSlider($('#npvol-shell'), $('#npvol'));

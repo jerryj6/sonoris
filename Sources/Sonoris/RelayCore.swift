@@ -85,6 +85,7 @@ struct PlayQueue: Codable, Sendable {
     var ids: [String]
     var index: Int
     var active: Bool
+    var isNativePlaylist: Bool = false
 }
 
 actor WSHub {
@@ -206,6 +207,11 @@ final class RelayCore: ObservableObject {
     private var optState: PlayState = .stopped
     private var optTrack: Track?
     private var eqPrimed = false
+    private var needsFullPoll = true
+    private var libWatchSource: DispatchSourceFileSystemObject?
+    private var libWatchFD: Int32 = -1
+    private var libWatchDebounce: Task<Void, Never>?
+    private var libRebuildTask: Task<Void, Never>?
 
     func start() {
         loadDevices()
@@ -221,13 +227,13 @@ final class RelayCore: ObservableObject {
             return
         }
 
-        distObs = DistributedNotificationCenter.default().addObserver(forName: NSNotification.Name("com.apple.Music.playerInfo"), object: nil, queue: .main) { [weak self] _ in
+        distObs = DistributedNotificationCenter.default().addObserver(forName: NSNotification.Name("com.apple.Music.playerInfo"), object: nil, queue: .main) { [weak self] note in
+            let info = note.userInfo
             Task { @MainActor [weak self] in
-                guard let self, Date().timeIntervalSince(self.lastPushWake) >= 0.08 else { return }
-                self.lastPushWake = Date()
-                self.wakePoll()
+                self?.handlePlayerInfoNotification(info)
             }
         }
+        startLibraryWatcher()
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { break }
@@ -238,6 +244,7 @@ final class RelayCore: ObservableObject {
         }
         Task { await server.start(core: self) }
         Task { [weak self] in
+            Task.detached(priority: .utility) { MusicController.shared.cleanupLegacyQueuePlaylist() }
             await self?.refreshAirPlayCache()
             await self?.refreshEQ()
             await self?.refreshLibrary(force: true)
@@ -476,10 +483,84 @@ final class RelayCore: ObservableObject {
         }
     }
 
-    func wakePoll() {
+    func wakePoll(full: Bool = false) {
+        if full { needsFullPoll = true }
         pollGen &+= 1
         if let cont = pollWake { pollWake = nil; cont.resume() }
         else { pollNeedsImmediate = true }
+    }
+
+    /// Zero-latency (< 2 ms) push handler for macOS Music.app com.apple.Music.playerInfo notifications.
+    private func handlePlayerInfoNotification(_ info: [AnyHashable: Any]?) {
+        if let info {
+            let psStr = (info["Player State"] as? String ?? "").lowercased()
+            let newState: PlayState = psStr == "playing" ? .playing : (psStr == "paused" ? .paused : .stopped)
+            let now = Date()
+            if now >= stateGrace { snapshot.state = newState }
+            if let pidNum = info["PersistentID"] as? NSNumber {
+                let hexID = String(format: "%016llX", pidNum.uint64Value)
+                if now >= trackGrace, snapshot.track?.id != hexID {
+                    if let m = tracks[hexID] {
+                        let pl = snapshot.track?.playlistID ?? "library"
+                        snapshot.track = Track(id: hexID, playlistID: pl, name: m.n, artist: m.a, album: m.al, albumArtist: m.aa, genre: m.g, duration: m.d, trackNumber: m.tn, discNumber: m.dn, favorited: m.fav)
+                        snapshot.position = 0
+                    } else if let nm = info["Name"] as? String, !nm.isEmpty {
+                        let durMs = (info["Total Time"] as? NSNumber)?.doubleValue ?? 0
+                        snapshot.track = Track(id: hexID, playlistID: "library", name: nm,
+                                               artist: info["Artist"] as? String ?? "",
+                                               album: info["Album"] as? String ?? "",
+                                               albumArtist: info["Album Artist"] as? String ?? "",
+                                               genre: info["Genre"] as? String ?? "",
+                                               duration: durMs / 1000.0,
+                                               trackNumber: (info["Track Number"] as? NSNumber)?.intValue ?? 0,
+                                               discNumber: (info["Disc Number"] as? NSNumber)?.intValue ?? 0,
+                                               favorited: tracks[hexID]?.fav ?? false)
+                        snapshot.position = 0
+                    }
+                    if let q = queue, q.active, let idx = q.ids.firstIndex(where: { splitKey($0).id == hexID }), idx != q.index {
+                        queue?.index = idx; qVer &+= 1
+                        pushState(force: true, includeQueue: true)
+                    } else {
+                        pushState(force: true, includeQueue: false)
+                    }
+                } else {
+                    pushState(force: true, includeQueue: false)
+                }
+            } else {
+                pushState(force: true, includeQueue: false)
+            }
+        }
+        guard Date().timeIntervalSince(lastPushWake) >= 0.08 else { return }
+        lastPushWake = Date()
+        wakePoll(full: true)
+    }
+
+    /// Watches ~/Music/Music/Music Library.musiclibrary for live Mac-side library/favorite/playlist edits.
+    private func startLibraryWatcher() {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let candidates = [
+            home.appendingPathComponent("Music/Music/Music Library.musiclibrary/Library.musicdb"),
+            home.appendingPathComponent("Music/Music/Music Library.musiclibrary")
+        ]
+        guard let target = candidates.first(where: { FileManager.default.fileExists(atPath: $0.path) }) else { return }
+        let fd = open(target.path, O_EVTONLY)
+        guard fd >= 0 else { return }
+        libWatchFD = fd
+        let src = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: [.write, .rename, .extend, .attrib], queue: .global(qos: .utility))
+        src.setEventHandler { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.libWatchDebounce?.cancel()
+                self.libWatchDebounce = Task { [weak self] in
+                    try? await Task.sleep(nanoseconds: 850_000_000)
+                    guard !Task.isCancelled else { return }
+                    await self?.refreshLibrary(force: true)
+                }
+            }
+        }
+        src.setCancelHandler { [fd] in close(fd) }
+        libWatchSource = src
+        src.resume()
     }
 
     private func sleepPoll(seconds: TimeInterval) async {
@@ -500,7 +581,20 @@ final class RelayCore: ObservableObject {
     private func tick() async -> TimeInterval {
         musicRunning = music.isRunning()
         accessibilityOK = music.isAccessibilityTrusted(prompt: false)
-        var snap = await Task.detached { self.music.poll() }.value
+        var snap: PlayerSnapshot
+        if !needsFullPoll && snapshot.connected && snapshot.track != nil && musicRunning {
+            let f = await Task.detached { self.music.fastPoll() }.value
+            if f.connected && f.state != .stopped && !f.trackID.isEmpty && f.trackID == snapshot.track?.id {
+                snap = snapshot
+                snap.connected = true; snap.state = f.state; snap.position = f.position; snap.volume = f.volume; snap.mute = f.muted
+            } else {
+                snap = await Task.detached { self.music.poll() }.value
+                needsFullPoll = false
+            }
+        } else {
+            snap = await Task.detached { self.music.poll() }.value
+            needsFullPoll = false
+        }
         if !snap.connected && musicRunning { automationDenied = true; automationOK = false }
         if snap.connected { automationDenied = false; automationOK = true }
         applyGraceWindows(&snap)
@@ -512,12 +606,17 @@ final class RelayCore: ObservableObject {
             activePreview = nil
         }
 
-        var nextDelay: TimeInterval = snap.state == .playing ? 1.2 : (clientCount > 0 ? 3.0 : (musicRunning ? 15.0 : 30.0))
+        // Sync live favorite flips performed directly inside Music.app on the Mac
+        if let cur = snap.track, let existing = tracks[cur.id], existing.fav != cur.favorited, Date() >= stateGrace {
+            applyFavoriteDelta(trackID: cur.id, favorited: cur.favorited)
+        }
+
+        var nextDelay: TimeInterval = snap.state == .playing ? 2.0 : (clientCount > 0 ? 4.5 : (musicRunning ? 15.0 : 30.0))
         if let q = queue, q.active {
-            if Date().timeIntervalSince(lastHandoff) >= 3.5 { reconcileQueue(snap, q: q) }
-            if snap.state == .playing, let t = snap.track, snap.repeat != .one {
+            if Date().timeIntervalSince(lastHandoff) >= 3.0 { reconcileQueue(snap, q: q) }
+            if !q.isNativePlaylist && snap.state == .playing, let t = snap.track, snap.repeat != .one {
                 let rem = t.duration - snap.position
-                if rem > 0 && rem < 4.0 { nextDelay = 0.45 }
+                if rem > 0 && rem < 3.5 { nextDelay = 0.45 }
             }
         } else if snap.state == .playing, let t = snap.track, t.id != lastSyncedNativePlTrackID {
             // Mirror real Mac Music.app playlist queue when playback started directly on Mac
@@ -528,7 +627,7 @@ final class RelayCore: ObservableObject {
                    let curIdx = native.trackIDs.firstIndex(of: t.id) {
                     let keys = native.trackIDs.map { "\(native.playlistID)|\($0)" }
                     if self.queue == nil || self.queue?.active != true {
-                        self.queue = PlayQueue(label: native.label, ids: keys, index: curIdx, active: true)
+                        self.queue = PlayQueue(label: native.label, ids: keys, index: curIdx, active: true, isNativePlaylist: true)
                         self.qVer &+= 1
                         self.pushState(force: true, includeQueue: true)
                     }
@@ -578,7 +677,7 @@ final class RelayCore: ObservableObject {
     private func trackFromKey(_ key: String) -> Track? {
         let (pl, id) = splitKey(key)
         if let m = tracks[id] {
-            return Track(id: id, playlistID: pl, name: m.n, artist: m.a, album: m.al, albumArtist: m.aa, genre: m.g, duration: m.d, trackNumber: m.tn, discNumber: m.dn, favorited: false)
+            return Track(id: id, playlistID: pl, name: m.n, artist: m.a, album: m.al, albumArtist: m.aa, genre: m.g, duration: m.d, trackNumber: m.tn, discNumber: m.dn, favorited: m.fav)
         }
         if let c = catalogMeta[key] {
             return Track(id: c.id, playlistID: "cat", name: c.n, artist: c.a, album: c.al, albumArtist: c.a, genre: c.genre ?? "", duration: c.d, trackNumber: 1, discNumber: 1, favorited: false)
@@ -618,15 +717,30 @@ final class RelayCore: ObservableObject {
     }
 
     private func reconcileQueue(_ s: PlayerSnapshot, q: PlayQueue) {
-        guard let t = s.track, s.state != .stopped else {
+        if s.state == .stopped || s.track == nil {
+            if !q.isNativePlaylist, q.index + 1 < q.ids.count, !lastConfirmedKey.isEmpty {
+                lastConfirmedKey = ""
+                advanceQueue(snap: s, q: q)
+                return
+            }
             mismatched += 1
             if mismatched > 6 { queue?.active = false; qVer &+= 1; mismatched = 0 }
             return
         }
+        guard let t = s.track else { return }
         mismatched = 0
+        let curQID = q.ids.indices.contains(q.index) ? splitKey(q.ids[q.index]).id : ""
+        if curQID == t.id {
+            lastConfirmedKey = q.ids[q.index]
+            return
+        }
         if let idx = q.ids.firstIndex(where: { splitKey($0).id == t.id }) {
-            if idx != q.index { queue?.index = idx; qVer &+= 1 }
+            if idx != q.index { queue?.index = idx; qVer &+= 1; pushState(force: true, includeQueue: true) }
             lastConfirmedKey = q.ids[idx]
+        } else if !q.isNativePlaylist && !lastConfirmedKey.isEmpty && q.index + 1 < q.ids.count {
+            // Music.app moved past our custom queue track onto an unrelated library track — hand off to our next queued song.
+            lastConfirmedKey = ""
+            advanceQueue(snap: s, q: q)
         }
     }
 
@@ -701,6 +815,39 @@ final class RelayCore: ObservableObject {
         }
     }
 
+    /// Instant (< 1 ms) live favorite delta: mutates in-memory library + Favorite Songs playlist,
+    /// pushes a tiny WS frame to all clients, and rebuilds cached HTTP library payload asynchronously.
+    private func applyFavoriteDelta(trackID: String, favorited: Bool) {
+        guard !trackID.isEmpty else { return }
+        tracks[trackID]?.fav = favorited
+        if let idx = playlists.firstIndex(where: { $0.s || $0.n.caseInsensitiveCompare("Favorite Songs") == .orderedSame }) {
+            playlists[idx].t.removeAll { $0 == trackID }
+            if favorited { playlists[idx].t.insert(trackID, at: 0) }
+        } else if favorited {
+            playlists.insert(PlaylistMeta(i: "favorites", n: "Favorite Songs", t: [trackID], s: true, ca: false), at: 0)
+        }
+        libVer = Gzip.fnv1aHex("\(libVer):fav:\(trackID):\(favorited ? 1 : 0)")
+        let msg = "{\"t\":\"fav\",\"id\":\"\(trackID)\",\"fav\":\(favorited ? "true" : "false"),\"libVer\":\"\(libVer)\"}"
+        Task { await hub.broadcast(msg) }
+        let snapTracks = tracks, snapOrder = libOrder, snapPlaylists = playlists, snapVer = libVer
+        libRebuildTask?.cancel()
+        libRebuildTask = Task.detached(priority: .utility) { [weak self] in
+            let payload: [String: Any] = [
+                "tracks": (try? JSONSerialization.jsonObject(with: JSONEncoder().encode(snapTracks))) ?? [:],
+                "library": snapOrder,
+                "playlists": (try? JSONSerialization.jsonObject(with: JSONEncoder().encode(snapPlaylists))) ?? [],
+                "ver": snapVer
+            ]
+            guard let raw = try? JSONSerialization.data(withJSONObject: payload) else { return }
+            let gz = Gzip.compress(raw)
+            await MainActor.run { [weak self] in
+                guard let self, self.libVer == snapVer else { return }
+                self.cachedLibRaw = raw
+                self.cachedLibGzip = gz
+            }
+        }
+    }
+
     // MARK: - Playback, Queue & AutoMix
 
     func play(key: String, label: String, ids: [String], context: String? = nil, catalog: CatalogMeta? = nil) {
@@ -712,31 +859,41 @@ final class RelayCore: ObservableObject {
         }
         if finalIDs.isEmpty { finalIDs = [key] }
         let idx = max(0, finalIDs.firstIndex(of: key) ?? 0)
-        queue = PlayQueue(label: label, ids: finalIDs, index: idx, active: true)
-        qVer &+= 1; mismatched = 0
+        let isRealPl = (context?.hasPrefix("pl:") == true)
+        queue = PlayQueue(label: label, ids: finalIDs, index: idx, active: true, isNativePlaylist: isRealPl)
+        qVer &+= 1; mismatched = 0; lastConfirmedKey = ""
         optState = .playing; stateGrace = Date().addingTimeInterval(2.0)
         optPos = 0; seekGrace = Date().addingTimeInterval(1.5)
         snapshot.state = .playing; snapshot.position = 0
         if let tr = trackFromKey(key) { snapshot.track = tr; optTrack = tr; trackGrace = Date().addingTimeInterval(4.5) }
         if !fadeActiveTrackID.isEmpty { fadeActiveTrackID = ""; Task.detached { [music] in try? music.setMusicSoundVolume(100) } }
-        if !isDemoMode {
-            let isRealPlaylist = (context?.hasPrefix("pl:") == true)
-            let upcomingTrackIDs = finalIDs[idx...].filter { !$0.hasPrefix("cat|") }.map { splitKey($0).id }
-            if !isRealPlaylist && upcomingTrackIDs.count > 1 && !key.hasPrefix("cat|") {
-                lastHandoff = Date()
-                Task.detached { [music] in try? music.syncNativeQueue(trackIDs: upcomingTrackIDs, playNow: true) }
-            } else {
-                fireHandoff(key: key)
-            }
-        }
+        fireHandoff(key: key)
         pushState(force: true, includeQueue: true)
     }
 
-    private func syncUpcomingToMacQueue() {
-        guard !isDemoMode, let q = queue, q.active, q.ids.indices.contains(q.index) else { return }
-        let upcoming = q.ids[q.index...].filter { !$0.hasPrefix("cat|") }.map { splitKey($0).id }
-        guard !upcoming.isEmpty else { return }
-        Task.detached { [music] in try? music.syncNativeQueue(trackIDs: upcoming, playNow: false) }
+    /// Instant jump to any track inside the active queue (preserves playlist context, zero playlist creation).
+    func queueJump(index: Int?, key: String) {
+        guard var q = queue, q.active, !q.ids.isEmpty else {
+            play(key: key, label: "", ids: [key])
+            return
+        }
+        let targetIdx: Int
+        if let i = index, q.ids.indices.contains(i), q.ids[i] == key { targetIdx = i }
+        else if let i = q.ids.firstIndex(of: key) { targetIdx = i }
+        else if let i = q.ids.firstIndex(where: { splitKey($0).id == splitKey(key).id }) { targetIdx = i }
+        else {
+            play(key: key, label: q.label, ids: q.ids)
+            return
+        }
+        let resolvedKey = q.ids[targetIdx]
+        q.index = targetIdx
+        queue = q; qVer &+= 1; mismatched = 0; lastConfirmedKey = ""
+        optState = .playing; stateGrace = Date().addingTimeInterval(2.0)
+        optPos = 0; seekGrace = Date().addingTimeInterval(1.5)
+        snapshot.state = .playing; snapshot.position = 0
+        if let tr = trackFromKey(resolvedKey) { snapshot.track = tr; optTrack = tr; trackGrace = Date().addingTimeInterval(4.5) }
+        fireHandoff(key: resolvedKey)
+        pushState(force: true, includeQueue: true)
     }
 
     func queueInsert(_ key: String, next: Bool, catalog: CatalogMeta? = nil) {
@@ -744,8 +901,7 @@ final class RelayCore: ObservableObject {
         guard var q = queue, q.active else {
             if let t = snapshot.track, snapshot.state != .stopped {
                 let cur = "\(t.playlistID)|\(t.id)"
-                queue = PlayQueue(label: "", ids: [cur, key], index: 0, active: true); qVer &+= 1
-                syncUpcomingToMacQueue()
+                queue = PlayQueue(label: "", ids: [cur, key], index: 0, active: true, isNativePlaylist: false); qVer &+= 1
                 pushState(force: true, includeQueue: true)
             } else { play(key: key, label: "", ids: [key], catalog: catalog) }
             return
@@ -755,17 +911,16 @@ final class RelayCore: ObservableObject {
             q.ids.remove(at: ex); if ex < q.index { q.index -= 1 }
         }
         q.ids.insert(key, at: next ? min(q.index + 1, q.ids.count) : q.ids.count)
+        q.isNativePlaylist = false
         queue = q; qVer &+= 1
-        syncUpcomingToMacQueue()
         pushState(force: true, includeQueue: true)
     }
 
     func queueRemove(_ key: String) {
         guard var q = queue, q.active, let ex = q.ids.firstIndex(of: key), ex != q.index else { return }
         q.ids.remove(at: ex); if ex < q.index { q.index -= 1 }
-        queue = PlayQueue(label: q.label, ids: q.ids, index: max(0, q.index), active: !q.ids.isEmpty)
+        queue = PlayQueue(label: q.label, ids: q.ids, index: max(0, q.index), active: !q.ids.isEmpty, isNativePlaylist: false)
         qVer &+= 1
-        syncUpcomingToMacQueue()
         pushState(force: true, includeQueue: true)
     }
 
@@ -773,17 +928,16 @@ final class RelayCore: ObservableObject {
         guard var q = queue, q.active, q.ids.indices.contains(from), q.ids.indices.contains(to), from != to, from != q.index else { return }
         let item = q.ids.remove(at: from); q.ids.insert(item, at: to)
         if from < q.index && to >= q.index { q.index -= 1 } else if from > q.index && to <= q.index { q.index += 1 }
+        q.isNativePlaylist = false
         queue = q; qVer &+= 1
-        syncUpcomingToMacQueue()
         pushState(force: true, includeQueue: true)
     }
 
     func clearQueue() {
         if let q = queue, q.active, q.ids.indices.contains(q.index), snapshot.track != nil {
-            queue = PlayQueue(label: "", ids: [q.ids[q.index]], index: 0, active: true)
+            queue = PlayQueue(label: "", ids: [q.ids[q.index]], index: 0, active: true, isNativePlaylist: false)
         } else { queue = nil }
         qVer &+= 1
-        syncUpcomingToMacQueue()
         pushState(force: true, includeQueue: true)
     }
 
@@ -844,10 +998,12 @@ final class RelayCore: ObservableObject {
             if !isDemoMode { Task.detached { [music] in try? music.setRepeat(r) } }
         case "favorite":
             let f = (value ?? 0) != 0
-            if key == nil, var t = snapshot.track { t.favorited = f; snapshot.track = t }
+            let target = key.map(splitKey)
+            let tid = target?.id ?? snapshot.track?.id ?? ""
+            if var t = snapshot.track, (key == nil || t.id == tid) { t.favorited = f; snapshot.track = t }
+            if !tid.isEmpty { applyFavoriteDelta(trackID: tid, favorited: f) }
             pushState(force: true)
             if !isDemoMode {
-                let target = key.map(splitKey)
                 Task.detached { [music] in
                     if let target { try? music.setFavorite(trackID: target.id, inPlaylist: target.pl, f) }
                     else { try? music.setFavorite(f) }

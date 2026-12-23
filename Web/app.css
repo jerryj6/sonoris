@@ -134,6 +134,12 @@ img { -webkit-user-drag: none; }
 
 /* App Shell */
 #app { position: fixed; inset: 0; display: flex; background: var(--bg); }
+@media (display-mode: standalone), (display-mode: fullscreen) {
+  html, body { height: 100vh; min-height: 100vh; }
+  #app { top: 0; left: 0; right: 0; bottom: 0; height: 100vh; min-height: 100%; }
+}
+:root.is-pwa, :root.is-pwa body { height: 100vh; min-height: 100vh; background: var(--surface); }
+:root.is-pwa #app { top: 0; left: 0; right: 0; bottom: 0; height: 100vh; min-height: 100vh; }
 #sidebar { display: none; width: 248px; flex: none; margin: 12px 0 12px 12px; border-radius: 24px; padding: 16px 12px; flex-direction: column; gap: 4px; z-index: 20; overflow-y: auto; }
 .sb-brand { display: flex; align-items: center; gap: 10px; padding: 4px 6px 14px; }
 .sb-icon { width: 34px; height: 34px; border-radius: 9px; }
@@ -149,21 +155,21 @@ img { -webkit-user-drag: none; }
 
 #shell { flex: 1; min-width: 0; position: relative; display: flex; flex-direction: column; }
 #views { flex: 1; min-height: 0; position: relative; overflow: hidden; }
-.view { position: absolute; inset: 0; display: flex; flex-direction: column; background: var(--bg); will-change: transform, opacity; }
-.view.v-push-in { z-index: 6; box-shadow: -14px 0 36px rgba(0, 0, 0, .18); animation: vPushIn .32s cubic-bezier(.22, 1, .36, 1) both; }
-.view.v-push-out { z-index: 4; pointer-events: none; animation: vPushOut .32s cubic-bezier(.22, 1, .36, 1) both; }
-.view.v-pop-in { z-index: 4; animation: vPopIn .30s cubic-bezier(.22, 1, .36, 1) both; }
-.view.v-pop-out { z-index: 6; pointer-events: none; box-shadow: -14px 0 36px rgba(0, 0, 0, .18); animation: vPopOut .30s cubic-bezier(.22, 1, .36, 1) both; }
-.view.v-tab-in { z-index: 5; animation: vTabIn .24s cubic-bezier(.22, 1, .36, 1) both; }
-.view.v-tab-out { z-index: 3; pointer-events: none; animation: vTabOut .18s ease-out both; }
-.view.v-rise-in { z-index: 7; animation: vRiseIn .34s cubic-bezier(.22, 1.04, .34, 1) both; }
+.view { position: absolute; inset: 0; display: flex; flex-direction: column; background: var(--bg); contain: layout style paint; will-change: transform, opacity; }
+.view.v-push-in { z-index: 6; box-shadow: -14px 0 36px rgba(0, 0, 0, .18); animation: vPushIn .28s cubic-bezier(.22, 1, .36, 1) both; }
+.view.v-push-out { z-index: 4; pointer-events: none; animation: vPushOut .28s cubic-bezier(.22, 1, .36, 1) both; }
+.view.v-pop-in { z-index: 4; animation: vPopIn .26s cubic-bezier(.22, 1, .36, 1) both; }
+.view.v-pop-out { z-index: 6; pointer-events: none; box-shadow: -14px 0 36px rgba(0, 0, 0, .18); animation: vPopOut .26s cubic-bezier(.22, 1, .36, 1) both; }
+.view.v-tab-in { z-index: 5; animation: vTabIn .20s cubic-bezier(.22, 1, .36, 1) both; }
+.view.v-tab-out { z-index: 3; pointer-events: none; animation: vTabOut .16s ease-out both; }
+.view.v-rise-in { z-index: 7; animation: vRiseIn .28s cubic-bezier(.22, 1, .36, 1) both; }
 @keyframes vPushIn { from { transform: translate3d(100%, 0, 0); } to { transform: translate3d(0, 0, 0); } }
-@keyframes vPushOut { from { transform: translate3d(0, 0, 0); opacity: 1; } to { transform: translate3d(-24%, 0, 0); opacity: .92; } }
-@keyframes vPopIn { from { transform: translate3d(-24%, 0, 0); opacity: .92; } to { transform: translate3d(0, 0, 0); opacity: 1; } }
+@keyframes vPushOut { from { transform: translate3d(0, 0, 0); opacity: 1; } to { transform: translate3d(-22%, 0, 0); opacity: .92; } }
+@keyframes vPopIn { from { transform: translate3d(-22%, 0, 0); opacity: .92; } to { transform: translate3d(0, 0, 0); opacity: 1; } }
 @keyframes vPopOut { from { transform: translate3d(0, 0, 0); } to { transform: translate3d(100%, 0, 0); } }
-@keyframes vTabIn { from { opacity: 0; transform: translate3d(0, 7px, 0) scale(.992); } to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); } }
+@keyframes vTabIn { from { opacity: 0; } to { opacity: 1; } }
 @keyframes vTabOut { from { opacity: 1; } to { opacity: 0; } }
-@keyframes vRiseIn { from { opacity: .2; transform: translate3d(0, 44px, 0) scale(.96); } to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); } }
+@keyframes vRiseIn { from { opacity: .25; transform: translate3d(0, 32px, 0); } to { opacity: 1; transform: translate3d(0, 0, 0); } }
 
 /* Integrated Now Playing Deck + Live Queue */
 #view-now { overflow: hidden; }

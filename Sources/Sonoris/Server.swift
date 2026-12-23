@@ -1,6 +1,32 @@
 import Foundation
+import Darwin
 import FlyingFox
 import FlyingSocks
+
+/// Wraps FlyingFox's AsyncSocketPool to enable TCP_NODELAY on every socket so
+/// 20ms audio frames and live WebSocket state/favorite deltas never stall on Nagle + Delayed ACK.
+private final class NoDelaySocketPool<Base: AsyncSocketPool>: AsyncSocketPool, @unchecked Sendable {
+    private let base: Base
+    private let lock = NSLock()
+    private var configured = Set<Int32>()
+
+    init(base: Base) { self.base = base }
+    func prepare() async throws { try await base.prepare() }
+    func run() async throws { try await base.run() }
+
+    func suspendSocket(_ socket: Socket, untilReadyFor events: Socket.Events) async throws {
+        let fd = socket.file.rawValue
+        lock.lock()
+        let need = configured.insert(fd).inserted
+        if configured.count > 256 { configured.removeAll(keepingCapacity: true); configured.insert(fd) }
+        lock.unlock()
+        if need {
+            var one: Int32 = 1
+            _ = Darwin.setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, socklen_t(MemoryLayout<Int32>.size))
+        }
+        try await base.suspendSocket(socket, untilReadyFor: events)
+    }
+}
 
 final class RelayServer: @unchecked Sendable {
     private struct CachedAsset: Sendable {
@@ -36,7 +62,7 @@ final class RelayServer: @unchecked Sendable {
     func start(core: RelayCore) async {
         self.core = core
         loadAssets()
-        let srv = HTTPServer(port: 7777, timeout: 60)
+        let srv = HTTPServer(address: .inet6(port: 7777), timeout: 60, pool: NoDelaySocketPool(base: HTTPServer.defaultPool()))
         let names = publicFiles
         await srv.appendRoute("*") { [weak self] req in
             guard let self else { return Self.notFound() }
@@ -93,6 +119,9 @@ final class RelayServer: @unchecked Sendable {
             }
         case "queue":
             if (o["action"] as? String) == "clear" { await core.clearQueue() }
+            else if (o["action"] as? String) == "jump", let k = o["key"] as? String {
+                await core.queueJump(index: (o["index"] as? NSNumber)?.intValue, key: k)
+            }
             else if let f = (o["from"] as? NSNumber)?.intValue, let t = (o["to"] as? NSNumber)?.intValue { await core.queueReorder(from: f, to: t) }
         case "eq":
             let band: (Int, Double)? = (o["band"] as? NSNumber).flatMap { b in (o["value"] as? NSNumber).map { (b.intValue, $0.doubleValue) } }

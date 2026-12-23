@@ -316,13 +316,30 @@ final class AudioStreamer: NSObject, @unchecked Sendable, SCStreamOutput, SCStre
             broadcastWAV(d)
         }
         if needWS {
-            var s16 = [Int16](repeating: 0, count: frames * 2)
-            for i in 0..<frames {
-                let (lf, rf) = samplePair(i)
-                s16[i * 2] = Int16((Double(max(-1, min(1, lf))) * 32_767).rounded())
-                s16[i * 2 + 1] = Int16((Double(max(-1, min(1, rf))) * 32_767).rounded())
+            let srcRate = asbd.mSampleRate > 1000 ? asbd.mSampleRate : 48_000
+            if abs(srcRate - 48_000) < 10 {
+                var s16 = [Int16](repeating: 0, count: frames * 2)
+                for i in 0..<frames {
+                    let (lf, rf) = samplePair(i)
+                    s16[i * 2] = Int16((Double(max(-1, min(1, lf))) * 32_767).rounded())
+                    s16[i * 2 + 1] = Int16((Double(max(-1, min(1, rf))) * 32_767).rounded())
+                }
+                pushPCM16(s16)
+            } else {
+                let ratio = srcRate / 48_000
+                let outFrames = max(1, Int((Double(frames) / ratio).rounded()))
+                var s16 = [Int16](repeating: 0, count: outFrames * 2)
+                for i in 0..<outFrames {
+                    let pos = Double(i) * ratio
+                    let i0 = min(frames - 1, Int(pos)), i1 = min(frames - 1, i0 + 1)
+                    let frac = Float(pos - Double(i0))
+                    let (l0, r0) = samplePair(i0), (l1, r1) = samplePair(i1)
+                    let lf = l0 + (l1 - l0) * frac, rf = r0 + (r1 - r0) * frac
+                    s16[i * 2] = Int16((Double(max(-1, min(1, lf))) * 32_767).rounded())
+                    s16[i * 2 + 1] = Int16((Double(max(-1, min(1, rf))) * 32_767).rounded())
+                }
+                pushPCM16(s16)
             }
-            pushPCM16(s16)
         }
     }
 
