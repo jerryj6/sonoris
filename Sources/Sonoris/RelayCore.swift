@@ -196,7 +196,7 @@ final class RelayCore: ObservableObject {
     private var pairingExpiresAt = Date.distantFuture
     private var lastPushWake = Date.distantPast
     private var lastNetRefresh = Date.distantPast
-    private var lastArtworkID = "", lastAutoEQTrackID = "", eqManualOverrideID = "", fadeActiveTrackID = ""
+    private var lastArtworkID = "", lastAutoEQTrackID = "", eqManualOverrideID = "", fadeActiveTrackID = "", lastSyncedNativePlTrackID = ""
     private var lastBroadcastTrackID = "", lastConfirmedKey = "", handoffKey = ""
     private var lastBroadcastState: PlayState = .stopped
     private var handoffTries = 0, mismatched = 0
@@ -516,20 +516,21 @@ final class RelayCore: ObservableObject {
         if let q = queue, q.active {
             if Date().timeIntervalSince(lastHandoff) >= 3.5 { reconcileQueue(snap, q: q) }
             if snap.state == .playing, let t = snap.track, snap.repeat != .one {
-                let hasNext = (q.index + 1 < q.ids.count) || (snap.repeat == .all && !q.ids.isEmpty) || snap.shuffle
-                if hasNext {
-                    let rem = t.duration - snap.position
-                    let fadeDur = autoMixDuration(genre: t.genre)
-                    if fadeDur > 0 && t.duration >= 40 && rem <= fadeDur && rem > 0.7 {
-                        let vol = Int((18.0 + 82.0 * max(0, min(1, rem / fadeDur))).rounded())
-                        fadeActiveTrackID = t.id
-                        Task.detached { [music] in try? music.setMusicSoundVolume(vol) }
-                        nextDelay = 0.25
-                        if rem <= 1.1 { advanceQueue(snap: snap, q: q); rampVolumeIn(); nextDelay = 0.6 }
-                    } else {
-                        if !fadeActiveTrackID.isEmpty && fadeActiveTrackID != t.id { fadeActiveTrackID = ""; rampVolumeIn() }
-                        if rem < 5 { nextDelay = 0.35 }
-                        if rem > 0 && rem < 0.85 { advanceQueue(snap: snap, q: q); nextDelay = 0.6 }
+                let rem = t.duration - snap.position
+                if rem > 0 && rem < 4.0 { nextDelay = 0.45 }
+            }
+        } else if snap.state == .playing, let t = snap.track, t.id != lastSyncedNativePlTrackID {
+            // Mirror real Mac Music.app playlist queue when playback started directly on Mac
+            lastSyncedNativePlTrackID = t.id
+            Task { [weak self] in
+                guard let self else { return }
+                if let native = await Task.detached(operation: { self.music.readActivePlaylistQueue() }).value,
+                   let curIdx = native.trackIDs.firstIndex(of: t.id) {
+                    let keys = native.trackIDs.map { "\(native.playlistID)|\($0)" }
+                    if self.queue == nil || self.queue?.active != true {
+                        self.queue = PlayQueue(label: native.label, ids: keys, index: curIdx, active: true)
+                        self.qVer &+= 1
+                        self.pushState(force: true, includeQueue: true)
                     }
                 }
             }
@@ -718,8 +719,24 @@ final class RelayCore: ObservableObject {
         snapshot.state = .playing; snapshot.position = 0
         if let tr = trackFromKey(key) { snapshot.track = tr; optTrack = tr; trackGrace = Date().addingTimeInterval(4.5) }
         if !fadeActiveTrackID.isEmpty { fadeActiveTrackID = ""; Task.detached { [music] in try? music.setMusicSoundVolume(100) } }
-        fireHandoff(key: key)
+        if !isDemoMode {
+            let isRealPlaylist = (context?.hasPrefix("pl:") == true)
+            let upcomingTrackIDs = finalIDs[idx...].filter { !$0.hasPrefix("cat|") }.map { splitKey($0).id }
+            if !isRealPlaylist && upcomingTrackIDs.count > 1 && !key.hasPrefix("cat|") {
+                lastHandoff = Date()
+                Task.detached { [music] in try? music.syncNativeQueue(trackIDs: upcomingTrackIDs, playNow: true) }
+            } else {
+                fireHandoff(key: key)
+            }
+        }
         pushState(force: true, includeQueue: true)
+    }
+
+    private func syncUpcomingToMacQueue() {
+        guard !isDemoMode, let q = queue, q.active, q.ids.indices.contains(q.index) else { return }
+        let upcoming = q.ids[q.index...].filter { !$0.hasPrefix("cat|") }.map { splitKey($0).id }
+        guard !upcoming.isEmpty else { return }
+        Task.detached { [music] in try? music.syncNativeQueue(trackIDs: upcoming, playNow: false) }
     }
 
     func queueInsert(_ key: String, next: Bool, catalog: CatalogMeta? = nil) {
@@ -728,6 +745,7 @@ final class RelayCore: ObservableObject {
             if let t = snapshot.track, snapshot.state != .stopped {
                 let cur = "\(t.playlistID)|\(t.id)"
                 queue = PlayQueue(label: "", ids: [cur, key], index: 0, active: true); qVer &+= 1
+                syncUpcomingToMacQueue()
                 pushState(force: true, includeQueue: true)
             } else { play(key: key, label: "", ids: [key], catalog: catalog) }
             return
@@ -737,35 +755,49 @@ final class RelayCore: ObservableObject {
             q.ids.remove(at: ex); if ex < q.index { q.index -= 1 }
         }
         q.ids.insert(key, at: next ? min(q.index + 1, q.ids.count) : q.ids.count)
-        queue = q; qVer &+= 1; pushState(force: true, includeQueue: true)
+        queue = q; qVer &+= 1
+        syncUpcomingToMacQueue()
+        pushState(force: true, includeQueue: true)
     }
 
     func queueRemove(_ key: String) {
         guard var q = queue, q.active, let ex = q.ids.firstIndex(of: key), ex != q.index else { return }
         q.ids.remove(at: ex); if ex < q.index { q.index -= 1 }
         queue = PlayQueue(label: q.label, ids: q.ids, index: max(0, q.index), active: !q.ids.isEmpty)
-        qVer &+= 1; pushState(force: true, includeQueue: true)
+        qVer &+= 1
+        syncUpcomingToMacQueue()
+        pushState(force: true, includeQueue: true)
     }
 
     func queueReorder(from: Int, to: Int) {
         guard var q = queue, q.active, q.ids.indices.contains(from), q.ids.indices.contains(to), from != to, from != q.index else { return }
         let item = q.ids.remove(at: from); q.ids.insert(item, at: to)
         if from < q.index && to >= q.index { q.index -= 1 } else if from > q.index && to <= q.index { q.index += 1 }
-        queue = q; qVer &+= 1; pushState(force: true, includeQueue: true)
+        queue = q; qVer &+= 1
+        syncUpcomingToMacQueue()
+        pushState(force: true, includeQueue: true)
     }
 
     func clearQueue() {
         if let q = queue, q.active, q.ids.indices.contains(q.index), snapshot.track != nil {
             queue = PlayQueue(label: "", ids: [q.ids[q.index]], index: 0, active: true)
         } else { queue = nil }
-        qVer &+= 1; pushState(force: true, includeQueue: true)
+        qVer &+= 1
+        syncUpcomingToMacQueue()
+        pushState(force: true, includeQueue: true)
     }
 
     func autoMixJSON() -> String { "{\"mode\":\"\(autoMixMode)\",\"seconds\":\(crossfadeSec)}" }
     func setAutoMix(mode: String?, seconds: Int?) -> String {
         if let mode, ["off","crossfade","automix"].contains(mode) {
             autoMixMode = mode
-            if mode == "off" { fadeActiveTrackID = ""; fadeResetTask?.cancel(); Task.detached { [music] in try? music.setMusicSoundVolume(100) } }
+            if !isDemoMode {
+                let sec = seconds ?? crossfadeSec
+                Task.detached { [music] in
+                    try? music.setMusicSoundVolume(100)
+                    music.setNativeSongTransition(mode: mode, seconds: sec)
+                }
+            }
         }
         if let seconds { crossfadeSec = seconds }
         pushState(force: true, includeQueue: false)
@@ -795,10 +827,13 @@ final class RelayCore: ObservableObject {
             pushState(force: true)
             if !isDemoMode { Task.detached { [music] in try? music.seek(p) } }
         case "volume":
+            // Keep Mac permanently muted while any phone is actively restreaming audio.
+            if AudioStreamer.shared.activeClientCount > 0 { return }
             let v = max(0, min(100, Int(value ?? 0))); optVol = v; volGrace = now.addingTimeInterval(1.2); snapshot.volume = v; snapshot.mute = (v == 0)
             pushState(force: true)
             if !isDemoMode { Task.detached { [music] in try? music.setVolume(v) } }
         case "mute":
+            if AudioStreamer.shared.activeClientCount > 0 { return }
             let m = (value ?? 0) != 0; snapshot.mute = m; pushState(force: true)
             if !isDemoMode { Task.detached { [music] in try? music.setMute(m) } }
         case "shuffle":

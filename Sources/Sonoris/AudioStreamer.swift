@@ -51,6 +51,7 @@ final class AudioStreamer: NSObject, @unchecked Sendable, SCStreamOutput, SCStre
     private var lastPacketAt: CFAbsoluteTime = 0
     private var lastIntervalMs: Double = 0
     private var packetsSent: UInt64 = 0, packetsDropped: UInt64 = 0
+    private var preStreamMacMuted: Bool? = nil
 
     static func hasPermission() -> Bool { CGPreflightScreenCaptureAccess() }
     @discardableResult static func requestPermission() -> Bool { CGRequestScreenCaptureAccess() }
@@ -166,10 +167,21 @@ final class AudioStreamer: NSObject, @unchecked Sendable, SCStreamOutput, SCStre
         if isCapturing { lock.unlock(); return }
         isCapturing = true; lastAudioAt = CFAbsoluteTimeGetCurrent()
         pcmAccum.removeAll(keepingCapacity: true); stL = IMAState(); stR = IMAState()
+        let shouldMuteMac = !demoMode && preStreamMacMuted == nil
         lock.unlock()
+        if shouldMuteMac {
+            let wasMuted = await Task.detached(priority: .userInitiated) {
+                let prev = MusicController.shared.systemVolume()?.muted ?? false
+                _ = MusicController.shared.setSystemMute(true)
+                return prev
+            }.value
+            lock.lock()
+            if isCapturing && preStreamMacMuted == nil { preStreamMacMuted = wasMuted }
+            lock.unlock()
+        }
         startTimers(demo: demoMode)
         if demoMode { return }
-        guard Self.hasPermission() else { _ = Self.requestPermission(); await stopCapture(); return }
+        guard Self.hasPermission() else { _ = Self.requestPermission(); await stopCapture(force: true); return }
         do {
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
             let musicApps = content.applications.filter { $0.bundleIdentifier == "com.apple.Music" }
@@ -181,7 +193,7 @@ final class AudioStreamer: NSObject, @unchecked Sendable, SCStreamOutput, SCStre
             } else if let win = content.windows.first(where: { $0.owningApplication?.bundleIdentifier == "com.apple.Music" }) ?? content.windows.first {
                 filter = SCContentFilter(desktopIndependentWindow: win)
                 NSLog("[Sonoris] AudioStreamer using window fallback (no active display)")
-            } else { await stopCapture(); return }
+            } else { await stopCapture(force: true); return }
             let cfg = SCStreamConfiguration()
             cfg.capturesAudio = true; cfg.excludesCurrentProcessAudio = true
             cfg.sampleRate = 48_000; cfg.channelCount = 2; cfg.width = 2; cfg.height = 2
@@ -192,7 +204,7 @@ final class AudioStreamer: NSObject, @unchecked Sendable, SCStreamOutput, SCStre
             lock.lock(); stream = sc; lock.unlock()
         } catch {
             NSLog("[Sonoris] AudioStreamer start failed: \(error)")
-            await stopCapture()
+            await stopCapture(force: true)
         }
     }
 
@@ -239,15 +251,20 @@ final class AudioStreamer: NSObject, @unchecked Sendable, SCStreamOutput, SCStre
         t.resume()
     }
 
-    func stopCapture() async {
+    func stopCapture(force: Bool = false) async {
         lock.lock()
+        if !force && (!wavClients.isEmpty || !adpcmClients.isEmpty) { lock.unlock(); return }
         let sc = stream; stream = nil
         let dt = demoTimer; demoTimer = nil
         let kt = keepaliveTimer; keepaliveTimer = nil
+        let restoreMute = preStreamMacMuted; preStreamMacMuted = nil
         isCapturing = false; pcmAccum.removeAll(keepingCapacity: false)
         lock.unlock()
         dt?.cancel(); kt?.cancel()
         if let sc { try? await sc.stopCapture() }
+        if let wasMuted = restoreMute, !wasMuted {
+            Task.detached(priority: .utility) { _ = MusicController.shared.setSystemMute(false) }
+        }
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sb: CMSampleBuffer, of type: SCStreamOutputType) {

@@ -1048,9 +1048,14 @@ function connect() {
     else if (m.t === 'state') { onState(m); saveBootSnapshot(); }
     else if (m.t === 'library') { if (m.ver !== lib.ver) loadLibrary(false, m.ver); }
     else if (m.t === 'eq' && m.eq) {
-      eqState = eqState ? { ...eqState, ...m.eq, profiles: eqState.profiles || m.eq.profiles || [] } : m.eq;
-      if (!$('#view-eq').hidden) renderEQ();
-      saveBootSnapshot();
+      if (eqBusy()) {
+        const { bands, preamp, preset, profileName, ...rest } = m.eq;
+        eqState = eqState ? { ...eqState, ...rest, profiles: eqState.profiles || m.eq.profiles || [] } : m.eq;
+      } else {
+        eqState = eqState ? { ...eqState, ...m.eq, profiles: eqState.profiles || m.eq.profiles || [] } : m.eq;
+        if (!$('#view-eq').hidden) renderEQ();
+        saveBootSnapshot();
+      }
     } else if (m.t === 'devices') {
       if (!$('#view-settings').hidden) loadDevices();
     } else if (m.t === 'revoked') {
@@ -1096,7 +1101,7 @@ function onState(m) {
   if (prevState !== S.s.state) renderPlayIcons();
   if (m.q !== undefined) renderQueue();
   markPlayingRows();
-  if (eqState) {
+  if (eqState && !eqBusy()) {
     Object.assign(eqState, { enabled: !!S.s.eq, autoEQ: !!S.s.autoEQ });
     if (S.s.eqProfile) eqState.preset = S.s.eqProfile;
     if (S.s.eqProfileName) eqState.profileName = S.s.eqProfileName;
@@ -1198,15 +1203,17 @@ function renderPlayer() {
   $('#npsub').textContent = t ? `${t.a} · ${t.al}` : 'Pick a song in Library';
   const ep = $('#npeqpill');
   ep.hidden = !(s.eq && s.eqProfileName);
-  if (!ep.hidden) ep.textContent = s.eqProfileName;
+  if (!ep.hidden) $('#npeqlabel').textContent = s.eqProfileName;
   renderPlayIcons();
   const sh = !!s.shuffle, rp = s.repeat !== 'off', one = s.repeat === 'one';
   $('#npshuffle').classList.toggle('on', sh);
   $('#nprepeat').classList.toggle('on', rp);
   $('#nprepeatbadge').hidden = !one;
   const fb = $('#npfav'); fb.innerHTML = IC.heart(!!t?.fav); fb.classList.toggle('on', !!t?.fav); fb.style.visibility = t ? 'visible' : 'hidden';
-  $('#npmute').innerHTML = IC.speaker(s.mute || s.vol === 0); $('#npmute').classList.toggle('muted', !!s.mute);
-  const v = $('#npvol'); if (!held(v) && Date.now() > volLock) { v.value = s.mute ? 0 : s.vol; setFill(v); volGL?.sync(); }
+  const dispMute = streamOn ? (localMute || localVol === 0) : (s.mute || s.vol === 0);
+  const dispVol = streamOn ? (localMute ? 0 : localVol) : (s.mute ? 0 : s.vol);
+  $('#npmute').innerHTML = IC.speaker(dispMute); $('#npmute').classList.toggle('muted', streamOn ? localMute : !!s.mute);
+  const v = $('#npvol'); if (!held(v) && Date.now() > volLock) { v.value = dispVol; setFill(v); volGL?.sync(); }
   if (!posT) posT = setInterval(() => { if (scrubbing) return; if (S.s.state === 'playing' && S.tr) S.s.pos = Math.min(S.s.pos + 0.25, S.tr.d + 1); renderSeek(); }, 250);
   renderSeek(); syncAutoMixUI(); updateAirPlayBtn(); updateMediaSession(t);
 }
@@ -1307,7 +1314,15 @@ $('#npprev').onclick = () => skipTrack(-1);
 $('#npshuffle').onclick = toggleShuffle;
 $('#nprepeat').onclick = toggleRepeat;
 $('#npfav').onclick = () => { if (!S.tr) return; S.tr.fav = !S.tr.fav; $('#npfav').innerHTML = IC.heart(S.tr.fav); $('#npfav').classList.toggle('on', S.tr.fav); control('favorite', S.tr.fav ? 1 : 0); };
-$('#npmute').onclick = () => { S.s.mute = !S.s.mute; $('#npmute').innerHTML = IC.speaker(S.s.mute); $('#npmute').classList.toggle('muted', S.s.mute); control('mute', S.s.mute ? 1 : 0); };
+$('#npmute').onclick = () => {
+  if (streamOn) {
+    localMute = !localMute; applyLocalStreamVol();
+    $('#npmute').innerHTML = IC.speaker(localMute || localVol === 0); $('#npmute').classList.toggle('muted', localMute);
+    const v = $('#npvol'); v.value = localMute ? 0 : localVol; setFill(v); volGL?.sync();
+    return;
+  }
+  S.s.mute = !S.s.mute; $('#npmute').innerHTML = IC.speaker(S.s.mute); $('#npmute').classList.toggle('muted', S.s.mute); control('mute', S.s.mute ? 1 : 0);
+};
 $('#npmore').onclick = () => S.tr && openSheet({ dataset: { key: tkeyOf(S.tr) } });
 $('#npeqpill').onclick = () => switchTab('eq');
 $('#npsub').onclick = () => {
@@ -1359,14 +1374,11 @@ function setFocusMode(on, animate = true) {
     if (!on && qHead && qList) {
       setTimeout(() => { qHead.style.opacity = ''; qList.style.opacity = ''; }, 90);
     }
-    const t0 = performance.now();
-    cancelAnimationFrame(flipRAF);
-    const trackGL = () => {
+    clearTimeout(flipRAF);
+    flipRAF = setTimeout(() => {
+      els.forEach(el => { el.style.transition = ''; el.style.transform = ''; el.style.transformOrigin = ''; });
       LiquidGL.resizeAll();
-      if (performance.now() - t0 < 430) flipRAF = requestAnimationFrame(trackGL);
-      else els.forEach(el => { el.style.transition = ''; el.style.transform = ''; el.style.transformOrigin = ''; });
-    };
-    flipRAF = requestAnimationFrame(trackGL);
+    }, 415);
   });
 }
 $('#npartwrap').onclick = () => { if (!heroSwiped && matchMedia('(max-width: 859px)').matches) setFocusMode(!$('#nowshell').classList.contains('focus')); };
@@ -1486,11 +1498,23 @@ $('#npseek').addEventListener('change', e => {
 });
 let volT = 0;
 $('#npvol').addEventListener('input', e => {
-  const v = +e.target.value; S.s.vol = v; S.s.mute = v === 0; volLock = Date.now() + 900;
+  const v = +e.target.value; volLock = Date.now() + 900;
+  if (streamOn) {
+    localVol = v; localMute = v === 0;
+    try { localStorage.setItem('sonoris_local_vol', String(v)); } catch {}
+    applyLocalStreamVol();
+    $('#npmute').innerHTML = IC.speaker(localMute); $('#npmute').classList.toggle('muted', localMute);
+    return;
+  }
+  S.s.vol = v; S.s.mute = v === 0;
   $('#npmute').innerHTML = IC.speaker(S.s.mute); $('#npmute').classList.toggle('muted', S.s.mute);
   if (Date.now() - volT > 24) { volT = Date.now(); control('volume', v); }
 });
-$('#npvol').addEventListener('change', e => control('volume', +e.target.value));
+$('#npvol').addEventListener('change', e => {
+  const v = +e.target.value;
+  if (streamOn) { localVol = v; localMute = v === 0; applyLocalStreamVol(); return; }
+  control('volume', v);
+});
 
 /* ============ Live-Shifting Queue (Drag Reorder + Swipe Actions) ============ */
 let lastQSig = '', qDrag = false, qSuppressClick = false;
@@ -1937,7 +1961,7 @@ async function loadLibrary(force = false, knownVer = '') {
     try { if (Object.keys(lib.tracks).length < 5000) localStorage.setItem('sonoris_lib_v2', JSON.stringify(d)); } catch {}
   } catch (e) { if (!lib.loaded && e?.message !== '401') toast('Could not load library'); }
   finally { libFetching = false; }
-  renderHome(); if (nav.cat) renderCat(nav.cat); if (!$('#view-settings').hidden) renderSettings();
+  renderHome(); renderQueue(true); if (nav.cat) renderCat(nav.cat); if (!$('#view-settings').hidden) renderSettings();
 }
 $('#setrefreshlib').onclick = () => { toast('Syncing library…'); loadLibrary(true); };
 
@@ -2142,7 +2166,8 @@ on($('#searchresults'), 'click', '.row[data-cat]', (e, r) => { if (e.target.clos
 
 /* ============ Equalizer (True Light & Dark) ============ */
 const BANDS = ['32','64','125','250','500','1K','2K','4K','8K','16K'];
-let eqT = 0, lastEQSig = '';
+let eqT = 0, eqLock = 0, lastEQSig = '';
+const eqBusy = () => Date.now() < eqLock || [...dragging].some(el => el.id === 'eqpreamp' || !!el.closest?.('#eqbands'));
 const eqSend = (obj, force = false) => {
   if (obj.band || obj.preamp !== undefined) {
     if (force || Date.now() - eqT > 24) { eqT = Date.now(); if (!wsCmd('eq', obj)) api('/api/eq', { method: 'POST', body: JSON.stringify(obj) }).catch(() => {}); }
@@ -2235,12 +2260,12 @@ function renderEQ() {
 }
 on($('#eqcats'), 'click', '.eq-chip', (_, b) => { eqCatFilter = b.dataset.cat; renderEQ(); });
 on($('#eqpresets'), 'click', '.row', (_, r) => { const p = eqState?.profiles?.find(x => x.id === r.dataset.p); if (eqState && p) Object.assign(eqState, { preset: p.id, profileName: p.name, preamp: p.preamp, bands: p.bands.slice(), enabled: true }); renderEQ(); eqSend({ preset: r.dataset.p }); });
-const onBand = (sl, force) => { const i = +sl.dataset.b, v = +sl.value, d = $(`#eqdb${i}`); d.textContent = fmtDB(v); d.classList.toggle('nz', v !== 0); if (eqState?.bands) { eqState.bands[i - 1] = v; eqState.preset = 'custom'; eqState.profileName = 'Custom'; $$('#eqpresets .row.sel').forEach(r => r.classList.remove('sel')); } renderEQGraph(eqState?.bands); eqSend({ band: i, value: v }, force); };
+const onBand = (sl, force) => { eqLock = Date.now() + 750; const i = +sl.dataset.b, v = +sl.value, d = $(`#eqdb${i}`); d.textContent = fmtDB(v); d.classList.toggle('nz', v !== 0); if (eqState?.bands) { eqState.bands[i - 1] = v; eqState.preset = 'custom'; eqState.profileName = 'Custom'; $$('#eqpresets .row.sel').forEach(r => r.classList.remove('sel')); } renderEQGraph(eqState?.bands); eqSend({ band: i, value: v }, force); };
 on($('#eqbands'), 'input', 'input', (_, sl) => onBand(sl, false));
 on($('#eqbands'), 'change', 'input', (_, sl) => onBand(sl, true));
 on($('#eqbands'), 'dblclick', 'input', (_, sl) => { sl.value = 0; setFill(sl); onBand(sl, true); });
-$('#eqpreamp').addEventListener('input', e => { const v = +e.target.value; $('#eqpreampv').textContent = `${fmtDB(v)} dB`; if (eqState) { eqState.preamp = v; eqState.preset = 'custom'; eqState.profileName = 'Custom'; } eqSend({ preamp: v }); });
-$('#eqpreamp').addEventListener('change', e => eqSend({ preamp: +e.target.value }, true));
+$('#eqpreamp').addEventListener('input', e => { eqLock = Date.now() + 750; const v = +e.target.value; $('#eqpreampv').textContent = `${fmtDB(v)} dB`; if (eqState) { eqState.preamp = v; eqState.preset = 'custom'; eqState.profileName = 'Custom'; } eqSend({ preamp: v }); });
+$('#eqpreamp').addEventListener('change', e => { eqLock = Date.now() + 750; eqSend({ preamp: +e.target.value }, true); });
 $('#eqflatten').onclick = () => { if (eqState) Object.assign(eqState, { preset: 'reference-flat', profileName: 'Reference Flat', preamp: 0, bands: Array(10).fill(0) }); renderEQ(); eqSend({ action: 'flatten' }); toast('EQ flattened'); };
 $('#eqrematch').onclick = () => { eqSend({ action: 'rematch' }); toast('Matching track…'); };
 $('#eqon').addEventListener('change', e => { S.s.eq = e.target.checked; if (eqState) eqState.enabled = e.target.checked; renderEQ(); renderPlayer(); eqSend({ enabled: e.target.checked }); });
@@ -2338,44 +2363,50 @@ on($('#deviceslist'), 'click', 'button[data-da]', (_, b) => {
 });
 
 /* ============ AirPlay & Phone Audio Stream ============ */
-const IMA_STEP = [7,8,9,10,11,12,13,14,16,17,19,21,23,25,28,31,34,37,41,45,50,55,60,66,73,80,88,97,107,118,130,143,157,173,190,209,230,253,279,307,337,371,408,449,494,544,598,658,724,796,876,963,1060,1166,1282,1411,1552,1707,1878,2066,2272,2499,2749,3024,3327,3660,4026,4428,4871,5358,5894,6484,7132,7845,8630,9493,10442,11487,12635,13899,15289,16818,18500,20350,22385,24623,27086,29794,32767];
-const IMA_DELTA = [-1,-1,-1,-1,2,4,6,8,-1,-1,-1,-1,2,4,6,8];
-function imaDecode(code, st) {
-  const s = IMA_STEP[st.idx]; let d = s >> 3;
-  if (code & 4) d += s; if (code & 2) d += s >> 1; if (code & 1) d += s >> 2;
-  st.pred = Math.max(-32768, Math.min(32767, st.pred + ((code & 8) ? -d : d)));
-  st.idx = Math.max(0, Math.min(88, st.idx + IMA_DELTA[code & 15]));
-  return st.pred / 32768;
-}
-
 const SELF_LABEL = () => /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) ? 'This phone' : 'This browser';
-let streamOn = false, streamCtx = null, streamWS = null, streamNode = null, streamMeta = { permissionOK: true }, apList = [];
+let streamOn = false, streamCtx = null, streamWorker = null, streamNode = null, streamGain = null, streamSrcs = new Set();
+let localVol = Math.max(0, Math.min(100, +(localStorage.getItem('sonoris_local_vol') ?? 100) || 100)), localMute = false;
+let streamMeta = { permissionOK: true }, apList = [];
+function applyLocalStreamVol() {
+  if (!streamGain || !streamCtx) return;
+  const g = localMute ? 0 : Math.pow(Math.max(0, Math.min(100, localVol)) / 100, 1.5);
+  try { streamGain.gain.setTargetAtTime(g, streamCtx.currentTime, 0.015); } catch { streamGain.gain.value = g; }
+}
 const updateAirPlayBtn = () => {
   const sel = apList.find(d => d.selected);
   const label = streamOn ? SELF_LABEL() : (sel ? sel.name : 'Mac');
   const ol = $('#npoutlabel'); if (ol) ol.textContent = label;
   $('#npairplay')?.classList.toggle('on', streamOn || !!sel && sel.source === 'airplay');
 };
-const stopStream = (unmute = true) => {
+const stopStream = () => {
   streamOn = false;
+  for (const s of streamSrcs) { try { s.stop(); s.disconnect(); } catch {} }
+  streamSrcs.clear();
+  try { streamWorker?.postMessage({ t: 'stop' }); streamWorker?.terminate(); } catch {} streamWorker = null;
   try { streamNode?.disconnect(); } catch {} streamNode = null;
-  try { streamWS?.close(); } catch {} try { streamCtx?.close(); } catch {} streamWS = streamCtx = null;
+  try { streamGain?.disconnect(); } catch {} streamGain = null;
+  try { streamCtx?.close(); } catch {} streamCtx = null;
   const au = $('#liveaudio'); if (au) { au.pause(); au.srcObject = null; au.removeAttribute('src'); }
-  updateAirPlayBtn(); if (unmute && S.s.mute) control('mute', 0);
+  updateAirPlayBtn(); renderPlayer();
 };
 const STREAM_WORKLET_CODE = `class SonorisJitter extends AudioWorkletProcessor {
   constructor() {
     super();
     this.cap = 32768; this.mask = 32767;
     this.bufL = new Float32Array(32768); this.bufR = new Float32Array(32768);
-    this.wr = 0; this.rd = 0; this.primed = false; this.target = 4320;
+    this.wr = 0; this.rd = 0; this.primed = false; this.target = 6720;
     this.fade = 0; this.lastL = 0; this.lastR = 0; this.underruns = 0; this.tick = 0;
-    this.port.onmessage = e => {
-      const { l, r, tgt } = e.data; const n = l.length;
+    const onFrame = e => {
+      const { l, r, tgt } = e.data; if (!l) return;
+      const n = l.length;
       if (tgt) this.target = tgt;
       let fill = this.wr - Math.floor(this.rd);
       if (fill + n >= this.cap - 512) { this.rd = this.wr - this.target; }
       for (let i = 0; i < n; i++) { const idx = this.wr & this.mask; this.bufL[idx] = l[i]; this.bufR[idx] = r[i]; this.wr++; }
+    };
+    this.port.onmessage = e => {
+      if (e.data && e.data.t === 'port' && e.data.port) { e.data.port.onmessage = onFrame; return; }
+      onFrame(e);
     };
   }
   process(_, outputs) {
@@ -2410,20 +2441,82 @@ const STREAM_WORKLET_CODE = `class SonorisJitter extends AudioWorkletProcessor {
 }
 registerProcessor('sonoris-jitter', SonorisJitter);`;
 
+const STREAM_WORKER_CODE = `const IMA_STEP = [7,8,9,10,11,12,13,14,16,17,19,21,23,25,28,31,34,37,41,45,50,55,60,66,73,80,88,97,107,118,130,143,157,173,190,209,230,253,279,307,337,371,408,449,494,544,598,658,724,796,876,963,1060,1166,1282,1411,1552,1707,1878,2066,2272,2499,2749,3024,3327,3660,4026,4428,4871,5358,5894,6484,7132,7845,8630,9493,10442,11487,12635,13899,15289,16818,18500,20350,22385,24623,27086,29794,32767];
+const IMA_DELTA = [-1,-1,-1,-1,2,4,6,8,-1,-1,-1,-1,2,4,6,8];
+function imaDecode(code, st) {
+  const s = IMA_STEP[st.idx]; let d = s >> 3;
+  if (code & 4) d += s; if (code & 2) d += s >> 1; if (code & 1) d += s >> 2;
+  st.pred = Math.max(-32768, Math.min(32767, st.pred + ((code & 8) ? -d : d)));
+  st.idx = Math.max(0, Math.min(88, st.idx + IMA_DELTA[code & 15]));
+  return st.pred / 32768;
+}
+let ws = null, audioPort = null, coalesce = 0;
+let accL = null, accR = null, accLen = 0;
+self.onmessage = ev => {
+  const m = ev.data;
+  if (m.t === 'stop') { try { ws && ws.close(); } catch {} ws = null; return; }
+  if (m.t !== 'start') return;
+  audioPort = m.port || null; coalesce = m.coalesce || 0;
+  if (coalesce > 0) { accL = new Float32Array(coalesce); accR = new Float32Array(coalesce); accLen = 0; }
+  let lastSeq = -1, lastAt = 0, ewmaJit = 4, packetsRx = 0, seqGaps = 0;
+  const lSt = { pred: 0, idx: 0 }, rSt = { pred: 0, idx: 0 };
+  ws = new WebSocket(m.url);
+  ws.binaryType = 'arraybuffer';
+  ws.onmessage = e => {
+    if (!(e.data instanceof ArrayBuffer) || e.data.byteLength < 13) return;
+    const now = performance.now();
+    if (lastAt > 0) ewmaJit = ewmaJit * 0.92 + Math.min(80, Math.abs((now - lastAt) - 20)) * 0.08;
+    lastAt = now;
+    const tgtMs = Math.max(130, Math.min(260, Math.round(115 + ewmaJit * 4.5)));
+    packetsRx++;
+    const v = new DataView(e.data), seq = v.getUint32(0, true), frames = e.data.byteLength - 12;
+    lSt.pred = v.getInt16(4, true); lSt.idx = Math.min(88, v.getUint8(6));
+    rSt.pred = v.getInt16(8, true); rSt.idx = Math.min(88, v.getUint8(10));
+    const chL = new Float32Array(frames), chR = new Float32Array(frames);
+    const bytes = new Uint8Array(e.data, 12);
+    for (let i = 0; i < frames; i++) { const b = bytes[i]; chL[i] = imaDecode(b & 15, lSt); chR[i] = imaDecode(b >> 4, rSt); }
+    if (lastSeq >= 0 && seq !== ((lastSeq + 1) >>> 0)) {
+      seqGaps++;
+      const ramp = Math.min(120, frames);
+      for (let i = 0; i < ramp; i++) { const g = i / ramp; chL[i] *= g; chR[i] *= g; }
+    }
+    lastSeq = seq;
+    if (audioPort) {
+      audioPort.postMessage({ l: chL, r: chR, tgt: tgtMs * 48 }, [chL.buffer, chR.buffer]);
+      if ((packetsRx & 15) === 0 || packetsRx === 1) self.postMessage({ t: 'stats', packetsRx, seqGaps, jitterMs: +ewmaJit.toFixed(1), targetMs: tgtMs });
+    } else {
+      if (accLen + frames > accL.length) {
+        const nl = new Float32Array(accLen + frames), nr = new Float32Array(accLen + frames);
+        nl.set(accL.subarray(0, accLen)); nr.set(accR.subarray(0, accLen)); accL = nl; accR = nr;
+      }
+      accL.set(chL, accLen); accR.set(chR, accLen); accLen += frames;
+      if (accLen >= coalesce) {
+        const outL = accL.slice(0, accLen), outR = accR.slice(0, accLen);
+        accLen = 0;
+        self.postMessage({ t: 'chunk', l: outL, r: outR, tgt: tgtMs * 48, packetsRx, seqGaps, jitterMs: +ewmaJit.toFixed(1), targetMs: tgtMs }, [outL.buffer, outR.buffer]);
+      }
+    }
+  };
+  ws.onclose = () => self.postMessage({ t: 'closed' });
+  ws.onerror = () => { try { ws && ws.close(); } catch {} };
+};`;
+
 async function toggleStream() {
-  if (streamOn) { stopStream(true); loadAirPlay(); return toast('Switched back to Mac'); }
+  if (streamOn) { stopStream(); loadAirPlay(); return toast('Switched back to Mac'); }
   if (!streamMeta.permissionOK) { api('/api/stream', { method: 'POST', body: JSON.stringify({ requestPermission: true }) }).catch(() => {}); return toast('Allow Screen Recording on your Mac first'); }
   const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return toast('Web Audio unsupported');
   try {
     const ctx = new AC({ sampleRate: 48000, latencyHint: 'interactive' }); ctx.resume?.().catch(() => {});
+    const gain = ctx.createGain();
     const dest = ctx.createMediaStreamDestination(), au = $('#liveaudio');
+    gain.connect(dest);
     if (au) { au.srcObject = dest.stream; au.play?.().catch(() => {}); }
-    streamCtx = ctx; streamOn = true;
+    streamCtx = ctx; streamGain = gain; streamOn = true; applyLocalStreamVol();
 
-    const stStats = { packetsRx: 0, seqGaps: 0, underruns: 0, jitterMs: 0, targetMs: 90, fillMs: 0, mode: 'worklet' };
+    const stStats = { packetsRx: 0, seqGaps: 0, underruns: 0, jitterMs: 0, targetMs: 140, fillMs: 0, mode: 'worklet' };
     window.__sonorisStreamStats = stStats;
-    let pushFrame = null;
-    if (ctx.audioWorklet && window.isSecureContext) {
+    let workletPort = null, onChunk = null;
+    if (ctx.audioWorklet && window.isSecureContext && !window.__sonorisForceHTTPStream) {
       try {
         const blob = new Blob([STREAM_WORKLET_CODE], { type: 'application/javascript' });
         const url = URL.createObjectURL(blob);
@@ -2431,78 +2524,65 @@ async function toggleStream() {
         if (!streamOn || streamCtx !== ctx) return;
         const node = new AudioWorkletNode(ctx, 'sonoris-jitter', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2] });
         node.port.onmessage = ev => { stStats.underruns = ev.data.underruns; stStats.fillMs = ev.data.fillMs; };
-        node.connect(dest); streamNode = node;
-        pushFrame = (l, r, tgt) => node.port.postMessage({ l, r, tgt }, [l.buffer, r.buffer]);
+        const ch = new MessageChannel();
+        node.port.postMessage({ t: 'port', port: ch.port2 }, [ch.port2]);
+        workletPort = ch.port1;
+        node.connect(gain); streamNode = node;
       } catch {}
     }
-    if (!pushFrame) {
-      // Plain-HTTP LAN path (iOS Safari over Wi-Fi): identical 32768-frame adaptive ring buffer + resampling
-      stStats.mode = 'scriptProcessor';
-      const cap = 32768, mask = 32767, bufL = new Float32Array(cap), bufR = new Float32Array(cap);
-      let wr = 0, rd = 0, primed = false, fade = 0, lastL = 0, lastR = 0, target = 4320;
-      const sp = ctx.createScriptProcessor(1024, 0, 2);
-      sp.onaudioprocess = ev => {
-        const oL = ev.outputBuffer.getChannelData(0), oR = ev.outputBuffer.getChannelData(1), len = oL.length;
-        const fill = wr - rd;
-        stStats.fillMs = +(fill / 48).toFixed(1);
-        if (!primed) {
-          if (fill >= target) { primed = true; fade = 0; }
-          else { oL.fill(0); oR.fill(0); return; }
+    if (!workletPort) {
+      // Plain-HTTP LAN/Tailscale iOS Safari path: Worker decodes & coalesces 80ms chunks off-main-thread,
+      // then schedules onto CoreAudio's real-time C++ thread with 240-340ms lookahead (immune to UI stalls).
+      stStats.mode = 'coalescedBuffer';
+      let nextTime = 0, primed = false, needFade = true;
+      onChunk = (l, r, tgt) => {
+        const targetLead = Math.max(0.24, Math.min(0.36, (tgt / 48000) + 0.12));
+        const now = ctx.currentTime, n = l.length;
+        const buf = ctx.createBuffer(2, n, 48000);
+        const oL = buf.getChannelData(0), oR = buf.getChannelData(1);
+        oL.set(l); oR.set(r);
+        if (!primed) { primed = true; nextTime = now + targetLead; needFade = true; }
+        else if (nextTime < now + 0.015) { stStats.underruns++; nextTime = now + targetLead; needFade = true; }
+        else if (nextTime - now > targetLead + 0.25) { nextTime = now + targetLead; needFade = true; }
+        if (needFade) {
+          const ramp = Math.min(144, n);
+          for (let i = 0; i < ramp; i++) { const g = 0.5 - 0.5 * Math.cos(Math.PI * i / ramp); oL[i] *= g; oR[i] *= g; }
+          needFade = false;
         }
-        if (fill < len + 16) {
-          stStats.underruns++;
-          for (let i = 0; i < len; i++) { const g = Math.max(0, 1 - i / len); oL[i] = lastL * g; oR[i] = lastR * g; }
-          lastL = lastR = 0; primed = false; return;
-        }
-        const rate = Math.max(0.993, Math.min(1.007, 1.0 + (fill - target) * 0.0000016));
-        for (let i = 0; i < len; i++) {
-          const i0 = Math.floor(rd), frac = rd - i0, a = i0 & mask, b = (i0 + 1) & mask;
-          let sL = bufL[a] + (bufL[b] - bufL[a]) * frac, sR = bufR[a] + (bufR[b] - bufR[a]) * frac;
-          if (fade < 192) { const g = fade++ / 192; sL *= g; sR *= g; }
-          oL[i] = sL; oR[i] = sR; lastL = sL; lastR = sR; rd += rate;
-        }
-      };
-      sp.connect(dest); streamNode = sp;
-      pushFrame = (l, r, tgt) => {
-        if (tgt) target = tgt;
-        const n = l.length;
-        if ((wr - Math.floor(rd)) + n >= cap - 512) rd = wr - target;
-        for (let i = 0; i < n; i++) { const idx = wr & mask; bufL[idx] = l[i]; bufR[idx] = r[i]; wr++; }
+        const lead = nextTime - now;
+        stStats.fillMs = +(lead * 1000).toFixed(1);
+        const rate = Math.max(0.994, Math.min(1.006, 1.0 + (lead - targetLead) * 0.05));
+        const src = ctx.createBufferSource();
+        src.buffer = buf; src.playbackRate.value = rate; src.connect(gain);
+        streamSrcs.add(src);
+        src.onended = () => { streamSrcs.delete(src); try { src.disconnect(); } catch {} };
+        src.start(nextTime);
+        nextTime += (n / 48000) / rate;
       };
     }
 
-    const wsA = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws-audio?key=${encodeURIComponent(KEY)}`);
-    wsA.binaryType = 'arraybuffer'; streamWS = wsA;
-    let lastSeq = -1, lastAt = 0, ewmaJit = 4;
-    const lSt = { pred: 0, idx: 0 }, rSt = { pred: 0, idx: 0 };
-    wsA.onmessage = ev => {
-      if (!streamOn || !(ev.data instanceof ArrayBuffer) || ev.data.byteLength < 13) return;
-      const now = performance.now();
-      if (lastAt > 0) {
-        const dev = Math.abs((now - lastAt) - 20);
-        ewmaJit = ewmaJit * 0.92 + Math.min(80, dev) * 0.08;
+    const wsURL = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws-audio?key=${encodeURIComponent(KEY)}`;
+    const wBlob = new Blob([STREAM_WORKER_CODE], { type: 'application/javascript' });
+    const wURL = URL.createObjectURL(wBlob);
+    const worker = new Worker(wURL); URL.revokeObjectURL(wURL);
+    streamWorker = worker;
+    worker.onmessage = ev => {
+      if (!streamOn || streamWorker !== worker) return;
+      const m = ev.data;
+      if (m.t === 'stats') { stStats.packetsRx = m.packetsRx; stStats.seqGaps = m.seqGaps; stStats.jitterMs = m.jitterMs; stStats.targetMs = m.targetMs; }
+      else if (m.t === 'chunk') {
+        stStats.packetsRx = m.packetsRx; stStats.seqGaps = m.seqGaps; stStats.jitterMs = m.jitterMs; stStats.targetMs = m.targetMs;
+        onChunk?.(m.l, m.r, m.tgt);
+      } else if (m.t === 'closed') {
+        if (streamOn) { stopStream(); loadAirPlay(); toast('Audio stream closed'); }
       }
-      lastAt = now;
-      const tgtMs = Math.max(85, Math.min(200, Math.round(75 + ewmaJit * 3.2)));
-      stStats.packetsRx++; stStats.jitterMs = +ewmaJit.toFixed(1); stStats.targetMs = tgtMs;
-      const v = new DataView(ev.data), seq = v.getUint32(0, true), frames = ev.data.byteLength - 12;
-      lSt.pred = v.getInt16(4, true); lSt.idx = Math.min(88, v.getUint8(6));
-      rSt.pred = v.getInt16(8, true); rSt.idx = Math.min(88, v.getUint8(10));
-      const chL = new Float32Array(frames), chR = new Float32Array(frames);
-      const bytes = new Uint8Array(ev.data, 12);
-      for (let i = 0; i < frames; i++) { const b = bytes[i]; chL[i] = imaDecode(b & 15, lSt); chR[i] = imaDecode(b >> 4, rSt); }
-      if (lastSeq >= 0 && seq !== ((lastSeq + 1) >>> 0)) {
-        stStats.seqGaps++;
-        const ramp = Math.min(120, frames);
-        for (let i = 0; i < ramp; i++) { const g = i / ramp; chL[i] *= g; chR[i] *= g; }
-      }
-      lastSeq = seq;
-      pushFrame(chL, chR, tgtMs * 48);
     };
-    wsA.onclose = () => { if (streamOn) { stopStream(true); loadAirPlay(); toast('Audio stream closed'); } };
-    wsA.onerror = () => wsA.close();
-    updateAirPlayBtn(); control('mute', 1); loadAirPlay(); updateMediaSession(S.tr); toast('Streaming audio to this phone');
-  } catch { stopStream(false); toast('Could not start audio stream'); }
+    worker.onerror = () => { if (streamOn) { stopStream(); toast('Audio stream error'); } };
+    if (workletPort) worker.postMessage({ t: 'start', url: wsURL, port: workletPort }, [workletPort]);
+    else worker.postMessage({ t: 'start', url: wsURL, coalesce: 960 * 4 });
+
+    updateAirPlayBtn(); renderPlayer(); loadAirPlay(); updateMediaSession(S.tr); toast('Streaming to this phone (Mac muted)');
+  } catch { stopStream(); toast('Could not start audio stream'); }
 }
 const apIcon = k => (k || '').toLowerCase().includes('bluetooth') ? '<svg viewBox="0 0 24 24" width="18" height="18"><path d="M6.5 6.5l11 11L12 22V2l5.5 4.5-11 11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>' : (k || '').toLowerCase().includes('computer') || (k || '').toLowerCase().includes('speaker') ? '<svg viewBox="0 0 24 24" width="18" height="18"><rect x="3" y="4" width="18" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M2 20h20" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>' : svgIcon('i-ap', 18);
 function renderAP(list) {
@@ -2518,7 +2598,7 @@ function renderAP(list) {
 const onAPClick = (_, b) => {
   const closeIfModal = () => { if (apDlg.open) setTimeout(() => apDlg.close(), 180); };
   if (b.dataset.stream) { toggleStream(); closeIfModal(); return; }
-  if (streamOn) stopStream(true);
+  if (streamOn) stopStream();
   api('/api/airplay', { method: 'POST', body: JSON.stringify({ name: b.dataset.ap, selected: true, exclusive: true }) }).then(u => { renderAP(u); toast(`Output: ${b.dataset.ap}`); closeIfModal(); }).catch(() => toast('Could not switch output'));
 };
 on($('#airplaysettings'), 'click', '.ap-row', onAPClick); on($('#airplaymodalbody'), 'click', '.ap-row', onAPClick);
@@ -2537,7 +2617,14 @@ document.addEventListener('keydown', e => {
   if (e.code === 'Space') { e.preventDefault(); togglePlay(); }
   else if (e.key === 'ArrowRight') { e.preventDefault(); e.shiftKey && S.tr ? control('seek', Math.min(S.tr.d, S.s.pos + 10)) : skipTrack(1); }
   else if (e.key === 'ArrowLeft') { e.preventDefault(); e.shiftKey ? control('seek', Math.max(0, S.s.pos - 10)) : skipTrack(-1); }
-  else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { e.preventDefault(); const v = Math.max(0, Math.min(100, (S.s.vol || 0) + (e.key === 'ArrowUp' ? 5 : -5))); S.s.vol = v; S.s.mute = v === 0; volLock = Date.now() + 900; renderPlayer(); control('volume', v); }
+  else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+    e.preventDefault();
+    const cur = streamOn ? localVol : (S.s.vol || 0);
+    const v = Math.max(0, Math.min(100, cur + (e.key === 'ArrowUp' ? 5 : -5)));
+    volLock = Date.now() + 900;
+    if (streamOn) { localVol = v; localMute = v === 0; applyLocalStreamVol(); renderPlayer(); }
+    else { S.s.vol = v; S.s.mute = v === 0; renderPlayer(); control('volume', v); }
+  }
   else if (e.key === '/') { e.preventDefault(); nav.cat = nav.detail = nav.prev = null; activeTab = 'library'; $$('#tabbar button').forEach(b => b.classList.toggle('on', b.dataset.tab === 'library')); positionTabLens(1, true); showView($('#view-library')); syncMiniBar(); syncSidebar(); setSearchMode(true); runSearch(); setTimeout(() => $('#searchinput').focus(), 40); }
   else if (e.key === 'Escape') { if (!$('#sheet').hidden) closeSheet(); else if ($('#nowshell').classList.contains('focus')) setFocusMode(false); }
 });

@@ -323,7 +323,7 @@ struct MenuContent: View {
             }
         }
         .padding(14)
-        .frame(width: 320, height: 344)
+        .frame(width: 320, height: 378)
         .onAppear {
             if !ui.popoverInit {
                 ui.popoverInit = true
@@ -460,7 +460,7 @@ struct MenuContent: View {
     private var pairPane: some View {
         VStack(spacing: 10) {
             QRImage(string: core.activeURL)
-                .frame(width: 132, height: 132)
+                .frame(width: 124, height: 124)
                 .padding(7)
                 .background(.white, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .shadow(color: .black.opacity(0.08), radius: 4, y: 1)

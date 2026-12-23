@@ -332,6 +332,142 @@ final class MusicController: @unchecked Sendable {
             _ = try `as`.callHandler("playPlaylistTrack", args: [NSAppleEventDescriptor(string: sp), NSAppleEventDescriptor(string: sid)], inSource: Self.fastHandlersScript)
         }
     }
+
+    static let nativeQueuePlaylistName = "Sonoris Queue"
+
+    /// Syncs the queue into a real Music.app user playlist so Mac's Continue Playing queue
+    /// and native Apple Music AutoMix / Crossfade work natively across albums, artists, and edits.
+    func syncNativeQueue(trackIDs: [String], playNow: Bool) throws {
+        guard isRunning(), !trackIDs.isEmpty else { return }
+        let capped = Array(trackIDs.prefix(45)).map { $0.replacingOccurrences(of: "\"", with: "") }
+        let idList = capped.map { "\"\($0)\"" }.joined(separator: ", ")
+        let script: String
+        if playNow {
+            script = """
+            tell application "Music"
+                if not (exists user playlist "\(Self.nativeQueuePlaylistName)") then
+                    make new user playlist with properties {name:"\(Self.nativeQueuePlaylistName)"}
+                end if
+                set qp to user playlist "\(Self.nativeQueuePlaylistName)"
+                try
+                    delete every track of qp
+                end try
+                set lib to library playlist 1
+                repeat with tid in {\(idList)}
+                    try
+                        duplicate (first track of lib whose persistent ID is (tid as text)) to qp
+                    end try
+                end repeat
+                if (count of tracks of qp) > 0 then
+                    play track 1 of qp
+                end if
+            end tell
+            """
+        } else {
+            // Update upcoming tracks after the currently playing track without interrupting playback
+            script = """
+            tell application "Music"
+                if not (exists user playlist "\(Self.nativeQueuePlaylistName)") then return
+                set qp to user playlist "\(Self.nativeQueuePlaylistName)"
+                set curID to ""
+                try
+                    set curID to persistent ID of current track
+                end try
+                set n to count of tracks of qp
+                repeat with idx from n to 1 by -1
+                    try
+                        if (persistent ID of track idx of qp) is not curID then
+                            delete track idx of qp
+                        end if
+                    end try
+                end repeat
+                set lib to library playlist 1
+                repeat with tid in {\(idList)}
+                    if (tid as text) is not curID then
+                        try
+                            duplicate (first track of lib whose persistent ID is (tid as text)) to qp
+                        end try
+                    end if
+                end repeat
+            end tell
+            """
+        }
+        _ = try `as`.execute(script, priority: playNow, label: playNow ? "as.nativeQueuePlay" : "as.nativeQueueSync")
+    }
+
+    /// Reads the currently playing Music.app playlist so Sonoris mirrors queues started directly on the Mac.
+    func readActivePlaylistQueue() -> (label: String, playlistID: String, trackIDs: [String])? {
+        guard isRunning() else { return nil }
+        let script = """
+        use framework "Foundation"
+        tell application "Music"
+            try
+                set cp to current playlist
+                set pn to name of cp
+                set pid to persistent ID of cp
+                if pn is "Library" or pn is "Music" then return ""
+                set tids to persistent ID of tracks of cp
+                set dat to current application's NSJSONSerialization's dataWithJSONObject:{pn, pid, tids} options:0 |error|:(missing value)
+                return (current application's NSString's alloc()'s initWithData:dat encoding:(current application's NSUTF8StringEncoding)) as text
+            on error
+                return ""
+            end try
+        end tell
+        """
+        guard let d = try? `as`.executeBackground(script, cacheable: true, label: "as.readActiveQueue"),
+              let raw = d.stringValue, !raw.isEmpty,
+              let data = raw.data(using: .utf8),
+              let arr = try? JSONSerialization.jsonObject(with: data) as? [Any],
+              arr.count == 3,
+              let name = arr[0] as? String,
+              let pid = arr[1] as? String,
+              let tids = arr[2] as? [String], !tids.isEmpty else { return nil }
+        return (name == Self.nativeQueuePlaylistName ? "Up next" : name, pid, tids)
+    }
+
+    /// Toggles macOS Music.app's real native Song Transitions (AutoMix / Crossfade / Off) when Accessibility is granted.
+    func setNativeSongTransition(mode: String, seconds: Int) {
+        guard isRunning(), isAccessibilityTrusted(prompt: false) else { return }
+        let targetRadio = mode == "automix" ? "AutoMix" : "Crossfade"
+        let wantOn = mode != "off"
+        let script = """
+        tell application "System Events" to tell process "Music"
+            try
+                set opened to false
+                if not (exists window "General") and not (exists window "Playback") then
+                    keystroke "," using command down
+                    delay 0.35
+                    set opened to true
+                end if
+                set sw to first window whose name is in {"General", "Playback", "Restrictions", "Files", "Advanced"}
+                try
+                    click button "Playback" of toolbar 1 of sw
+                    delay 0.18
+                end try
+                repeat with cb in checkboxes of sw
+                    try
+                        if (name of cb) contains "Transition" or (name of cb) contains "Crossfade" then
+                            if ((value of cb) as boolean) is not \(wantOn) then click cb
+                            exit repeat
+                        end if
+                    end try
+                end repeat
+                if \(wantOn) then
+                    repeat with rb in radio buttons of radio groups of sw
+                        try
+                            if (name of rb) contains "\(targetRadio)" then
+                                click rb
+                                exit repeat
+                            end if
+                        end try
+                    end repeat
+                end if
+                if opened then click (first button of sw whose subrole is "AXCloseButton")
+            end try
+        end tell
+        """
+        _ = try? `as`.executeBackground(script, label: "as.nativeTransition")
+    }
     func openLocation(_ url: String) throws { try tell("open location \"\(url.replacingOccurrences(of: "\"", with: ""))\"") }
     func playStreamURL(_ url: String) throws { try openLocation(url) }
 
@@ -455,6 +591,7 @@ final class MusicController: @unchecked Sendable {
             }
             guard (pl.distinguishedKind == .kindNone || pl.distinguishedKind.rawValue == 52), !pl.items.isEmpty else { continue }
             let clean = pl.name.replacingOccurrences(of: "\u{200D}", with: "").replacingOccurrences(of: "\u{200B}", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if clean == Self.nativeQueuePlaylistName { continue }
             let tids = pl.items.filter { $0.mediaKind == .kindSong }.map { String(format: "%016llX", $0.persistentID.uint64Value) }.filter { tracks[$0] != nil }
             if !tids.isEmpty {
                 playlists.append(PlaylistMeta(i: pid, n: clean.isEmpty ? "Untitled Playlist" : pl.name, t: tids, s: pl.distinguishedKind.rawValue == 52, ca: customArt.contains(pid)))
