@@ -402,7 +402,7 @@ img { -webkit-user-drag: none; }
 .row.is-cur .art-slot::after { content: ""; position: absolute; inset: 0; background: rgba(0, 0, 0, .42); border-radius: inherit; pointer-events: none; }
 .row .art-slot .eqbars { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 2; }
 .row .art-slot .eqbars i { background: #fff; }
-.row img, .row .thumb, .mosaic { width: 46px; height: 46px; border-radius: 9px; flex: none; object-fit: cover; background: var(--surface); }
+.row img, .row .thumb, .mosaic { width: 46px; height: 46px; border-radius: 9px; flex: none; object-fit: cover; background: var(--pill); }
 :root[data-theme="dark"] .album-cell img, :root[data-theme="dark"] .h-card img, :root[data-theme="dark"] .np-artwrap img, :root[data-theme="dark"] .row img, :root[data-theme="dark"] .qrow img, :root[data-theme="dark"] .hero-art img { outline: .5px solid rgba(255, 255, 255, .10); outline-offset: -.5px; }
 .row[data-art] img, .row[data-sart] img { border-radius: 50%; }
 .mosaic, .mosaic-hero { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; gap: 1.5px; overflow: hidden; background: var(--bg); }
@@ -623,10 +623,10 @@ dialog.lg-dialog::backdrop { background: var(--scrim); -webkit-backdrop-filter: 
 .color-wheel-btn { position: relative; display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 12px 0 7px; border-radius: 9999px; background: var(--pill); font-size: 13.5px; font-weight: 600; cursor: pointer; }
 .color-wheel-btn input[type=color] { position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; cursor: pointer; }
 .color-wheel-ring { width: 20px; height: 20px; border-radius: 9999px; background: conic-gradient(#ff3b30, #ff9500, #ffcc00, #34c759, #00c7be, #007aff, #af52de, #ff2d55, #ff3b30); }
-.hex-input-wrap { display: inline-flex; align-items: center; gap: 3px; height: 34px; padding: 0 10px; border-radius: 9999px; background: var(--pill); border: 1px solid transparent; }
+.hex-input-wrap { display: inline-flex; align-items: center; gap: 3px; height: 34px; padding: 0 11px; border-radius: 9999px; background: var(--pill); border: 1px solid transparent; }
 .hex-input-wrap:focus-within { border-color: var(--accent); } .hex-input-wrap.invalid { border-color: var(--destructive); }
 .hex-hash { font-size: 13px; font-weight: 600; color: var(--sub); }
-#accenthex { width: 56px; border: 0; background: transparent; color: var(--label); font-family: ui-monospace, Menlo, monospace; font-size: 13px; font-weight: 600; text-transform: uppercase; }
+#accenthex { width: 6.4ch; border: 0; background: transparent; color: var(--label); font-family: ui-monospace, Menlo, monospace; font-size: 13px; font-weight: 600; text-transform: uppercase; }
 .tuner-head { display: flex; justify-content: space-between; align-items: center; width: 100%; }
 .tuner-val { font-size: 13px; font-weight: 600; color: var(--sub); font-variant-numeric: tabular-nums; }
 .dev-dot { width: 8px; height: 8px; border-radius: 9999px; background: var(--sub2); flex: none; }
@@ -689,11 +689,14 @@ dialog.lg-dialog::backdrop { background: var(--scrim); -webkit-backdrop-filter: 
   #view-eq .nav-row, #view-settings .nav-row,
   #view-eq .scroll > *, #view-settings .scroll > * { max-width: 680px; width: calc(100% - 36px); margin-left: auto; margin-right: auto; }
   #view-settings .sechead { padding: 18px 8px 6px; }
-  #view-eq .eq-section { padding-left: 0; padding-right: 0; }
+  #view-eq .eq-section { padding: 11px 0; }
   #view-eq .sechead { padding-left: 0; padding-right: 0; }
   #view-eq .eq-cats { flex-wrap: wrap; overflow-x: visible; -webkit-mask-image: none; mask-image: none; padding-left: 0; padding-right: 0; }
   #view-eq .flat-list, #view-settings .flat-list { margin-left: auto; margin-right: auto; }
-  #eqgraph { height: 156px; }
+  #eqgraph { height: 136px; margin-bottom: 10px; }
+  #view-eq .eq-pre { padding-bottom: 10px; }
+  #view-eq .eq-band .sl { height: 152px; }
+  #view-eq #eqbands-gl { height: 184px; }
   .accent-controls { flex-direction: row; align-items: center; justify-content: space-between; flex-wrap: wrap; }
   .detail-hero { display: flex; align-items: flex-end; gap: 28px; text-align: left; max-width: 960px; margin: 0 auto; padding: 12px 24px 20px; }
   .detail-hero .hero-art { width: 220px; flex: none; margin: 0; }

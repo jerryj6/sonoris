@@ -28,7 +28,7 @@ final class RelayServer: @unchecked Sendable {
                       "png":"image/png","svg":"image/svg+xml","webmanifest":"application/manifest+json","ico":"image/x-icon"][ext] ?? "application/octet-stream"
             let cc = name == "index.html" ? "no-cache" : "public, max-age=604800"
             let etag = "\"\(Gzip.fnv1aHex("\(name):\(raw.count):\(raw.prefix(64).base64EncodedString())"))\""
-            let gz = ["html","js","css","svg","webmanifest"].contains(ext) && raw.count > 512 ? Gzip.compress(raw) : nil
+            let gz = ["html","js","css","svg","webmanifest"].contains(ext) && raw.count > 512 ? Gzip.compressBest(raw) : nil
             fileCache[name] = CachedAsset(raw: raw, gzip: gz, etag: etag, contentType: ct, cacheControl: cc)
         }
     }
@@ -253,8 +253,8 @@ struct RelayWSHandler: WSMessageHandler {
             await core.hub.add(id, deviceID: deviceID, cont)
             if let d = deviceID, !d.isEmpty { await core.touchDevice(id: d, name: nil, userAgent: ua, ip: ip, pwa: pwa, online: true) }
             await core.wakePoll()
-            cont.yield(.text(core.helloJSON(libVer: await core.currentLibVer())))
-            cont.yield(.text(await core.stateJSON(includeQueue: true)))
+            // Single-frame initial hydration eliminates 4 startup HTTP round trips over WAN
+            cont.yield(.text(await core.initJSON()))
             for await msg in client {
                 if let d = deviceID, AuthCache.shared.isRevoked(d) { break }
                 guard case .text(let s) = msg, let data = s.data(using: .utf8),
@@ -280,7 +280,7 @@ struct RelayWSHandler: WSMessageHandler {
 struct AudioStreamWSHandler: WSMessageHandler {
     let demoMode: Bool
     func makeMessages(for client: AsyncStream<WSMessage>) async throws -> AsyncStream<WSMessage> {
-        let (out, cont) = AsyncStream<WSMessage>.makeStream(bufferingPolicy: .bufferingNewest(64))
+        let (out, cont) = AsyncStream<WSMessage>.makeStream(bufferingPolicy: .bufferingNewest(128))
         let sub = AudioStreamer.shared.subscribeADPCM(demoMode: demoMode)
         Task {
             let pump = Task { for await pkt in sub.stream { cont.yield(.data(pkt)) }; cont.finish() }

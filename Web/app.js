@@ -139,12 +139,26 @@ const LiquidGL = (() => {
 
     eqdeck: COMMON + `uniform vec2 size;uniform float xs[10],vals[10],press[10],vel[10];uniform float dark;uniform vec3 accent;
       const float HALF_R=77.5;
-      vec4 sc(vec2 q){
-        vec4 c=vec4(0.);
+      vec4 scGrid(vec2 q){
         float g0=1.-smoothstep(.35,1.0,abs(q.y));
         float g6=1.-smoothstep(.3,1.0,min(abs(q.y-HALF_R*.5),abs(q.y+HALF_R*.5)));
         float ga=max(g0*mix(.13,.16,dark),g6*mix(.055,.075,dark));
-        if(ga>0.)c=vec4(mix(vec3(.12),vec3(.92),dark),ga);
+        return ga>0.?vec4(mix(vec3(.12),vec3(.92),dark),ga):vec4(0.);}
+      vec4 scOne(vec2 q,float cx,float v){
+        vec4 c=scGrid(q);
+        float dx=q.x-cx;
+        if(abs(dx)>5.5)return c;
+        float rd=length(vec2(dx,max(abs(q.y)-HALF_R,0.)));
+        float tr=1.-smoothstep(1.85,2.75,rd);
+        if(tr<=0.)return c;
+        float py=(v-.5)*HALF_R*2.;
+        float lo=min(py,0.),hi=max(py,0.);
+        float segD=length(vec2(dx,max(lo-q.y,max(q.y-hi,0.))));
+        float fm=1.-smoothstep(1.9,2.85,segD);
+        vec3 railC=mix(vec3(.74,.74,.78),vec3(.29,.30,.34),dark);
+        return overC(vec4(mix(railC,accent,fm),tr*mix(mix(.52,.60,dark),.98,fm)),c);}
+      vec4 sc(vec2 q){
+        vec4 c=scGrid(q);
         vec3 railC=mix(vec3(.74,.74,.78),vec3(.29,.30,.34),dark);
         for(int i=0;i<10;i++){
           float dx=q.x-xs[i];
@@ -156,16 +170,15 @@ const LiquidGL = (() => {
           float lo=min(py,0.),hi=max(py,0.);
           float segD=length(vec2(dx,max(lo-q.y,max(q.y-hi,0.))));
           float fm=1.-smoothstep(1.9,2.85,segD);
-          vec3 rc=mix(railC,accent,fm);float ra=tr*mix(mix(.52,.60,dark),.98,fm);
-          c=overC(vec4(rc,ra),c);}
+          c=overC(vec4(mix(railC,accent,fm),tr*mix(mix(.52,.60,dark),.98,fm)),c);}
         return c;}
-      vec4 abSc(vec2 q,vec2 off){
-        if(dot(off,off)<1e-6)return sc(q);
+      vec4 abOne(vec2 q,vec2 off,float cx,float v){
+        if(dot(off,off)<1e-6)return scOne(q,cx,v);
         vec4 sum=vec4(0.);
-        for(int i=0;i<3;i++){float w=1.-float(i)*.33333334;vec4 t=sc(q+w*off);sum.r+=w*t.r*t.a;sum.g+=(1.-w)*t.g*t.a;sum.a+=t.a;}
-        for(int i=0;i<4;i++){float t0=float(i)*.33333334;vec4 t=sc(q-t0*off);sum.g+=(1.-t0)*t.g*t.a;sum.b+=t0*t.b*t.a;sum.a+=t.a;}
+        for(int i=0;i<3;i++){float w=1.-float(i)*.33333334;vec4 t=scOne(q+w*off,cx,v);sum.r+=w*t.r*t.a;sum.g+=(1.-w)*t.g*t.a;sum.a+=t.a;}
+        for(int i=0;i<4;i++){float t0=float(i)*.33333334;vec4 t=scOne(q-t0*off,cx,v);sum.g+=(1.-t0)*t.g*t.a;sum.b+=t0*t.b*t.a;sum.a+=t.a;}
         float a=sum.a*.14285715;vec3 rgb=clamp(sum.rgb*vec3(.5,.33333334,.5)/max(a,1e-4),0.,1.);return vec4(rgb,a);}
-      vec4 drawThumb(vec4 b,vec2 p,int idx,float cx,float v,float pr,float vl){
+      vec4 drawThumb(vec4 b,vec2 p,float cx,float v,float pr,float vl){
         float py=(v-.5)*HALF_R*2.;
         vec2 hs=mix(vec2(11.2,6.4),vec2(15.2,11.6),pr);
         float st=min(abs(vl)*2.8,3.6)*pr;hs+=vec2(-st*.24,st);float rad=min(hs.x,hs.y);
@@ -183,8 +196,8 @@ const LiquidGL = (() => {
             vec2 menis=vec2(0.,(ln.x*ln.x-.38)*(4.2*dirSign-vl*2.4))*pr;
             float inR=glassProf(ins,6.4,1./10.);float outR=glassProf(ins,-3.5,1./4.5);
             vec2 off=n*glassProf(ins,4.6,1./9.5)*pr;
-            vec4 ri=abSc(p-n*inR*pr-barrel-menis,off);
-            vec4 ro=sc(p-n*outR*pr-menis*.45);
+            vec4 ri=abOne(p-n*inR*pr-barrel-menis,off,cx,v);
+            vec4 ro=scOne(p-n*outR*pr-menis*.45,cx,v);
             vec4 ref=mix(ri,ro,smoothstep(3.2,0.,ins)*pr*.40);
             ref.rgb=lumaBoost(ref.rgb,.28*pr);
             vec3 gt=mix(vec3(.99,.995,1.),vec3(.88,.93,1.),dark);
@@ -201,9 +214,9 @@ const LiquidGL = (() => {
         return b;}
       void main(){vec2 p=(uv-.5)*size;vec4 b=sc(p);
         int topI=-1;float topP=0.;
-        for(int i=0;i<10;i++){if(press[i]>=.01){if(press[i]>=topP){topP=press[i];topI=i;}}else b=drawThumb(b,p,i,xs[i],vals[i],press[i],vel[i]);}
-        for(int i=0;i<10;i++){if(press[i]>=.01&&i!=topI)b=drawThumb(b,p,i,xs[i],vals[i],press[i],vel[i]);}
-        if(topI>=0){for(int i=0;i<10;i++){if(i==topI)b=drawThumb(b,p,i,xs[i],vals[i],press[i],vel[i]);}}
+        for(int i=0;i<10;i++){if(press[i]>=.01){if(press[i]>=topP){topP=press[i];topI=i;}}else b=drawThumb(b,p,xs[i],vals[i],press[i],vel[i]);}
+        for(int i=0;i<10;i++){if(press[i]>=.01&&i!=topI)b=drawThumb(b,p,xs[i],vals[i],press[i],vel[i]);}
+        if(topI>=0){for(int i=0;i<10;i++){if(i==topI)b=drawThumb(b,p,xs[i],vals[i],press[i],vel[i]);}}
         gl_FragColor=vec4(clamp(b.rgb,0.,1.)*clamp(b.a,0.,1.),clamp(b.a,0.,1.));}`,
 
     switch: COMMON + `uniform vec2 size;uniform float val,press,dark,vel;uniform vec3 accent;
@@ -354,9 +367,16 @@ const LiquidGL = (() => {
           b=overC(vec4(glass.rgb,cv*glass.a),b);}
         gl_FragColor=vec4(clamp(b.rgb,0.,1.)*clamp(b.a,0.,1.),clamp(b.a,0.,1.));}`,
   };
-  let glCanvas = null, gl = null, glLost = false, lastTickT = 0;
+  let glCanvas = null, gl = null, glVS = null, glLost = false, glArmed = false, lastTickT = 0;
   const progs = {}, widgets = new Set(), dirty = new Set();
   let raf = 0;
+  // Defer WebGL context creation past first paint so DOMContentLoaded & first frame are instant (< 30 ms)
+  const armGL = () => {
+    if (glArmed) return; glArmed = true;
+    for (const w of widgets) if (isVis(w)) { if (sizeCanvas(w)) { w.onResize?.(); kick(w); } }
+  };
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => requestAnimationFrame(armGL), { once: true });
+  else requestAnimationFrame(armGL);
 
   // Second-order damped spring solver (SwiftUI interactive spring feel)
   function stepSpring(st, target, stiffness = 420, damping = 28, dt = 1 / 60) {
@@ -369,29 +389,31 @@ const LiquidGL = (() => {
     return true;
   }
 
-  function compilePrograms() {
+  function initGLState() {
     if (!gl || gl.isContextLost()) return false;
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
-    const mk = (t, s, name) => {
-      const o = gl.createShader(t); gl.shaderSource(o, s); gl.compileShader(o);
-      if (!gl.getShaderParameter(o, gl.COMPILE_STATUS)) { console.error(`LiquidGL ${name} shader error:`, gl.getShaderInfoLog(o)); return null; }
-      return o;
-    };
-    const v = mk(gl.VERTEX_SHADER, VS, 'vs'); if (!v) return false;
+    const v = gl.createShader(gl.VERTEX_SHADER); gl.shaderSource(v, VS); gl.compileShader(v);
+    if (!gl.getShaderParameter(v, gl.COMPILE_STATUS)) return false;
+    glVS = v;
     const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1,1,-1,-1,1,1,1]), gl.STATIC_DRAW);
-    for (const [name, fs] of Object.entries(FS)) {
-      const f = mk(gl.FRAGMENT_SHADER, fs, name); if (!f) continue;
-      const p = gl.createProgram(); gl.attachShader(p, v); gl.attachShader(p, f); gl.linkProgram(p);
-      if (!gl.getProgramParameter(p, gl.LINK_STATUS)) { console.error(`LiquidGL ${name} link error:`, gl.getProgramInfoLog(p)); continue; }
-      const u = {};
-      const n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
-      for (let i = 0; i < n; i++) { const info = gl.getActiveUniform(p, i); u[info.name] = gl.getUniformLocation(p, info.name); }
-      progs[name] = { p, u, a: gl.getAttribLocation(p, 'a') };
-    }
     gl.enable(gl.SCISSOR_TEST);
     return true;
+  }
+
+  // Lazy per-shader compilation: never blocks boot compiling shaders for hidden tabs
+  function getProgram(name) {
+    if (progs[name]) return progs[name];
+    if (!ensureGL() || !glVS || !FS[name]) return null;
+    const f = gl.createShader(gl.FRAGMENT_SHADER); gl.shaderSource(f, FS[name]); gl.compileShader(f);
+    if (!gl.getShaderParameter(f, gl.COMPILE_STATUS)) { console.error(`LiquidGL ${name} shader error:`, gl.getShaderInfoLog(f)); return null; }
+    const p = gl.createProgram(); gl.attachShader(p, glVS); gl.attachShader(p, f); gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) { console.error(`LiquidGL ${name} link error:`, gl.getProgramInfoLog(p)); return null; }
+    const u = {};
+    const n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
+    for (let i = 0; i < n; i++) { const info = gl.getActiveUniform(p, i); u[info.name] = gl.getUniformLocation(p, info.name); }
+    return (progs[name] = { p, u, a: gl.getAttribLocation(p, 'a') });
   }
 
   function ensureGL() {
@@ -401,11 +423,12 @@ const LiquidGL = (() => {
     glCanvas.width = 512; glCanvas.height = 256;
     glCanvas.addEventListener('webglcontextlost', e => {
       e.preventDefault(); glLost = true;
+      for (const k of Object.keys(progs)) delete progs[k];
       for (const w of widgets) delete w.el.dataset.gl;
     });
     glCanvas.addEventListener('webglcontextrestored', () => {
       glLost = false;
-      if (compilePrograms()) {
+      if (initGLState()) {
         for (const w of widgets) {
           if (w.onContextRestored) w.onContextRestored();
           if (w.el.isConnected) { w.el.dataset.gl = 'true'; if (w.markDirty) w.markDirty(); kick(w); }
@@ -413,7 +436,7 @@ const LiquidGL = (() => {
       }
     });
     gl = glCanvas.getContext('webgl', { alpha: true, premultipliedAlpha: true, antialias: false, preserveDrawingBuffer: true, powerPreference: 'low-power' });
-    if (!gl || !compilePrograms()) { gl = null; return null; }
+    if (!gl || !initGLState()) { gl = null; return null; }
     return gl;
   }
 
@@ -433,7 +456,8 @@ const LiquidGL = (() => {
   }
 
   function render(target, progName, uniforms, fgTex = null) {
-    if (!gl || !progs[progName]) return;
+    const prog = getProgram(progName);
+    if (!gl || !prog) return;
     const pw = target.width, ph = target.height;
     if (pw < 2 || ph < 2) return;
     if (glCanvas.width < pw || glCanvas.height < ph) {
@@ -445,7 +469,7 @@ const LiquidGL = (() => {
     gl.scissor(0, 0, cw, ch);
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT);
-    const { p, u, a } = progs[progName];
+    const { p, u, a } = prog;
     gl.useProgram(p);
     gl.enableVertexAttribArray(a);
     gl.vertexAttribPointer(a, 2, gl.FLOAT, false, 0, 0);
@@ -462,21 +486,26 @@ const LiquidGL = (() => {
     if (ctx) { ctx.clearRect(0, 0, pw, ph); ctx.drawImage(glCanvas, 0, glCanvas.height - ch, cw, ch, 0, 0, pw, ph); }
   }
 
+  const isVis = w => w?.el?.isConnected && w.el.offsetWidth > 0 && w.el.offsetHeight > 0;
   function prune() {
     for (const w of widgets) if (!w.el.isConnected) { w.ro?.disconnect(); w.tex && gl?.deleteTexture(w.tex); widgets.delete(w); dirty.delete(w); }
   }
   function tick(now) {
     raf = 0; prune();
-    if (!gl || glLost || gl.isContextLost()) return;
+    if (!glArmed || !gl || glLost || gl.isContextLost()) return;
     const dt = lastTickT ? Math.min(0.033, Math.max(0.004, (now - lastTickT) / 1000)) : 1 / 60;
     lastTickT = now;
     const list = [...dirty]; dirty.clear();
-    for (const w of list) if (w.draw(dt)) dirty.add(w);
+    for (const w of list) if (isVis(w)) {
+      if (!w.el.dataset.gl) w.el.dataset.gl = 'true';
+      if (w.draw(dt)) dirty.add(w);
+    }
     if (dirty.size) raf = requestAnimationFrame(tick);
     else lastTickT = 0;
   }
-  function kick(w) { if (!gl || glLost || !w) return; dirty.add(w); if (!raf) raf = requestAnimationFrame(tick); }
+  function kick(w) { if (!glArmed || !w || glLost || !isVis(w)) return; if (!gl && !ensureGL()) return; dirty.add(w); if (!raf) raf = requestAnimationFrame(tick); }
   function sizeCanvas(w) {
+    if (!isVis(w)) return false;
     const r = w.canvas.getBoundingClientRect();
     const dpr = Math.min(devicePixelRatio || 1, 3);
     w.width = r.width; w.height = r.height; w.dpr = dpr;
@@ -486,21 +515,20 @@ const LiquidGL = (() => {
     return true;
   }
   function register(w) {
-    if (!ensureGL() || !progs[w.prog]) return null;
-    w.el.dataset.gl = 'true';
-    w.ro = new ResizeObserver(() => { if (sizeCanvas(w)) { w.onResize?.(); kick(w); } });
+    if (!FS[w.prog]) return null;
+    w.ro = new ResizeObserver(() => { if (glArmed && sizeCanvas(w)) { w.onResize?.(); kick(w); } });
     w.ro.observe(w.el); w.ro.observe(w.canvas);
     widgets.add(w);
-    if (sizeCanvas(w)) { w.onResize?.(); kick(w); }
+    if (glArmed) requestAnimationFrame(() => { if (sizeCanvas(w)) { w.onResize?.(); kick(w); } });
     return w;
   }
   return {
     register, render, kick, makeTex, uploadTex, stepSpring,
     ensureHealthy() {
-      if (!gl || glLost || gl.isContextLost()) { for (const w of widgets) delete w.el.dataset.gl; return; }
-      for (const w of widgets) if (w.el.isConnected) { w.el.dataset.gl = 'true'; if (sizeCanvas(w)) { w.onResize?.(); if (w.markDirty) w.markDirty(); kick(w); } }
+      if (glLost || (gl && gl.isContextLost())) { for (const w of widgets) delete w.el.dataset.gl; return; }
+      for (const w of widgets) if (isVis(w)) { w.el.dataset.gl = 'true'; if (sizeCanvas(w)) { w.onResize?.(); if (w.markDirty) w.markDirty(); kick(w); } }
     },
-    kickAll(dirtyTex = false) { prune(); for (const w of widgets) { if (dirtyTex && w.markDirty) w.markDirty(); kick(w); } },
+    kickAll(dirtyTex = false) { prune(); for (const w of widgets) if (isVis(w)) { if (dirtyTex && w.markDirty) w.markDirty(); kick(w); } },
     resizeAll() { prune(); for (const w of widgets) if (sizeCanvas(w)) { w.onResize?.(); if (w.markDirty) w.markDirty(); kick(w); } },
   };
 })();
@@ -650,18 +678,20 @@ const segWidgets = new Map();
 function mountSeg(segEl, onSelect) {
   const canvas = segEl?.querySelector('canvas.seg-gl'); if (!canvas) return null;
   const fgCanvas = document.createElement('canvas');
-  let tex = LiquidGL.makeTex();
+  let tex = null;
   const btns = () => [...segEl.querySelectorAll('button')];
   const rectOf = b => b && b.offsetWidth ? [b.offsetLeft, b.offsetWidth] : null;
   const activeRect = () => rectOf(btns().find(b => b.classList.contains('on')) || btns()[0]);
   const w = {
-    el: segEl, canvas, prog: 'seg', tex, width: 1, height: 1, dpr: 2, texDirty: true,
+    el: segEl, canvas, prog: 'seg', tex: null, width: 1, height: 1, dpr: 2, texDirty: true,
     tx: 2, tw: 48, stX: { v: 2, vel: 0 }, stW: { v: 48, vel: 0 }, stPr: { v: 0, vel: 0 }, dragging: false, inited: false,
     markDirty() { this.texDirty = true; },
-    onContextRestored() { tex = LiquidGL.makeTex(); this.tex = tex; this.texDirty = true; },
+    onContextRestored() { tex = null; this.tex = null; this.texDirty = true; },
     paintFG() {
       const pw = this.canvas.width, ph = this.canvas.height, dpr = this.dpr || 2;
       if (pw < 2 || ph < 2) return;
+      if (!tex) { tex = LiquidGL.makeTex(); this.tex = tex; }
+      if (!tex) return;
       if (fgCanvas.width !== pw || fgCanvas.height !== ph) { fgCanvas.width = pw; fgCanvas.height = ph; }
       const c = fgCanvas.getContext('2d'); c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, this.width, this.height);
       const dark = isDark(), subC = dark ? 'rgba(245,245,247,.66)' : 'rgba(17,17,20,.64)', lblC = dark ? '#f5f5f7' : '#111114';
@@ -751,15 +781,17 @@ let tabBarGL = null;
 function mountTabBar(barEl) {
   const canvas = barEl?.querySelector('#tabbar-gl'); if (!canvas) return null;
   const fgCanvas = document.createElement('canvas');
-  let tex = LiquidGL.makeTex();
+  let tex = null;
   const w = {
-    el: barEl, canvas, prog: 'tabbar', tex, width: 1, height: 1, dpr: 2, texDirty: true,
+    el: barEl, canvas, prog: 'tabbar', tex: null, width: 1, height: 1, dpr: 2, texDirty: true,
     tx: 4, tw: 85, stX: { v: 4, vel: 0 }, stW: { v: 85, vel: 0 }, stPr: { v: 0, vel: 0 }, dragging: false, inited: false,
     markDirty() { this.texDirty = true; },
-    onContextRestored() { tex = LiquidGL.makeTex(); this.tex = tex; this.texDirty = true; },
+    onContextRestored() { tex = null; this.tex = null; this.texDirty = true; },
     paintFG() {
       const pw = this.canvas.width, ph = this.canvas.height, dpr = this.dpr || 2;
       if (pw < 2 || ph < 2) return;
+      if (!tex) { tex = LiquidGL.makeTex(); this.tex = tex; }
+      if (!tex) return;
       if (fgCanvas.width !== pw || fgCanvas.height !== ph) { fgCanvas.width = pw; fgCanvas.height = ph; }
       const c = fgCanvas.getContext('2d'); c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, this.width, this.height);
       const dark = isDark(), offC = dark ? 'rgba(245,245,247,.72)' : 'rgba(17,17,20,.68)', onC = normHex(accentPref) || '#E83B4A';
@@ -801,14 +833,16 @@ let orbGL = null;
 function mountOrb(btnEl) {
   const canvas = btnEl?.querySelector('canvas.np-play-gl'); if (!canvas) return null;
   const fgCanvas = document.createElement('canvas');
-  let tex = LiquidGL.makeTex();
+  let tex = null;
   const w = {
-    el: btnEl, canvas, prog: 'orb', tex, width: 92, height: 92, dpr: 2, texDirty: true, stPr: { v: 0, vel: 0 }, dragging: false,
+    el: btnEl, canvas, prog: 'orb', tex: null, width: 92, height: 92, dpr: 2, texDirty: true, stPr: { v: 0, vel: 0 }, dragging: false,
     markDirty() { this.texDirty = true; },
-    onContextRestored() { tex = LiquidGL.makeTex(); this.tex = tex; this.texDirty = true; },
+    onContextRestored() { tex = null; this.tex = null; this.texDirty = true; },
     paintFG() {
       const pw = this.canvas.width, ph = this.canvas.height, dpr = this.dpr || 2;
       if (pw < 2 || ph < 2) return;
+      if (!tex) { tex = LiquidGL.makeTex(); this.tex = tex; }
+      if (!tex) return;
       if (fgCanvas.width !== pw || fgCanvas.height !== ph) { fgCanvas.width = pw; fgCanvas.height = ph; }
       const c = fgCanvas.getContext('2d'); c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, this.width, this.height);
       const pl = S.s.state === 'playing';
@@ -998,16 +1032,29 @@ function connect() {
   ws.onmessage = e => {
     if (typeof e.data !== 'string') return;
     let m; try { m = JSON.parse(e.data); } catch { return; }
-    if (m.t === 'hello') { if (!lib.loaded || m.libVer !== lib.ver) loadLibrary(false, m.libVer); }
-    else if (m.t === 'state') onState(m);
+    if (m.t === 'init') {
+      if (m.stream) streamMeta = m.stream;
+      if (Array.isArray(m.airplay)) renderAP(m.airplay);
+      if (m.eq) {
+        const cachedProfs = loadCachedEQProfiles(m.eqVer);
+        eqState = { ...m.eq, profiles: eqState?.profiles?.length ? eqState.profiles : (cachedProfs || []) };
+        if (m.eqVer) eqState.eqVer = m.eqVer;
+        if (!$('#view-eq').hidden) renderEQ();
+      }
+      if (m.state) onState(m.state);
+      if (!lib.loaded || (m.libVer && m.libVer !== lib.ver)) loadLibrary(false, m.libVer);
+      saveBootSnapshot();
+    } else if (m.t === 'hello') { if (!lib.loaded || m.libVer !== lib.ver) loadLibrary(false, m.libVer); }
+    else if (m.t === 'state') { onState(m); saveBootSnapshot(); }
     else if (m.t === 'library') { if (m.ver !== lib.ver) loadLibrary(false, m.ver); }
     else if (m.t === 'eq' && m.eq) {
       eqState = eqState ? { ...eqState, ...m.eq, profiles: eqState.profiles || m.eq.profiles || [] } : m.eq;
       if (!$('#view-eq').hidden) renderEQ();
+      saveBootSnapshot();
     } else if (m.t === 'devices') {
       if (!$('#view-settings').hidden) loadDevices();
     } else if (m.t === 'revoked') {
-      localStorage.removeItem('sonoris_key'); KEY = '';
+      localStorage.removeItem('sonoris_key'); localStorage.removeItem('sonoris_boot_v1'); KEY = '';
       history.replaceState(null, '', location.pathname);
       showAuth('This device was removed from Sonoris.');
     }
@@ -1028,6 +1075,7 @@ document.addEventListener('visibilitychange', () => {
 });
 addEventListener('online', () => { if (KEY && !wsOpen) { backoff = 300; connect(); } });
 addEventListener('blur', () => dragging.clear());
+addEventListener('pagehide', () => { if (ws) { ws.onclose = ws.onerror = null; try { ws.close(); } catch {} } });
 $('#connbar').onclick = () => { if (!wsOpen && (!ws || ws.readyState > 1)) { backoff = 450; $('#conntext').textContent = 'Connecting…'; connect(); } };
 
 /* ============ State Rendering ============ */
@@ -1073,8 +1121,24 @@ function extractChroma(img) {
       rs.setProperty('--art-rgb', `${cr},${cg},${cb}`);
       artRGB = [cr / 255, cg / 255, cb / 255];
     } else { rs.removeProperty('--art-rgb'); artRGB = accentNorm.slice(); }
-    LiquidGL.kickAll();
+    if (orbGL) LiquidGL.kick(orbGL);
+    if (tabBarGL) LiquidGL.kick(tabBarGL);
   } catch { document.documentElement.style.removeProperty('--art-rgb'); artRGB = accentNorm.slice(); }
+}
+
+let prewarmedArt = new Set();
+function prewarmNextCovers() {
+  if (!S.q?.active || !S.q.ids?.length) return;
+  for (let off = 1; off <= 2; off++) {
+    const k = S.q.ids[S.q.index + off];
+    if (!k || k.startsWith('cat|')) continue;
+    const [pl, id] = splitK(k);
+    const url = artURL(pl, id, 600);
+    if (prewarmedArt.has(url)) continue;
+    if (prewarmedArt.size > 40) prewarmedArt.clear();
+    prewarmedArt.add(url);
+    const im = new Image(); im.decoding = 'async'; im.src = url;
+  }
 }
 
 function onTrackChange() {
@@ -1085,16 +1149,19 @@ function onTrackChange() {
     document.documentElement.style.removeProperty('--art-rgb'); return updateMediaSession(null);
   }
   const url = artURL(t.pl, t.id, 600), key = tkeyOf(t);
-  art.style.visibility = 'hidden';
+  // Keep previous artwork visible until the new cover finishes decoding (zero blank grey flicker)
   const im = new Image();
+  im.decoding = 'async';
   im.onload = () => {
     if (tkeyOf(S.tr) !== key) return;
     resetImg(art); art.src = url; art.style.visibility = 'visible'; extractChroma(im);
   };
   im.onerror = () => { if (tkeyOf(S.tr) === key) art.style.visibility = 'hidden'; };
   im.src = url;
+  if (im.complete && im.naturalWidth > 0) { resetImg(art); art.src = url; art.style.visibility = 'visible'; extractChroma(im); }
   resetImg($('#miniart')); $('#miniart').src = artURL(t.pl, t.id, 96);
   updateMediaSession(t);
+  prewarmNextCovers();
 }
 
 function updateMediaSession(t) {
@@ -1180,7 +1247,8 @@ function markPlayingRows(force = false) {
   if (!force && sig === lastCurSig) return; lastCurSig = sig;
   for (const r of activeRows) { r.classList.remove('is-cur'); r.querySelector('.rt')?.classList.remove('playing'); r.querySelector('.eqbars')?.classList.remove('on', 'live'); }
   activeRows = []; if (!curID) return;
-  $$(`.row[data-tid="${CSS.escape(curID)}"]`).forEach(r => { r.classList.add('is-cur'); r.querySelector('.rt')?.classList.add('playing'); const b = r.querySelector('.eqbars'); if (b) { b.classList.add('on'); b.classList.toggle('live', playing); } activeRows.push(r); });
+  const root = activeViewEl || document;
+  root.querySelectorAll(`.row[data-tid="${CSS.escape(curID)}"]`).forEach(r => { r.classList.add('is-cur'); r.querySelector('.rt')?.classList.add('playing'); const b = r.querySelector('.eqbars'); if (b) { b.classList.add('on'); b.classList.toggle('live', playing); } activeRows.push(r); });
 }
 
 /* ============ Controls ============ */
@@ -1203,17 +1271,39 @@ const playKey = (key, ids, label, ctx = null, catalog = null) => {
 const togglePlay = () => { playLock = Date.now() + 1100; S.s.state = S.s.state === 'playing' ? 'paused' : 'playing'; renderPlayIcons(); control('playpause'); };
 const toggleShuffle = () => { S.s.shuffle = !S.s.shuffle; renderPlayer(); control('shuffle', S.s.shuffle ? 1 : 0); };
 const toggleRepeat = () => { S.s.repeat = { off: 'all', all: 'one', one: 'off' }[S.s.repeat] ?? 'off'; renderPlayer(); control('repeat', { off: 0, one: 1, all: 2 }[S.s.repeat]); };
+function skipTrack(dir) {
+  if (dir < 0 && S.s.pos > 3.5) {
+    S.s.pos = 0; seekLock = Date.now() + 1200; renderSeek();
+    return control('previous');
+  }
+  if (S.q?.active && S.q.ids?.length > 1) {
+    const nextIdx = dir > 0
+      ? (S.q.index + 1 < S.q.ids.length ? S.q.index + 1 : (S.s.repeat === 'all' ? 0 : -1))
+      : (S.q.index > 0 ? S.q.index - 1 : -1);
+    if (nextIdx >= 0) {
+      const k = S.q.ids[nextIdx], m = meta(k);
+      if (m) {
+        const [pl, id] = splitK(k);
+        S.q.index = nextIdx;
+        S.tr = { id, pl, n: m.n, a: m.a || '', al: m.al || '', aa: m.aa || '', d: m.d || 0, g: m.g || '', fav: !!m.fav };
+        S.s.pos = 0; seekLock = Date.now() + 1400; trackLock = Date.now() + 3000;
+        lastTrackKey = k; onTrackChange(); renderPlayer(); renderQueue(true);
+      }
+    }
+  }
+  control(dir > 0 ? 'next' : 'previous');
+}
 
 $('#minipp').onclick = e => { e.stopPropagation(); togglePlay(); };
-$('#mininext').onclick = e => { e.stopPropagation(); control('next'); };
+$('#mininext').onclick = e => { e.stopPropagation(); skipTrack(1); };
 $('#minibar').onclick = () => {
   const mb = $('#minibar');
   mb.classList.add('mini-expanding');
   setTimeout(() => { switchTab('now', 'rise'); mb.classList.remove('mini-expanding'); }, 75);
 };
 $('#nppp').onclick = togglePlay;
-$('#npnext').onclick = () => control('next');
-$('#npprev').onclick = () => control('previous');
+$('#npnext').onclick = () => skipTrack(1);
+$('#npprev').onclick = () => skipTrack(-1);
 $('#npshuffle').onclick = toggleShuffle;
 $('#nprepeat').onclick = toggleRepeat;
 $('#npfav').onclick = () => { if (!S.tr) return; S.tr.fav = !S.tr.fav; $('#npfav').innerHTML = IC.heart(S.tr.fav); $('#npfav').classList.toggle('on', S.tr.fav); control('favorite', S.tr.fav ? 1 : 0); };
@@ -1365,7 +1455,7 @@ let heroSwiped = false;
       hero.style.transition = 'transform .16s ease-in, opacity .14s ease-in';
       hero.style.transform = `translate3d(${dir * 64}px, 0, 0)`;
       hero.style.opacity = '0';
-      control(dir < 0 ? 'next' : 'previous');
+      skipTrack(dir < 0 ? 1 : -1);
       setTimeout(() => {
         hero.style.transition = 'none';
         hero.style.transform = `translate3d(${-dir * 38}px, 0, 0)`;
@@ -1631,10 +1721,11 @@ const TABS = ['now', 'library', 'eq', 'settings'];
 const TAB_META = [['now', 'Now', 'i-now'], ['library', 'Library', 'i-lib'], ['eq', 'EQ', 'i-eq'], ['settings', 'Settings', 'i-gear']];
 let activeTab = 'now', nav = { cat: null, detail: null, prev: null };
 
+const BRAND_SVG = `<svg class="sb-icon" viewBox="0 0 64 64" aria-hidden="true"><defs><linearGradient id="sblg" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#18181f"/><stop offset="100%" stop-color="#0a0a0f"/></linearGradient><radialGradient id="sbrg" cx="50%" cy="62%" r="55%"><stop offset="0%" stop-color="#e83b4a" stop-opacity=".55"/><stop offset="100%" stop-color="#e83b4a" stop-opacity="0"/></radialGradient></defs><rect width="64" height="64" rx="15" fill="url(#sblg)"/><rect width="64" height="64" rx="15" fill="url(#sbrg)"/><g fill="#fff"><rect x="13" y="25" width="5" height="14" rx="2.5" opacity=".78"/><rect x="21" y="18" width="5" height="28" rx="2.5" opacity=".92"/><rect x="29.5" y="13" width="5" height="38" rx="2.5"/><rect x="38" y="18" width="5" height="28" rx="2.5" opacity=".92"/><rect x="46" y="25" width="5" height="14" rx="2.5" opacity=".78"/></g></svg>`;
 function buildChrome() {
   $('#tabbar').innerHTML = `<canvas id="tabbar-gl" class="liquid-gl" aria-hidden="true"></canvas><div id="tab-lens"></div>` + TAB_META.map(([id, lab, ic], i) => `<button type="button" role="tab" aria-selected="${i === 0}" data-tab="${id}" class="${i === 0 ? 'on' : ''}">${svgIcon(ic, 21)}<span>${lab}</span></button>`).join('');
   mountTabBar($('#tabbar'));
-  $('#sidebar').innerHTML = `<div class="sb-brand"><img src="/icon-192.png" alt="Sonoris" class="sb-icon"><div><div class="sb-name">Sonoris</div><div class="sb-status" id="sbstatus">Connecting…</div></div></div>`
+  $('#sidebar').innerHTML = `<div class="sb-brand">${BRAND_SVG}<div><div class="sb-name">Sonoris</div><div class="sb-status" id="sbstatus">Connecting…</div></div></div>`
     + `<div class="sb-group">${TAB_META.map(([id, lab, ic], i) => `<button type="button" class="sb-item ${i === 0 ? 'on' : ''}" data-nav="${id}"><span class="sb-ic">${svgIcon(ic, 18)}</span><span>${id === 'eq' ? 'Equalizer' : (id === 'settings' ? 'Settings' : lab)}</span></button>`).join('')}</div>`
     + `<div class="sb-sep"></div><div class="sb-label">Browse</div><div class="sb-group">${CATS.map(c => `<button type="button" class="sb-item" data-cat="${c.id}"><span>${c.label}</span></button>`).join('')}</div>`;
   new ResizeObserver(() => positionTabLens(TABS.indexOf(activeTab), false)).observe($('#tabbar'));
@@ -1820,21 +1911,32 @@ function buildLibIndex() {
   libIdx = { all: all.map(id => `library|${id}`), lib: inLib.map(id => `library|${id}`), albumsLib, albumsAll, artistsLib: grpArt(inLib), artistsAll: grpArt(all), recent: albumsLib.filter(a => a.da > 0).sort((a, b) => b.da - a.da).slice(0, 8), byNameArtist: byNA, byName: byN };
 }
 
+let libFetching = false;
+function hydrateCachedLibrary() {
+  if (lib.loaded) return true;
+  try {
+    const c = JSON.parse(localStorage.getItem('sonoris_lib_v2') || 'null');
+    if (c?.tracks) {
+      Object.assign(lib, { tracks: c.tracks, library: c.library || [], playlists: c.playlists || [], ver: c.ver || '', loaded: true });
+      buildLibIndex(); renderHome(); return true;
+    }
+  } catch {}
+  return false;
+}
 async function loadLibrary(force = false, knownVer = '') {
-  if (!lib.loaded) {
-    try {
-      const c = JSON.parse(localStorage.getItem('sonoris_lib_v2') || 'null');
-      if (c?.tracks) { Object.assign(lib, { tracks: c.tracks, library: c.library || [], playlists: c.playlists || [], ver: c.ver || '', loaded: true }); buildLibIndex(); renderHome(); }
-      else $('#libsections').innerHTML = `<div class="album-grid">${'<div class="album-cell"><div class="skel-art"></div><div class="skel-line w70"></div><div class="skel-line w45"></div></div>'.repeat(4)}</div>`;
-    } catch {}
+  if (!hydrateCachedLibrary()) {
+    $('#libsections').innerHTML = `<div class="album-grid">${'<div class="album-cell"><div class="skel-art"></div><div class="skel-line w70"></div><div class="skel-line w45"></div></div>'.repeat(4)}</div>`;
   }
   if (!force && knownVer && lib.loaded && lib.ver === knownVer) return;
+  if (libFetching && !force) return;
+  libFetching = true;
   try {
     const d = await api('/api/library' + (force ? '?r=1' : ''));
     Object.assign(lib, { tracks: d.tracks || {}, library: d.library || [], playlists: d.playlists || [], ver: d.ver || knownVer, loaded: true });
     buildLibIndex();
     try { if (Object.keys(lib.tracks).length < 5000) localStorage.setItem('sonoris_lib_v2', JSON.stringify(d)); } catch {}
   } catch (e) { if (!lib.loaded && e?.message !== '401') toast('Could not load library'); }
+  finally { libFetching = false; }
   renderHome(); if (nav.cat) renderCat(nav.cat); if (!$('#view-settings').hidden) renderSettings();
 }
 $('#setrefreshlib').onclick = () => { toast('Syncing library…'); loadLibrary(true); };
@@ -2049,7 +2151,26 @@ const eqSend = (obj, force = false) => {
   if (wsCmd('eq', obj)) return;
   api('/api/eq', { method: 'POST', body: JSON.stringify(obj) }).then(d => { eqState = d; renderEQ(); }).catch(() => toast('EQ update failed'));
 };
-async function loadEQ() { try { eqState = await api('/api/eq'); renderEQ(); } catch {} }
+function loadCachedEQProfiles(ver = 'v42') {
+  try {
+    const c = JSON.parse(localStorage.getItem('sonoris_eq_profs_v1') || 'null');
+    if (c && c.ver === ver && Array.isArray(c.profiles) && c.profiles.length) return c.profiles;
+  } catch {}
+  return null;
+}
+async function loadEQ() {
+  if (eqState?.profiles?.length) { renderEQ(); return; }
+  const cached = loadCachedEQProfiles(eqState?.eqVer || 'v42');
+  if (cached && eqState) { eqState.profiles = cached; renderEQ(); return; }
+  try {
+    const d = await api('/api/eq');
+    eqState = d;
+    if (Array.isArray(d.profiles) && d.profiles.length) {
+      try { localStorage.setItem('sonoris_eq_profs_v1', JSON.stringify({ ver: 'v42', profiles: d.profiles })); } catch {}
+    }
+    renderEQ();
+  } catch {}
+}
 let eqGraphRO = null;
 function renderEQGraph(bands) {
   const svg = $('#eqgraph'); if (!svg || !bands?.length) return;
@@ -2245,14 +2366,15 @@ const stopStream = (unmute = true) => {
 const STREAM_WORKLET_CODE = `class SonorisJitter extends AudioWorkletProcessor {
   constructor() {
     super();
-    this.cap = 16384; this.mask = 16383;
-    this.bufL = new Float32Array(16384); this.bufR = new Float32Array(16384);
+    this.cap = 32768; this.mask = 32767;
+    this.bufL = new Float32Array(32768); this.bufR = new Float32Array(32768);
     this.wr = 0; this.rd = 0; this.primed = false; this.target = 4320;
-    this.fade = 0; this.lastL = 0; this.lastR = 0;
+    this.fade = 0; this.lastL = 0; this.lastR = 0; this.underruns = 0; this.tick = 0;
     this.port.onmessage = e => {
-      const { l, r } = e.data; const n = l.length;
+      const { l, r, tgt } = e.data; const n = l.length;
+      if (tgt) this.target = tgt;
       let fill = this.wr - Math.floor(this.rd);
-      if (fill + n >= this.cap - 256) { this.rd = this.wr - this.target; }
+      if (fill + n >= this.cap - 512) { this.rd = this.wr - this.target; }
       for (let i = 0; i < n; i++) { const idx = this.wr & this.mask; this.bufL[idx] = l[i]; this.bufR[idx] = r[i]; this.wr++; }
     };
   }
@@ -2265,11 +2387,14 @@ const STREAM_WORKLET_CODE = `class SonorisJitter extends AudioWorkletProcessor {
       else { oL.fill(0); if (oR !== oL) oR.fill(0); return true; }
     }
     if (fill < len + 16) {
+      this.underruns++;
       for (let i = 0; i < len; i++) { const g = Math.max(0, 1 - i / len); oL[i] = this.lastL * g; if (oR !== oL) oR[i] = this.lastR * g; }
-      this.lastL = this.lastR = 0; this.primed = false; return true;
+      this.lastL = this.lastR = 0; this.primed = false;
+      this.port.postMessage({ underruns: this.underruns, fillMs: 0 });
+      return true;
     }
     const err = fill - this.target;
-    const rate = Math.max(0.994, Math.min(1.006, 1.0 + err * 0.0000018));
+    const rate = Math.max(0.993, Math.min(1.007, 1.0 + err * 0.0000016));
     for (let i = 0; i < len; i++) {
       const i0 = Math.floor(this.rd), frac = this.rd - i0;
       const a = i0 & this.mask, b = (i0 + 1) & this.mask;
@@ -2279,6 +2404,7 @@ const STREAM_WORKLET_CODE = `class SonorisJitter extends AudioWorkletProcessor {
       oL[i] = sL; if (oR !== oL) oR[i] = sR;
       this.lastL = sL; this.lastR = sR; this.rd += rate;
     }
+    if ((++this.tick & 31) === 0) this.port.postMessage({ underruns: this.underruns, fillMs: +(fill / 48).toFixed(1) });
     return true;
   }
 }
@@ -2294,6 +2420,8 @@ async function toggleStream() {
     if (au) { au.srcObject = dest.stream; au.play?.().catch(() => {}); }
     streamCtx = ctx; streamOn = true;
 
+    const stStats = { packetsRx: 0, seqGaps: 0, underruns: 0, jitterMs: 0, targetMs: 90, fillMs: 0, mode: 'worklet' };
+    window.__sonorisStreamStats = stStats;
     let pushFrame = null;
     if (ctx.audioWorklet && window.isSecureContext) {
       try {
@@ -2302,27 +2430,31 @@ async function toggleStream() {
         await ctx.audioWorklet.addModule(url); URL.revokeObjectURL(url);
         if (!streamOn || streamCtx !== ctx) return;
         const node = new AudioWorkletNode(ctx, 'sonoris-jitter', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2] });
+        node.port.onmessage = ev => { stStats.underruns = ev.data.underruns; stStats.fillMs = ev.data.fillMs; };
         node.connect(dest); streamNode = node;
-        pushFrame = (l, r) => node.port.postMessage({ l, r }, [l.buffer, r.buffer]);
+        pushFrame = (l, r, tgt) => node.port.postMessage({ l, r, tgt }, [l.buffer, r.buffer]);
       } catch {}
     }
     if (!pushFrame) {
-      // Plain-HTTP LAN path (iOS Safari over Wi-Fi): identical ring buffer + adaptive resampling
-      const cap = 16384, mask = 16383, bufL = new Float32Array(cap), bufR = new Float32Array(cap);
-      let wr = 0, rd = 0, primed = false, fade = 0, lastL = 0, lastR = 0; const target = 4320;
+      // Plain-HTTP LAN path (iOS Safari over Wi-Fi): identical 32768-frame adaptive ring buffer + resampling
+      stStats.mode = 'scriptProcessor';
+      const cap = 32768, mask = 32767, bufL = new Float32Array(cap), bufR = new Float32Array(cap);
+      let wr = 0, rd = 0, primed = false, fade = 0, lastL = 0, lastR = 0, target = 4320;
       const sp = ctx.createScriptProcessor(1024, 0, 2);
       sp.onaudioprocess = ev => {
         const oL = ev.outputBuffer.getChannelData(0), oR = ev.outputBuffer.getChannelData(1), len = oL.length;
         const fill = wr - rd;
+        stStats.fillMs = +(fill / 48).toFixed(1);
         if (!primed) {
           if (fill >= target) { primed = true; fade = 0; }
           else { oL.fill(0); oR.fill(0); return; }
         }
         if (fill < len + 16) {
+          stStats.underruns++;
           for (let i = 0; i < len; i++) { const g = Math.max(0, 1 - i / len); oL[i] = lastL * g; oR[i] = lastR * g; }
           lastL = lastR = 0; primed = false; return;
         }
-        const rate = Math.max(0.994, Math.min(1.006, 1.0 + (fill - target) * 0.0000018));
+        const rate = Math.max(0.993, Math.min(1.007, 1.0 + (fill - target) * 0.0000016));
         for (let i = 0; i < len; i++) {
           const i0 = Math.floor(rd), frac = rd - i0, a = i0 & mask, b = (i0 + 1) & mask;
           let sL = bufL[a] + (bufL[b] - bufL[a]) * frac, sR = bufR[a] + (bufR[b] - bufR[a]) * frac;
@@ -2331,31 +2463,41 @@ async function toggleStream() {
         }
       };
       sp.connect(dest); streamNode = sp;
-      pushFrame = (l, r) => {
+      pushFrame = (l, r, tgt) => {
+        if (tgt) target = tgt;
         const n = l.length;
-        if ((wr - Math.floor(rd)) + n >= cap - 256) rd = wr - target;
+        if ((wr - Math.floor(rd)) + n >= cap - 512) rd = wr - target;
         for (let i = 0; i < n; i++) { const idx = wr & mask; bufL[idx] = l[i]; bufR[idx] = r[i]; wr++; }
       };
     }
 
     const wsA = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws-audio?key=${encodeURIComponent(KEY)}`);
     wsA.binaryType = 'arraybuffer'; streamWS = wsA;
-    let lastSeq = -1;
+    let lastSeq = -1, lastAt = 0, ewmaJit = 4;
+    const lSt = { pred: 0, idx: 0 }, rSt = { pred: 0, idx: 0 };
     wsA.onmessage = ev => {
       if (!streamOn || !(ev.data instanceof ArrayBuffer) || ev.data.byteLength < 13) return;
+      const now = performance.now();
+      if (lastAt > 0) {
+        const dev = Math.abs((now - lastAt) - 20);
+        ewmaJit = ewmaJit * 0.92 + Math.min(80, dev) * 0.08;
+      }
+      lastAt = now;
+      const tgtMs = Math.max(85, Math.min(200, Math.round(75 + ewmaJit * 3.2)));
+      stStats.packetsRx++; stStats.jitterMs = +ewmaJit.toFixed(1); stStats.targetMs = tgtMs;
       const v = new DataView(ev.data), seq = v.getUint32(0, true), frames = ev.data.byteLength - 12;
-      const lSt = { pred: v.getInt16(4, true), idx: Math.min(88, v.getUint8(6)) };
-      const rSt = { pred: v.getInt16(8, true), idx: Math.min(88, v.getUint8(10)) };
+      lSt.pred = v.getInt16(4, true); lSt.idx = Math.min(88, v.getUint8(6));
+      rSt.pred = v.getInt16(8, true); rSt.idx = Math.min(88, v.getUint8(10));
       const chL = new Float32Array(frames), chR = new Float32Array(frames);
       const bytes = new Uint8Array(ev.data, 12);
       for (let i = 0; i < frames; i++) { const b = bytes[i]; chL[i] = imaDecode(b & 15, lSt); chR[i] = imaDecode(b >> 4, rSt); }
-      // Smooth 2.5ms de-click ramp if a packet was dropped over Wi-Fi
       if (lastSeq >= 0 && seq !== ((lastSeq + 1) >>> 0)) {
+        stStats.seqGaps++;
         const ramp = Math.min(120, frames);
         for (let i = 0; i < ramp; i++) { const g = i / ramp; chL[i] *= g; chR[i] *= g; }
       }
       lastSeq = seq;
-      pushFrame(chL, chR);
+      pushFrame(chL, chR, tgtMs * 48);
     };
     wsA.onclose = () => { if (streamOn) { stopStream(true); loadAirPlay(); toast('Audio stream closed'); } };
     wsA.onerror = () => wsA.close();
@@ -2393,18 +2535,46 @@ document.addEventListener('keydown', e => {
   if (e.target.closest('input,textarea,select,[contenteditable]')) return e.key === 'Escape' && e.target.blur();
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   if (e.code === 'Space') { e.preventDefault(); togglePlay(); }
-  else if (e.key === 'ArrowRight') { e.preventDefault(); e.shiftKey && S.tr ? control('seek', Math.min(S.tr.d, S.s.pos + 10)) : control('next'); }
-  else if (e.key === 'ArrowLeft') { e.preventDefault(); e.shiftKey ? control('seek', Math.max(0, S.s.pos - 10)) : control('previous'); }
+  else if (e.key === 'ArrowRight') { e.preventDefault(); e.shiftKey && S.tr ? control('seek', Math.min(S.tr.d, S.s.pos + 10)) : skipTrack(1); }
+  else if (e.key === 'ArrowLeft') { e.preventDefault(); e.shiftKey ? control('seek', Math.max(0, S.s.pos - 10)) : skipTrack(-1); }
   else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { e.preventDefault(); const v = Math.max(0, Math.min(100, (S.s.vol || 0) + (e.key === 'ArrowUp' ? 5 : -5))); S.s.vol = v; S.s.mute = v === 0; volLock = Date.now() + 900; renderPlayer(); control('volume', v); }
   else if (e.key === '/') { e.preventDefault(); nav.cat = nav.detail = nav.prev = null; activeTab = 'library'; $$('#tabbar button').forEach(b => b.classList.toggle('on', b.dataset.tab === 'library')); positionTabLens(1, true); showView($('#view-library')); syncMiniBar(); syncSidebar(); setSearchMode(true); runSearch(); setTimeout(() => $('#searchinput').focus(), 40); }
   else if (e.key === 'Escape') { if (!$('#sheet').hidden) closeSheet(); else if ($('#nowshell').classList.contains('focus')) setFocusMode(false); }
 });
 
+let bootSaveT = 0;
+function saveBootSnapshot() {
+  clearTimeout(bootSaveT);
+  bootSaveT = setTimeout(() => {
+    try {
+      const snap = { s: S.s, tr: S.tr, q: S.q ? { label: S.q.label, ids: (S.q.ids || []).slice(0, 60), index: S.q.index, active: S.q.active, cat: S.q.cat || {} } : null, ap: apList, eq: eqState ? { enabled: eqState.enabled, autoEQ: eqState.autoEQ, preset: eqState.preset, profileName: eqState.profileName, preamp: eqState.preamp, bands: eqState.bands, outputTarget: eqState.outputTarget, resolvedTarget: eqState.resolvedTarget, autoReason: eqState.autoReason } : null };
+      localStorage.setItem('sonoris_boot_v1', JSON.stringify(snap));
+    } catch {}
+  }, 150);
+}
+function hydrateBootSnapshot() {
+  hydrateCachedLibrary();
+  try {
+    const snap = JSON.parse(localStorage.getItem('sonoris_boot_v1') || 'null');
+    if (!snap) return;
+    if (snap.s) S.s = { ...S.s, ...snap.s };
+    if (snap.tr) { S.tr = snap.tr; lastTrackKey = tkeyOf(S.tr) || ''; }
+    if (snap.q) S.q = snap.q;
+    if (Array.isArray(snap.ap)) renderAP(snap.ap);
+    if (snap.eq) eqState = { ...snap.eq, profiles: loadCachedEQProfiles('v42') || [] };
+    if (S.tr) { onTrackChange(); renderPlayer(); renderQueue(true); }
+  } catch {}
+}
+
 function boot() {
   $('#auth').hidden = true; $('#app').hidden = false; activeViewEl = $('#view-now'); applyAppearance(); syncMiniBar();
+  // Frame-1 instant hydration from localStorage + single-frame WS init (zero startup HTTP waterfall)
+  hydrateBootSnapshot();
   requestAnimationFrame(() => { positionTabLens(TABS.indexOf(activeTab), false); LiquidGL.resizeAll(); });
-  loadLibrary(); loadAirPlay(); loadEQ(); connect();
-  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('/sw.js').catch(() => {});
+  connect();
+  if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
+    navigator.serviceWorker.register('/sw.js').catch(() => {});
+  }
 }
 
 buildChrome(); applyAppearance();

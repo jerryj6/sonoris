@@ -9,10 +9,11 @@ import zlib
 // MARK: - Gzip & Stable Hashing
 
 enum Gzip {
-    static func compress(_ data: Data) -> Data? {
+    static func compressBest(_ data: Data) -> Data? { compress(data, level: Z_BEST_COMPRESSION) }
+    static func compress(_ data: Data, level: Int32 = Z_DEFAULT_COMPRESSION) -> Data? {
         guard !data.isEmpty else { return Data() }
         var stream = z_stream()
-        guard deflateInit2_(&stream, Z_DEFAULT_COMPRESSION, Z_DEFLATED, 15 + 16, 8, Z_DEFAULT_STRATEGY, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size)) == Z_OK else { return nil }
+        guard deflateInit2_(&stream, level, Z_DEFLATED, 15 + 16, 8, Z_DEFAULT_STRATEGY, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size)) == Z_OK else { return nil }
         defer { deflateEnd(&stream) }
         var out = Data(count: max(128, data.count / 2))
         let status: Int32 = data.withUnsafeBytes { src in
@@ -632,6 +633,15 @@ final class RelayCore: ObservableObject {
 
     nonisolated func helloJSON(libVer: String) -> String { "{\"t\":\"hello\",\"libVer\":\"\(libVer)\"}" }
     func currentLibVer() -> String { libVer }
+
+    /// Single-frame WS boot bundle: state + queue + libVer + cached AirPlay + stream permission + EQ metadata.
+    func initJSON() -> String {
+        let permOK = AudioStreamer.hasPermission() || isDemoMode
+        let st = stateJSON(includeQueue: true)
+        let ap = airPlayJSON()
+        let eqMeta = eqJSON(includeProfiles: false)
+        return "{\"t\":\"init\",\"libVer\":\"\(libVer)\",\"eqVer\":\"v42\",\"state\":\(st),\"airplay\":\(ap),\"stream\":{\"permissionOK\":\(permOK ? "true" : "false")},\"eq\":\(eqMeta)}"
+    }
 
     func stateJSON(includeQueue: Bool = true) -> String {
         let s = snapshot

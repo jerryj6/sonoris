@@ -92,7 +92,7 @@ final class AudioStreamer: NSObject, @unchecked Sendable, SCStreamOutput, SCStre
 
     func subscribeADPCM(demoMode: Bool) -> (id: UUID, stream: AsyncStream<Data>) {
         let id = UUID()
-        let s = AsyncStream<Data>(bufferingPolicy: .bufferingNewest(64)) { c in
+        let s = AsyncStream<Data>(bufferingPolicy: .bufferingNewest(128)) { c in
             lock.lock(); adpcmClients[id] = c; let start = !isCapturing; lock.unlock()
             c.onTermination = { [weak self] _ in self?.unsubscribe(id) }
             if start { Task { await self.startCapture(demoMode: demoMode) } }
