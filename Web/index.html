@@ -49,7 +49,7 @@
     <h1>Sonoris</h1>
     <p id="authmsg">Enter the 6-digit PIN from the Sonoris menu bar app on your Mac.</p>
     <div class="auth-tip">On iPhone, choose Share, then Add to Home Screen first so you only pair once.</div>
-    <div class="seg auth-seg" id="authmode"><canvas class="liquid-gl seg-gl" aria-hidden="true"></canvas><div class="seg-thumb"></div><button type="button" data-mode="pin" class="on">PIN</button><button type="button" data-mode="key">Access key</button></div>
+    <div class="seg auth-seg" id="authmode" role="radiogroup" aria-label="Connection mode"><canvas class="liquid-gl seg-gl" aria-hidden="true"></canvas><div class="seg-thumb"></div><button type="button" role="radio" aria-checked="true" data-mode="pin" class="on">PIN</button><button type="button" role="radio" aria-checked="false" data-mode="key">Access key</button></div>
     <form id="authform">
       <input id="authkey" type="text" inputmode="numeric" maxlength="64" placeholder="6-digit PIN" autocomplete="off" autocapitalize="none" spellcheck="false">
       <div id="autherr" class="auth-err" role="alert" hidden></div>
@@ -168,12 +168,14 @@
           <div class="detail-glow" id="detailglow"></div>
           <div class="detail-hero">
             <div class="hero-art"><img id="detailart" alt=""></div>
-            <h2 id="detailtitle"></h2>
-            <button type="button" id="detailsub" class="dsub"></button>
-            <p id="detailcap" class="dcap"></p>
-            <div class="detail-actions">
-              <button type="button" class="pill-btn tinted" id="detailplay"><svg width="16" height="16"><use href="#i-play"/></svg>Play</button>
-              <button type="button" class="pill-btn tinted" id="detailshuffle"><svg width="16" height="16"><use href="#i-shuffle"/></svg>Shuffle</button>
+            <div class="detail-meta">
+              <h2 id="detailtitle"></h2>
+              <button type="button" id="detailsub" class="dsub"></button>
+              <p id="detailcap" class="dcap"></p>
+              <div class="detail-actions">
+                <button type="button" class="pill-btn tinted" id="detailplay"><svg width="16" height="16"><use href="#i-play"/></svg>Play</button>
+                <button type="button" class="pill-btn tinted" id="detailshuffle"><svg width="16" height="16"><use href="#i-shuffle"/></svg>Shuffle</button>
+              </div>
             </div>
           </div>
           <div id="detailbody"></div>
@@ -210,9 +212,9 @@
         <div class="scroll">
           <div class="sechead">Appearance</div>
           <div class="flat-list settings-list">
-            <div class="set-row"><span class="set-lab">Theme</span><div class="seg" id="themeseg"><canvas class="liquid-gl seg-gl" aria-hidden="true"></canvas><div class="seg-thumb"></div><button type="button" data-theme="system">Auto</button><button type="button" data-theme="light">Light</button><button type="button" data-theme="dark">Dark</button></div></div>
+            <div class="set-row"><span class="set-lab">Theme</span><div class="seg" id="themeseg" role="radiogroup" aria-label="Theme"><canvas class="liquid-gl seg-gl" aria-hidden="true"></canvas><div class="seg-thumb"></div><button type="button" role="radio" aria-checked="false" data-theme="system">Auto</button><button type="button" role="radio" aria-checked="false" data-theme="light">Light</button><button type="button" role="radio" aria-checked="false" data-theme="dark">Dark</button></div></div>
             <div class="set-row col">
-              <div class="tuner-head"><span class="set-lab">Accent color</span><span class="tuner-val" id="accenthexlabel">#E83B4A</span></div>
+              <div class="tuner-head"><span class="set-lab">Accent color</span></div>
               <div class="accent-controls">
                 <div class="swatches" id="accentswatches"></div>
                 <div class="accent-custom-row">
@@ -226,7 +228,7 @@
           <div class="flat-list settings-list" id="airplaysettings"></div>
           <div class="sechead">Song transitions</div>
           <div class="flat-list settings-list">
-            <div class="set-row"><span class="set-lab">Transition</span><div class="seg" id="automixseg"><canvas class="liquid-gl seg-gl" aria-hidden="true"></canvas><div class="seg-thumb"></div><button type="button" data-am="off">Off</button><button type="button" data-am="crossfade">Fade</button><button type="button" data-am="automix">AutoMix</button></div></div>
+            <div class="set-row"><span class="set-lab">Transition</span><div class="seg" id="automixseg" role="radiogroup" aria-label="Song transition"><canvas class="liquid-gl seg-gl" aria-hidden="true"></canvas><div class="seg-thumb"></div><button type="button" role="radio" aria-checked="false" data-am="off">Off</button><button type="button" role="radio" aria-checked="false" data-am="crossfade">Fade</button><button type="button" role="radio" aria-checked="false" data-am="automix">AutoMix</button></div></div>
             <div class="set-row col" id="crossfaderow" hidden><div class="tuner-head"><span class="set-lab">Crossfade duration</span><span class="tuner-val" id="crossfadeval">6 s</span></div><div class="liquid-slider-shell" id="crossfade-shell"><canvas class="liquid-gl" aria-hidden="true"></canvas><input type="range" id="crossfadesec" min="2" max="12" step="1" value="6" aria-label="Crossfade duration"></div></div>
           </div>
           <div class="sechead">Home screen</div>
@@ -237,7 +239,7 @@
           <div class="flat-list settings-list" id="deviceslist"></div>
           <div class="sechead">Connection</div>
           <div class="flat-list settings-list">
-            <div class="set-row"><div><div class="set-lab">Library sync</div><div class="set-sub" id="libstat">—</div></div><button type="button" class="pill-btn sm tinted" id="setrefreshlib">Sync</button></div>
+            <div class="set-row"><div><div class="set-lab">Library sync</div><div class="set-sub" id="libstat">—</div></div><button type="button" class="pill-btn sm" id="setrefreshlib">Sync</button></div>
             <div class="set-row"><div><div class="set-lab">Addresses</div><div class="set-sub" id="endpointslist">Checking…</div></div></div>
             <div class="set-row"><div><div class="set-lab">Unpair this browser</div><div class="set-sub">Removes the saved token from this device</div></div><button type="button" class="pill-btn sm destructive" id="unpairbtn">Unpair</button></div>
             <div class="set-row set-row-col" id="installrow"><details class="install-guide"><summary><span>Install on iPhone</span><svg class="install-chev" width="16" height="16"><use href="#i-chev"/></svg></summary><ol><li>Open this page in Safari on your iPhone.</li><li>Tap Share, then Add to Home Screen.</li><li>Open Sonoris from your Home Screen and pair once.</li></ol></details></div>
@@ -253,7 +255,7 @@
       <button type="button" class="mini-btn" id="mininext" aria-label="Next"><svg><use href="#i-next"/></svg></button>
       <div class="mini-prog" id="miniprog"></div>
     </div>
-    <nav id="tabbar" class="glass-regular" aria-label="Main navigation"></nav>
+    <nav id="tabbar" class="glass-regular" role="tablist" aria-label="Main navigation"></nav>
   </div>
 
   <div id="sheet" hidden>
