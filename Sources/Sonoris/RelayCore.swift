@@ -123,6 +123,19 @@ final class RelayCore: ObservableObject {
         didSet { UserDefaults.standard.set(selectedKind, forKey: "sonorisEndpointKind"); updateActiveURL() }
     }
     @Published var devices: [DeviceRecord] = []
+    @Published var accentHex: String = UserDefaults.standard.string(forKey: "sonorisAccentHex") ?? "#E83B4A"
+    @Published var themeMode: String = UserDefaults.standard.string(forKey: "sonorisThemeMode") ?? "system"
+
+    func setTheme(theme: String?, accent: String?) {
+        if let t = theme, ["system", "light", "dark"].contains(t), t != themeMode {
+            themeMode = t
+            UserDefaults.standard.set(t, forKey: "sonorisThemeMode")
+        }
+        if let a = accent, a.hasPrefix("#"), a.count == 7, a.uppercased() != accentHex {
+            accentHex = a.uppercased()
+            UserDefaults.standard.set(accentHex, forKey: "sonorisAccentHex")
+        }
+    }
 
     let hub = WSHub()
     let server = RelayServer()

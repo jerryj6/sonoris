@@ -85,6 +85,20 @@ struct SonorisApp: App {
 enum BrandArt {
     static let accent = Color(red: 0.91, green: 0.23, blue: 0.29)
 
+    static func color(fromHex hex: String) -> Color {
+        let s = hex.trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
+        guard s.count == 6, let v = UInt64(s, radix: 16) else { return accent }
+        return Color(red: Double((v >> 16) & 0xFF) / 255.0, green: Double((v >> 8) & 0xFF) / 255.0, blue: Double(v & 0xFF) / 255.0)
+    }
+
+    static func scheme(from mode: String) -> ColorScheme? {
+        switch mode {
+        case "dark": return .dark
+        case "light": return .light
+        default: return nil
+        }
+    }
+
     static let appIcon: NSImage = {
         if let url = Bundle.main.url(forResource: "icon-512", withExtension: "png", subdirectory: "Web"),
            let img = NSImage(contentsOf: url) {
@@ -245,6 +259,9 @@ struct MenuContent: View {
     @ObservedObject var ui: AppUIState
     var streamGranted: Bool = AudioStreamer.hasPermission()
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.dismiss) private var dismiss
+
+    private var accent: Color { BrandArt.color(fromHex: core.accentHex) }
 
     private var missingCount: Int {
         var n = 0
@@ -263,10 +280,13 @@ struct MenuContent: View {
 
     private func openMain(tab: Int = 0) {
         ui.tab = tab
-        openWindow(id: "main")
-        NSApp.activate(ignoringOtherApps: true)
-        if let w = NSApp.keyWindow, w.level == .statusBar || w.className.contains("MenuBar") {
-            w.close()
+        dismiss()
+        for w in NSApp.windows where w.className.contains("MenuBarExtra") || w.level == .popUpMenu || w.level == .statusBar {
+            w.orderOut(nil)
+        }
+        DispatchQueue.main.async {
+            openWindow(id: "main")
+            NSApp.activate(ignoringOtherApps: true)
         }
     }
 
@@ -301,8 +321,6 @@ struct MenuContent: View {
                 pairPane
             }
 
-            Spacer(minLength: 0)
-
             Divider()
 
             // Footer
@@ -323,7 +341,10 @@ struct MenuContent: View {
             }
         }
         .padding(14)
-        .frame(width: 320, height: 378)
+        .frame(width: 316)
+        .fixedSize(horizontal: false, vertical: true)
+        .tint(accent)
+        .preferredColorScheme(BrandArt.scheme(from: core.themeMode))
         .onAppear {
             if !ui.popoverInit {
                 ui.popoverInit = true
@@ -348,7 +369,7 @@ struct MenuContent: View {
                         }
                         .buttonStyle(.glass)
                         .controlSize(.mini)
-                        .tint(core.eq.enabled ? BrandArt.accent : nil)
+                        .tint(core.eq.enabled ? accent : nil)
                     } else {
                         Text(core.musicRunning ? "Nothing playing" : "Music not running")
                             .font(.system(size: 13.5, weight: .semibold)).foregroundStyle(.secondary)
@@ -365,7 +386,7 @@ struct MenuContent: View {
                 VStack(spacing: 3) {
                     ProgressView(value: frac)
                         .progressViewStyle(.linear)
-                        .tint(BrandArt.accent)
+                        .tint(accent)
                     HStack {
                         Text(formatTime(core.snapshot.position))
                         Spacer()
@@ -376,29 +397,36 @@ struct MenuContent: View {
                 }
             }
 
-            // Native Liquid Glass transport controls
-            GlassEffectContainer(spacing: 12) {
-                HStack(spacing: 12) {
+            // Native circular Liquid Glass transport controls
+            GlassEffectContainer(spacing: 16) {
+                HStack(spacing: 16) {
                     Spacer()
                     Button { Task { await core.control("previous", value: nil) } } label: {
-                        Image(systemName: "backward.fill").frame(width: 24, height: 18)
+                        Image(systemName: "backward.end.fill")
+                            .font(.system(size: 13, weight: .semibold))
+                            .frame(width: 34, height: 34)
                     }
                     .buttonStyle(.glass)
+                    .buttonBorderShape(.circle)
                     .help("Previous")
 
                     Button { Task { await core.control("playpause", value: nil) } } label: {
                         Image(systemName: core.snapshot.state == .playing ? "pause.fill" : "play.fill")
-                            .font(.system(size: 14, weight: .semibold))
-                            .frame(width: 34, height: 22)
+                            .font(.system(size: 16, weight: .semibold))
+                            .frame(width: 44, height: 44)
                     }
                     .buttonStyle(.glassProminent)
-                    .tint(BrandArt.accent)
+                    .buttonBorderShape(.circle)
+                    .tint(accent)
                     .help(core.snapshot.state == .playing ? "Pause" : "Play")
 
                     Button { Task { await core.control("next", value: nil) } } label: {
-                        Image(systemName: "forward.fill").frame(width: 24, height: 18)
+                        Image(systemName: "forward.end.fill")
+                            .font(.system(size: 13, weight: .semibold))
+                            .frame(width: 34, height: 34)
                     }
                     .buttonStyle(.glass)
+                    .buttonBorderShape(.circle)
                     .help("Next")
                     Spacer()
                 }
@@ -423,7 +451,7 @@ struct MenuContent: View {
                     in: 0...100
                 )
                 .controlSize(.small)
-                .tint(BrandArt.accent)
+                .tint(accent)
                 Image(systemName: "speaker.wave.3.fill")
                     .font(.system(size: 10))
                     .foregroundStyle(.tertiary)
@@ -492,7 +520,7 @@ struct MenuContent: View {
                         ui.copy(core.activeURL, label: "URL")
                     }
                     .buttonStyle(.glassProminent)
-                    .tint(BrandArt.accent)
+                    .tint(accent)
                     .controlSize(.small)
 
                     Button(ui.copiedMsg == "Key" ? "Copied" : "Copy Key") {
@@ -589,6 +617,7 @@ struct MainWindow: View {
     @ObservedObject var core: RelayCore
     @ObservedObject var ui: AppUIState
     var streamGranted: Bool = AudioStreamer.hasPermission()
+    private var accent: Color { BrandArt.color(fromHex: core.accentHex) }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -623,6 +652,8 @@ struct MainWindow: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .frame(width: 680, height: 492)
+        .tint(accent)
+        .preferredColorScheme(BrandArt.scheme(from: core.themeMode))
     }
 
     private var setupView: some View {
@@ -690,7 +721,7 @@ struct MainWindow: View {
                                         ui.copy(core.activeURL, label: "URL")
                                     }
                                     .buttonStyle(.glassProminent)
-                                    .tint(BrandArt.accent)
+                                    .tint(accent)
                                     .controlSize(.small)
 
                                     Button(ui.copiedMsg == "Key" ? "Copied Key" : "Copy Key") {
@@ -740,9 +771,9 @@ struct MainWindow: View {
         HStack(spacing: 7) {
             Text(num)
                 .font(.system(size: 9.5, weight: .bold))
-                .foregroundStyle(BrandArt.accent)
+                .foregroundStyle(accent)
                 .frame(width: 16, height: 16)
-                .background(Circle().fill(BrandArt.accent.opacity(0.14)))
+                .background(Circle().fill(accent.opacity(0.14)))
             Text(text).font(.system(size: 11)).foregroundStyle(.secondary)
         }
     }
@@ -769,7 +800,7 @@ struct MainWindow: View {
                         Text("Scan the QR code in Setup using iPhone Safari.").font(.system(size: 12)).foregroundStyle(.secondary)
                         Button("Go to Setup") { ui.tab = 0 }
                             .buttonStyle(.glassProminent)
-                            .tint(BrandArt.accent)
+                            .tint(accent)
                             .controlSize(.small)
                     }
                     .frame(maxWidth: .infinity, minHeight: 230)
@@ -800,7 +831,7 @@ struct MainWindow: View {
                                                     .frame(width: 190)
                                                     .onSubmit { core.renameDevice(id: dev.id, name: ui.editingName); ui.editingID = nil }
                                                 Button("Save") { core.renameDevice(id: dev.id, name: ui.editingName); ui.editingID = nil }
-                                                    .buttonStyle(.glassProminent).tint(BrandArt.accent).controlSize(.small)
+                                                    .buttonStyle(.glassProminent).tint(accent).controlSize(.small)
                                                 Button("Cancel") { ui.editingID = nil }
                                                     .buttonStyle(.glass).controlSize(.small)
                                             }
@@ -808,9 +839,9 @@ struct MainWindow: View {
                                             HStack(spacing: 6) {
                                                 Text(dev.name).font(.system(size: 13, weight: .semibold))
                                                 if dev.pwa {
-                                                    Text("PWA").font(.system(size: 9.5, weight: .semibold)).foregroundStyle(BrandArt.accent)
+                                                    Text("PWA").font(.system(size: 9.5, weight: .semibold)).foregroundStyle(accent)
                                                         .padding(.horizontal, 6).padding(.vertical, 1.5)
-                                                        .background(Capsule().fill(BrandArt.accent.opacity(0.14)))
+                                                        .background(Capsule().fill(accent.opacity(0.14)))
                                                 }
                                                 if dev.online {
                                                     Text("Live").font(.system(size: 9.5, weight: .semibold)).foregroundStyle(.green)
@@ -865,13 +896,13 @@ struct MainWindow: View {
                                 .font(.system(size: 11.5, weight: .semibold))
                         }
                         .buttonStyle(.glass)
-                        .tint(core.eq.enabled ? BrandArt.accent : nil)
+                        .tint(core.eq.enabled ? accent : nil)
                         .controlSize(.small)
 
                         if t.duration > 0 {
                             let frac = max(0, min(1, core.snapshot.position / t.duration))
                             VStack(spacing: 4) {
-                                ProgressView(value: frac).progressViewStyle(.linear).tint(BrandArt.accent)
+                                ProgressView(value: frac).progressViewStyle(.linear).tint(accent)
                                 HStack {
                                     Text(formatTime(core.snapshot.position))
                                     Spacer()
@@ -889,25 +920,32 @@ struct MainWindow: View {
                             .font(.system(size: 13)).foregroundStyle(.tertiary)
                     }
 
-                    GlassEffectContainer(spacing: 12) {
-                        HStack(spacing: 12) {
+                    GlassEffectContainer(spacing: 16) {
+                        HStack(spacing: 16) {
                             Button { Task { await core.control("previous", value: nil) } } label: {
-                                Image(systemName: "backward.fill").frame(width: 28, height: 22)
+                                Image(systemName: "backward.end.fill")
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .frame(width: 40, height: 40)
                             }
                             .buttonStyle(.glass)
+                            .buttonBorderShape(.circle)
 
                             Button { Task { await core.control("playpause", value: nil) } } label: {
                                 Image(systemName: core.snapshot.state == .playing ? "pause.fill" : "play.fill")
-                                    .font(.system(size: 16, weight: .semibold))
-                                    .frame(width: 40, height: 28)
+                                    .font(.system(size: 18, weight: .semibold))
+                                    .frame(width: 50, height: 50)
                             }
                             .buttonStyle(.glassProminent)
-                            .tint(BrandArt.accent)
+                            .buttonBorderShape(.circle)
+                            .tint(accent)
 
                             Button { Task { await core.control("next", value: nil) } } label: {
-                                Image(systemName: "forward.fill").frame(width: 28, height: 22)
+                                Image(systemName: "forward.end.fill")
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .frame(width: 40, height: 40)
                             }
                             .buttonStyle(.glass)
+                            .buttonBorderShape(.circle)
                         }
                     }
                     .padding(.top, 4)
@@ -926,7 +964,7 @@ struct MainWindow: View {
                             in: 0...100
                         )
                         .controlSize(.small)
-                        .tint(BrandArt.accent)
+                        .tint(accent)
                         Image(systemName: "speaker.wave.3.fill").font(.system(size: 11)).foregroundStyle(.tertiary)
                     }
                 }

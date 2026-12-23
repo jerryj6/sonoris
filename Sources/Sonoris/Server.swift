@@ -130,6 +130,8 @@ final class RelayServer: @unchecked Sendable {
                                fallbackID: o["fallback"] as? String, outputTarget: o["outputTarget"] as? String, action: o["action"] as? String)
         case "automix":
             _ = await core.setAutoMix(mode: o["mode"] as? String, seconds: (o["seconds"] as? NSNumber)?.intValue)
+        case "theme":
+            await MainActor.run { core.setTheme(theme: o["theme"] as? String, accent: o["accent"] as? String) }
         default: break
         }
     }
