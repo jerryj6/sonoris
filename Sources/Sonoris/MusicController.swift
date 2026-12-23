@@ -499,9 +499,102 @@ final class MusicController: @unchecked Sendable {
             end try
         end tell
         """
-        guard let s = try? `as`.executeBackground(script, cacheable: true, label: "as.lyrics").stringValue else { return nil }
-        let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
+        if let s = try? `as`.executeBackground(script, cacheable: true, label: "as.lyrics").stringValue {
+            let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        // Fallback: read live/static lyrics directly from Music.app's AX Lyrics panel if open (never activates/flashes)
+        return readAXLyrics()
+    }
+
+    func readAXLyrics() -> String? {
+        guard isRunning(), isAccessibilityTrusted(prompt: false), let pid = musicPID() else { return nil }
+        let axApp = AXUIElementCreateApplication(pid)
+        var lines: [String] = []
+        func findLyricsGroup(_ el: AXUIElement, _ d: Int) -> AXUIElement? {
+            if d > 8 { return nil }
+            let role = (ax(el, kAXRoleAttribute) as? String) ?? ""
+            let desc = (ax(el, kAXDescriptionAttribute) as? String) ?? ""
+            if role == "AXGroup" && desc == "Lyrics" { return el }
+            for c in (ax(el, kAXChildrenAttribute) as? [AXUIElement] ?? []).prefix(24) {
+                if let hit = findLyricsGroup(c, d + 1) { return hit }
+            }
+            return nil
+        }
+        func collectText(_ el: AXUIElement, _ d: Int) {
+            if d > 4 { return }
+            for attr in [kAXTitleAttribute, kAXValueAttribute] {
+                if let t = ax(el, attr) as? String {
+                    let s = t.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !s.isEmpty && s != "Lyrics" && !s.hasPrefix("Written By:") {
+                        lines.append(s)
+                        return
+                    }
+                }
+            }
+            for c in (ax(el, kAXChildrenAttribute) as? [AXUIElement] ?? []).prefix(8) { collectText(c, d + 1) }
+        }
+        for w in (ax(axApp, kAXWindowsAttribute) as? [AXUIElement] ?? []) {
+            if let grp = findLyricsGroup(w, 0),
+               let sa = (ax(grp, kAXChildrenAttribute) as? [AXUIElement])?.first {
+                for child in (ax(sa, kAXChildrenAttribute) as? [AXUIElement] ?? []).prefix(160) {
+                    collectText(child, 0)
+                }
+            }
+        }
+        return lines.isEmpty ? nil : lines.joined(separator: "\n")
+    }
+
+    /// Reads Music.app's real live `Continue Playing` queue rows via Accessibility when the queue drawer is open.
+    /// Returns ordered `(title, subtitle)` pairs directly from macOS Music.app (100% identical to Mac, including shuffle & AutoPlay).
+    func readNativeContinuePlayingQueue() -> [(title: String, artist: String)]? {
+        guard isRunning(), isAccessibilityTrusted(prompt: false), let pid = musicPID() else { return nil }
+        let axApp = AXUIElementCreateApplication(pid)
+        func findQueueScroll(_ el: AXUIElement, _ d: Int) -> AXUIElement? {
+            if d > 9 { return nil }
+            let role = (ax(el, kAXRoleAttribute) as? String) ?? ""
+            let desc = (ax(el, kAXDescriptionAttribute) as? String) ?? ""
+            let title = (ax(el, kAXTitleAttribute) as? String) ?? ""
+            if (desc.localizedCaseInsensitiveContains("Continue Playing") || desc.localizedCaseInsensitiveContains("Playing Next") || title.localizedCaseInsensitiveContains("Continue Playing")) {
+                if role == "AXScrollArea" || role == "AXTable" || role == "AXOutline" { return el }
+                for c in (ax(el, kAXChildrenAttribute) as? [AXUIElement] ?? []).prefix(12) {
+                    let r = (ax(c, kAXRoleAttribute) as? String) ?? ""
+                    if r == "AXScrollArea" || r == "AXTable" || r == "AXOutline" { return c }
+                }
+            }
+            for c in (ax(el, kAXChildrenAttribute) as? [AXUIElement] ?? []).prefix(24) {
+                if let hit = findQueueScroll(c, d + 1) { return hit }
+            }
+            return nil
+        }
+        func extractTexts(_ el: AXUIElement, _ d: Int, _ out: inout [String]) {
+            if d > 5 || out.count >= 3 { return }
+            let role = (ax(el, kAXRoleAttribute) as? String) ?? ""
+            if role == "AXStaticText" || role == "AXTextField" {
+                if let v = (ax(el, kAXValueAttribute) as? String) ?? (ax(el, kAXTitleAttribute) as? String) {
+                    let s = v.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !s.isEmpty && s != "Clear" && !s.hasPrefix("From ") { out.append(s) }
+                }
+                return
+            }
+            for c in (ax(el, kAXChildrenAttribute) as? [AXUIElement] ?? []).prefix(10) { extractTexts(c, d + 1, &out) }
+        }
+        for w in (ax(axApp, kAXWindowsAttribute) as? [AXUIElement] ?? []) {
+            guard let sc = findQueueScroll(w, 0) else { continue }
+            let kids = (ax(sc, kAXChildrenAttribute) as? [AXUIElement]) ?? []
+            var rows: [(String, String)] = []
+            for child in kids.prefix(80) {
+                var txts: [String] = []
+                extractTexts(child, 0, &txts)
+                if let t = txts.first, !t.isEmpty {
+                    let sub = txts.count > 1 ? txts[1] : ""
+                    let artist = sub.components(separatedBy: " — ").first?.components(separatedBy: " · ").first ?? sub
+                    rows.append((t, artist.trimmingCharacters(in: .whitespaces)))
+                }
+            }
+            if !rows.isEmpty { return rows }
+        }
+        return nil
     }
 
     // MARK: - Catalog AX Automation (Background, Non-Activating)

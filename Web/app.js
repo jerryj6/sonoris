@@ -345,9 +345,9 @@ const LiquidGL = (() => {
 
     orb: COMMON + `uniform sampler2D fg;uniform vec2 size;uniform float radius,press,dark;uniform vec3 art;
       void main(){vec2 p=(uv-.5)*size;float r=radius*mix(1.,.93,press);float d=length(p)-r;
-        float shFade=1.-smoothstep(10.,18.,d);
-        float sh=exp(-max(length(p-vec2(0.,-4.0))-r,0.)*.20)*(1.-smoothstep(0.,1.,-d))*shFade;
-        vec4 b=vec4(0.,0.,0.,sh*mix(mix(.13,.22,press),mix(.36,.46,press),dark));
+        float shFade=1.-smoothstep(8.,15.,d);
+        float sh=exp(-max(length(p-vec2(0.,-3.0))-r,0.)*.28)*(1.-smoothstep(0.,1.,-d))*shFade;
+        vec4 b=vec4(0.,0.,0.,sh*mix(mix(.11,.18,press),mix(.15,.22,press),dark));
         if(d<1.2){float ins=max(-d,0.);vec2 n=normalize(p+1e-5);
           float inR=glassProf(ins,6.5,1./11.)*(.25+press*.75);
           vec2 off=(n*glassProf(ins,2.4,1./9.5)*(.20+press*.80))/size;
@@ -1297,9 +1297,14 @@ function renderPlayer() {
   $('#minisub').textContent = t ? t.a : 'Tap to open Now';
   const npn = $('#npname'), tt = t ? t.n : 'Not playing', sig = `${t?.id || ''}|${tt}`;
   if (sig !== lastTitleSig) {
-    lastTitleSig = sig; npn.innerHTML = `<span>${esc(tt)}</span>`; npn.classList.remove('marquee');
+    lastTitleSig = sig;
+    npn.classList.remove('marquee');
+    npn.scrollLeft = 0;
+    npn.innerHTML = `<span>${esc(tt)}</span>`;
     requestAnimationFrame(() => {
-      if (npn.scrollWidth > npn.clientWidth + 6) {
+      if (lastTitleSig !== sig) return;
+      const sp = npn.firstElementChild;
+      if (sp && sp.scrollWidth > npn.clientWidth + 6) {
         npn.innerHTML = `<span>${esc(tt)} &nbsp;&nbsp;&nbsp;&nbsp;&nbsp; ${esc(tt)} &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</span>`;
         npn.classList.add('marquee');
       }
@@ -1308,7 +1313,22 @@ function renderPlayer() {
   $('#npsub').textContent = t ? `${t.a} · ${t.al}` : 'Pick a song in Library';
   const ep = $('#npeqpill');
   ep.hidden = !(s.eq && s.eqProfileName);
-  if (!ep.hidden) $('#npeqlabel').textContent = s.eqProfileName;
+  if (!ep.hidden) {
+    const lab = $('#npeqlabel');
+    if (lab && lab.dataset.raw !== s.eqProfileName) {
+      lab.dataset.raw = s.eqProfileName;
+      lab.className = 'eq-tick-wrap';
+      lab.innerHTML = `<span>${esc(s.eqProfileName)}</span>`;
+      requestAnimationFrame(() => {
+        if (lab.dataset.raw !== s.eqProfileName) return;
+        const inner = lab.firstElementChild;
+        if (inner && inner.scrollWidth > lab.clientWidth + 2) {
+          lab.innerHTML = `<span>${esc(s.eqProfileName)} &nbsp;&nbsp;&nbsp;&nbsp; ${esc(s.eqProfileName)} &nbsp;&nbsp;&nbsp;&nbsp;</span>`;
+          lab.classList.add('marquee');
+        }
+      });
+    }
+  }
   renderPlayIcons();
   const sh = !!s.shuffle, rp = s.repeat !== 'off', one = s.repeat === 'one';
   $('#npshuffle').classList.toggle('on', sh);
@@ -2670,6 +2690,11 @@ function renderLyrics() {
     return;
   }
   const isSyl = p.sync === 'syllable', isLine = p.sync === 'line', isPlain = p.sync === 'plain';
+  const sc = $('#lyrscroll');
+  if (sc) {
+    sc.classList.toggle('is-plain-mode', isPlain);
+    if (isPlain) sc.scrollTop = 0;
+  }
   // Build unified timeline with 1:1 Apple Music instrumental interlude dot markers (•••)
   const items = [];
   if (!isPlain && p.lines[0].s >= 2200) {
