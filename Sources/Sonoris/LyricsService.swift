@@ -87,15 +87,15 @@ actor LyricsService {
     private func resolve(trackID: String, title: String, artist: String, album: String, duration: Double) async -> LyricsPayload {
         let cleanTitle = Self.cleanTitle(title)
         let cleanArtist = Self.cleanArtist(artist)
-        // Tier 1: Apple Music syllable/line synced JSON via iTunes Adam ID -> PaxSenix
-        if let adamID = await resolveAdamID(title: cleanTitle, artist: cleanArtist, duration: duration),
-           let am = await fetchAppleMusicLyrics(adamID: adamID, trackID: trackID), !am.lines.isEmpty {
-            return am
-        }
-        // Tier 2: LRCLIB synced/plain LRC
-        if let lrc = await fetchLRCLib(trackID: trackID, title: cleanTitle, artist: cleanArtist, album: album, duration: duration), !lrc.lines.isEmpty {
-            return lrc
-        }
+        // Race Tier 1 (Apple Music syllable) and Tier 2 (LRCLIB line-synced) in parallel for instant fallback
+        async let tier1: LyricsPayload? = {
+            guard let adamID = await self.resolveAdamID(title: cleanTitle, artist: cleanArtist, duration: duration) else { return nil }
+            return await self.fetchAppleMusicLyrics(adamID: adamID, trackID: trackID)
+        }()
+        async let tier2: LyricsPayload? = self.fetchLRCLib(trackID: trackID, title: cleanTitle, artist: cleanArtist, album: album, duration: duration)
+
+        if let am = await tier1, !am.lines.isEmpty { return am }
+        if let lrc = await tier2, !lrc.lines.isEmpty { return lrc }
         // Tier 3: Local embedded lyrics in Music.app
         if let local = await Task.detached(operation: { MusicController.shared.currentTrackLyrics() }).value, !local.isEmpty {
             let lines = local.components(separatedBy: .newlines)
@@ -115,28 +115,49 @@ actor LyricsService {
             .init(name: "term", value: "\(artist) \(title)"),
             .init(name: "entity", value: "song"),
             .init(name: "media", value: "music"),
-            .init(name: "limit", value: "5")
+            .init(name: "limit", value: "8")
         ]
         guard let url = c.url, let (data, _) = try? await session.data(from: url),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let results = obj["results"] as? [[String: Any]], !results.isEmpty else { return nil }
-        let lt = title.lowercased(), la = artist.lowercased()
-        let best = results.min { a, b in
-            func score(_ r: [String: Any]) -> Double {
-                let rn = (r["trackName"] as? String ?? "").lowercased()
-                let ra = (r["artistName"] as? String ?? "").lowercased()
-                let rd = ((r["trackTimeMillis"] as? NSNumber)?.doubleValue ?? 0) / 1000.0
-                var sc = duration > 0 && rd > 0 ? abs(rd - duration) : 0
-                if !rn.contains(lt) && !lt.contains(rn) { sc += 120 }
-                if !ra.contains(la) && !la.contains(ra) { sc += 80 }
-                return sc
+        let targetArtist = Self.normCompare(artist), targetTitle = Self.normCompare(title)
+        var bestID: String?
+        var bestScore = -1000
+        for r in results {
+            guard let tid = (r["trackId"] as? NSNumber)?.stringValue, !tid.isEmpty else { continue }
+            let rArtist = Self.normCompare(r["artistName"] as? String ?? "")
+            let rTitle = Self.normCompare(Self.cleanTitle(r["trackName"] as? String ?? ""))
+            let rDur = ((r["trackTimeMillis"] as? NSNumber)?.doubleValue ?? 0) / 1000.0
+            var score = 0
+            if !targetArtist.isEmpty {
+                if rArtist == targetArtist { score += 60 }
+                else if rArtist.contains(targetArtist) || targetArtist.contains(rArtist) { score += 35 }
+                else { score -= 50 }
             }
-            return score(a) < score(b)
-        } ?? results[0]
-        guard let id = (best["trackId"] as? NSNumber)?.stringValue, !id.isEmpty else { return nil }
+            if !targetTitle.isEmpty {
+                if rTitle == targetTitle { score += 45 }
+                else if rTitle.contains(targetTitle) || targetTitle.contains(rTitle) { score += 20 }
+                else { score -= 30 }
+            }
+            if duration > 10 && rDur > 10 {
+                let diff = abs(rDur - duration)
+                if diff < 3 { score += 25 } else if diff < 8 { score += 12 } else if diff > 25 { score -= 25 }
+            }
+            if score > bestScore { bestScore = score; bestID = tid }
+        }
+        guard bestScore >= 25, let id = bestID else { return nil }
         if adamCache.count > 256 { adamCache.removeAll() }
         adamCache[ck] = id
         return id
+    }
+
+    private static func normCompare(_ s: String) -> String {
+        s.lowercased()
+            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+            .replacingOccurrences(of: "&", with: " and ")
+            .replacingOccurrences(of: #"[^a-z0-9 ]"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespaces)
     }
 
     private func fetchAppleMusicLyrics(adamID: String, trackID: String) async -> LyricsPayload? {

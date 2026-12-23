@@ -377,6 +377,18 @@ final class MusicController: @unchecked Sendable {
         let m: Int32 = r == .one ? 1 : (r == .all ? 2 : 0)
         _ = try `as`.callHandler("setRepeatMode", args: [NSAppleEventDescriptor(int32: m)], inSource: Self.fastHandlersScript)
     }
+    func playPlaylist(id: String, shuffled: Bool) throws {
+        let sp = id.replacingOccurrences(of: "\"", with: "")
+        try tell("""
+            set pl to first playlist whose persistent ID is "\(sp)"
+            set shuffle enabled to \(shuffled)
+            try
+                set view of front browser window to pl
+            end try
+            play pl once false
+            """)
+    }
+
     func playTrack(id: String, inPlaylist pl: String) throws {
         let sid = id.replacingOccurrences(of: "\"", with: "")
         if pl.isEmpty || pl == "library" {
@@ -507,11 +519,10 @@ final class MusicController: @unchecked Sendable {
         cfg.hides = false
         let openSem = DispatchSemaphore(value: 0)
         NSWorkspace.shared.open([targetURL], withApplicationAt: musicAppURL, configuration: cfg) { _, _ in openSem.signal() }
-        _ = openSem.wait(timeout: .now() + 1.5)
-        usleep(320_000)
+        _ = openSem.wait(timeout: .now() + 0.9)
 
         let app = AXUIElementCreateApplication(pid)
-        let deadline = Date().addingTimeInterval(4.5)
+        let deadline = Date().addingTimeInterval(3.8)
         var moreBtn: AXUIElement?, playBtn: AXUIElement?
         while Date() < deadline {
             for w in (ax(app, kAXWindowsAttribute) as? [AXUIElement] ?? []) {
@@ -521,7 +532,7 @@ final class MusicController: @unchecked Sendable {
                 }
             }
             if moreBtn != nil || playBtn != nil { break }
-            usleep(120_000)
+            usleep(45_000)
         }
         // Pure Accessibility IPC press — never steals focus or hijacks the mouse cursor.
         if action == .play, let playBtn {
@@ -529,12 +540,12 @@ final class MusicController: @unchecked Sendable {
         }
         guard let moreBtn else { return false }
         if AXUIElementPerformAction(moreBtn, kAXPressAction as CFString) != .success { return false }
-        usleep(220_000)
+        usleep(110_000)
         for _ in 0..<8 {
             let item = findMenu(moreBtn, action.rawValue)
                 ?? (ax(app, kAXWindowsAttribute) as? [AXUIElement] ?? []).lazy.compactMap { self.findMenu($0, action.rawValue) }.first
             if let item, AXUIElementPerformAction(item, kAXPressAction as CFString) == .success { return true }
-            usleep(100_000)
+            usleep(60_000)
         }
         return false
     }

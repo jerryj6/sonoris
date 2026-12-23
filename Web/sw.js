@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'sonoris-shell-v6';
+const SHELL_CACHE = 'sonoris-shell-v7';
 const ART_CACHE = 'sonoris-art-v1';
 const PUBLIC = ['/sw.js', '/icon-192.png', '/icon-512.png', '/icon-maskable-512.png', '/manifest.webmanifest', '/apple-touch-icon.png', '/favicon.png', '/favicon.ico'];
 

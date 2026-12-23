@@ -741,10 +741,17 @@ final class RelayCore: ObservableObject {
         if let idx = q.ids.firstIndex(where: { splitKey($0).id == t.id }) {
             if idx != q.index { queue?.index = idx; qVer &+= 1; pushState(force: true, includeQueue: true) }
             lastConfirmedKey = q.ids[idx]
-        } else if !q.isNativePlaylist && !lastConfirmedKey.isEmpty && q.index + 1 < q.ids.count {
+        } else if q.isNativePlaylist {
+            // Music.app switched to a different song/album outside the old playlist — clear stale queue and sync live
+            queue = nil; lastConfirmedKey = ""; lastSyncedNativePlTrackID = ""; qVer &+= 1
+            pushState(force: true, includeQueue: true)
+        } else if !lastConfirmedKey.isEmpty && q.index + 1 < q.ids.count {
             // Music.app moved past our custom queue track onto an unrelated library track — hand off to our next queued song.
             lastConfirmedKey = ""
             advanceQueue(snap: s, q: q)
+        } else {
+            queue = nil; lastConfirmedKey = ""; lastSyncedNativePlTrackID = ""; qVer &+= 1
+            pushState(force: true, includeQueue: true)
         }
     }
 
@@ -759,7 +766,7 @@ final class RelayCore: ObservableObject {
         let st = stateJSON(includeQueue: true)
         let ap = airPlayJSON()
         let eqMeta = eqJSON(includeProfiles: false)
-        return "{\"t\":\"init\",\"libVer\":\"\(libVer)\",\"eqVer\":\"v42\",\"state\":\(st),\"airplay\":\(ap),\"stream\":{\"permissionOK\":\(permOK ? "true" : "false"),\"aac\":true},\"eq\":\(eqMeta),\"lyrics\":\(currentLyricsJSON)}"
+        return "{\"t\":\"init\",\"libVer\":\"\(libVer)\",\"eqVer\":\"v42\",\"state\":\(st),\"airplay\":\(ap),\"stream\":{\"permissionOK\":\(permOK ? "true" : "false"),\"lossless\":true},\"eq\":\(eqMeta),\"lyrics\":\(currentLyricsJSON)}"
     }
 
     func currentLyricsPayload() async -> String {
@@ -786,6 +793,18 @@ final class RelayCore: ObservableObject {
                 self.currentLyricsJSON = j
                 let msg = "{\"t\":\"lyrics\",\"lyrics\":\(j)}"
                 Task { await self.hub.broadcast(msg) }
+            }
+            // Background-prefetch the next 3 queued tracks into LyricsService memory/disk cache for < 1 ms instant lyrics
+            let upcoming = await MainActor.run { () -> [Track] in
+                guard let q = self?.queue, q.active else { return [] }
+                return (1...3).compactMap { off -> Track? in
+                    guard q.index + off < q.ids.count else { return nil }
+                    return self?.trackFromKey(q.ids[q.index + off])
+                }
+            }
+            for u in upcoming {
+                if Task.isCancelled { break }
+                _ = await LyricsService.shared.lyrics(trackID: u.id, title: u.name, artist: u.artist, album: u.album, duration: u.duration, demoMode: demo)
             }
         }
     }
@@ -891,6 +910,26 @@ final class RelayCore: ObservableObject {
     func play(key: String, label: String, ids: [String], context: String? = nil, catalog: CatalogMeta? = nil) {
         if let catalog, key.hasPrefix("cat|") { catalogMeta[key] = catalog }
         var finalIDs = ids
+        let isShufflePl = (context?.hasPrefix("pl:") == true && context?.hasSuffix(":shuffle") == true)
+        if isShufflePl, let ctx = context {
+            let pid = String(ctx.dropFirst(3).dropLast(8))
+            if let p = playlists.first(where: { $0.i == pid }) {
+                var shuf = p.t.map { "\(p.i)|\($0)" }
+                shuf.shuffle()
+                finalIDs = shuf
+                queue = PlayQueue(label: label, ids: finalIDs, index: 0, active: !finalIDs.isEmpty, isNativePlaylist: true)
+                qVer &+= 1; mismatched = 0; lastConfirmedKey = ""
+                optState = .playing; stateGrace = Date().addingTimeInterval(2.0)
+                optPos = 0; seekGrace = Date().addingTimeInterval(1.5)
+                snapshot.state = .playing; snapshot.position = 0; snapshot.shuffle = true
+                if let firstKey = finalIDs.first, let tr = trackFromKey(firstKey) {
+                    snapshot.track = tr; optTrack = tr; trackGrace = Date().addingTimeInterval(4.5); prefetchLyrics(for: tr)
+                }
+                if !isDemoMode { Task.detached { [music] in try? music.playPlaylist(id: pid, shuffled: true) } }
+                pushState(force: true, includeQueue: true)
+                return
+            }
+        }
         if finalIDs.isEmpty, let ctx = context {
             if ctx == "library" { finalIDs = libOrder.map { "library|\($0)" } }
             else if ctx.hasPrefix("pl:"), let p = playlists.first(where: { $0.i == String(ctx.dropFirst(3)) }) { finalIDs = p.t.map { "\(p.i)|\($0)" } }
@@ -1222,7 +1261,18 @@ final class RelayCore: ObservableObject {
             return (false, "accessibility_required")
         }
         let act: CatalogAction = mode == "next" ? .playNext : (mode == "add" ? .addToLibrary : .play)
-        if mode == "play" || mode == "next" || mode == "later" { queueInsert(key, next: mode != "later", catalog: meta) }
+        if mode == "play" {
+            let tr = Track(id: meta.id, playlistID: "cat", name: meta.n, artist: meta.a, album: meta.al, albumArtist: meta.a, genre: meta.genre ?? "", duration: meta.d, trackNumber: 1, discNumber: 1, favorited: false)
+            snapshot.track = tr; optTrack = tr; trackGrace = Date().addingTimeInterval(5.5)
+            snapshot.state = .playing; optState = .playing; stateGrace = Date().addingTimeInterval(3.0)
+            snapshot.position = 0; optPos = 0; seekGrace = Date().addingTimeInterval(2.5)
+            queue = PlayQueue(label: meta.al, ids: [key], index: 0, active: true, isNativePlaylist: true)
+            qVer &+= 1; lastConfirmedKey = ""; lastSyncedNativePlTrackID = ""
+            prefetchLyrics(for: tr)
+            pushState(force: true, includeQueue: true)
+        } else if mode == "next" || mode == "later" {
+            queueInsert(key, next: mode == "next", catalog: meta)
+        }
         Task.detached { [music] in _ = music.performCatalogAction(url: meta.url, trackName: meta.n, action: act) }
         return (true, nil)
     }

@@ -261,8 +261,8 @@ final class RelayServer: @unchecked Sendable {
             return HTTPResponse(statusCode: .ok, headers: [.contentType: "audio/wav", .cacheControl: "no-store"], body: HTTPBodySequence(from: AudioChunkByteSequence(stream: sub.stream), suggestedBufferSize: 16_384))
         case "/ws-audio":
             return try await WebSocketHTTPHandler(handler: MessageFrameWSHandler(handler: AudioStreamWSHandler(demoMode: AuthCache.shared.isDemo))).handleRequest(req)
-        case "/ws-audio-aac":
-            return try await WebSocketHTTPHandler(handler: MessageFrameWSHandler(handler: AudioStreamAACWSHandler(demoMode: AuthCache.shared.isDemo))).handleRequest(req)
+        case "/ws-audio-lossless", "/ws-audio-aac":
+            return try await WebSocketHTTPHandler(handler: MessageFrameWSHandler(handler: AudioStreamLosslessWSHandler(demoMode: AuthCache.shared.isDemo))).handleRequest(req)
         case "/art":
             let pl = req.query["pl"] ?? "library", id = req.query["id"] ?? "", w = Int(req.query["w"] ?? "300") ?? 300
             if let data = await core.sizedArtwork(trackID: id, playlist: pl, width: w) {
@@ -333,11 +333,11 @@ struct AudioStreamWSHandler: WSMessageHandler {
     }
 }
 
-struct AudioStreamAACWSHandler: WSMessageHandler {
+struct AudioStreamLosslessWSHandler: WSMessageHandler {
     let demoMode: Bool
     func makeMessages(for client: AsyncStream<WSMessage>) async throws -> AsyncStream<WSMessage> {
         let (out, cont) = AsyncStream<WSMessage>.makeStream(bufferingPolicy: .bufferingNewest(64))
-        let sub = AudioStreamer.shared.subscribeAAC(demoMode: demoMode)
+        let sub = AudioStreamer.shared.subscribeLossless(demoMode: demoMode)
         Task {
             let pump = Task { for await frag in sub.stream { cont.yield(.data(frag)) }; cont.finish() }
             for await _ in client {}

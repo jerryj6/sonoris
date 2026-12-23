@@ -136,17 +136,20 @@
                 <div class="lyr-title" id="lyrtitle"></div>
                 <div class="lyr-artist" id="lyrartist"></div>
               </div>
-              <button type="button" id="lyrclose" class="lyr-close" aria-label="Close lyrics"><svg width="17" height="17"><use href="#i-close"/></svg></button>
+              <button type="button" id="lyrclose" class="glass-circle" aria-label="Close lyrics"><svg width="17" height="17"><use href="#i-close"/></svg></button>
             </div>
             <div class="lyr-scroll" id="lyrscroll">
               <div class="lyr-lines" id="lyrlines"></div>
             </div>
             <div class="lyr-foot">
-              <div class="lyr-prog"><div class="lyr-prog-fill" id="lyrprog"></div></div>
+              <div class="np-seek lyr-seek">
+                <div class="liquid-slider-shell" id="lyrseek-shell"><canvas class="liquid-gl" aria-hidden="true"></canvas><input type="range" id="lyrseek" min="0" max="1000" value="0" aria-label="Seek"></div>
+                <div class="np-times"><span id="lyrelapsed">0:00</span><span id="lyrremain">-0:00</span></div>
+              </div>
               <div class="lyr-ctrls">
-                <button type="button" id="lyrprev" class="lyr-cbtn" aria-label="Previous"><svg width="24" height="24"><use href="#i-prev"/></svg></button>
-                <button type="button" id="lyrpp" class="lyr-cbtn play" aria-label="Play or pause"><svg width="28" height="28" id="lyrppicon"><use href="#i-play"/></svg></button>
-                <button type="button" id="lyrnext" class="lyr-cbtn" aria-label="Next"><svg width="24" height="24"><use href="#i-next"/></svg></button>
+                <button type="button" id="lyrprev" class="np-skip" aria-label="Previous"><svg><use href="#i-prev"/></svg></button>
+                <button type="button" id="lyrpp" class="np-play glass-clear" aria-label="Play or pause"><canvas class="liquid-gl np-play-gl" aria-hidden="true"></canvas><svg id="lyrppicon"><use href="#i-play"/></svg></button>
+                <button type="button" id="lyrnext" class="np-skip" aria-label="Next"><svg><use href="#i-next"/></svg></button>
               </div>
             </div>
           </section>

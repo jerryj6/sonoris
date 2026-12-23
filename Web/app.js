@@ -517,7 +517,12 @@ const LiquidGL = (() => {
   }
   function sizeCanvas(w) {
     if (!w?.el?.isConnected) return false;
+    const er = w.el.getBoundingClientRect();
+    if (er.width < 2 || er.height < 2) { w._vis = false; return false; }
+    w._vis = true;
+    if (!glLost && ensureGL() && !w.el.dataset.gl) w.el.dataset.gl = 'true';
     const r = w.canvas.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2) return false;
     return applySize(w, r.width, r.height);
   }
   // Dedicated direct WebGL context for high-frequency widgets (e.g. tab bar) — eliminates 2D drawImage GPU readback
@@ -577,23 +582,19 @@ const LiquidGL = (() => {
     if (!FS[w.prog]) return null;
     w._vis = false;
     w.ro = new ResizeObserver(entries => {
-      let cEntry = null, eEntry = null;
-      for (const en of entries) { if (en.target === w.canvas) cEntry = en; else if (en.target === w.el) eEntry = en; }
-      if (eEntry) w._vis = eEntry.contentRect.width >= 2 && eEntry.contentRect.height >= 2;
-      if (cEntry) {
-        const cr = cEntry.contentRect;
+      for (const en of entries) {
+        if (en.target !== w.el) continue;
+        const cr = en.contentRect;
         if (cr.width < 2 || cr.height < 2) { w._vis = false; return; }
         w._vis = true;
         if (glArmed) {
-          const ch = applySize(w, cr.width, cr.height);
+          const ch = sizeCanvas(w);
           if (ch || !w._sized) { w.onResize?.(); if (w.markDirty) w.markDirty(); }
           kick(w);
         }
-      } else if (glArmed && w._vis && !w._sized && sizeCanvas(w)) {
-        w.onResize?.(); if (w.markDirty) w.markDirty(); kick(w);
       }
     });
-    w.ro.observe(w.el); w.ro.observe(w.canvas);
+    w.ro.observe(w.el);
     widgets.add(w);
     if (glArmed) requestAnimationFrame(() => { if (sizeCanvas(w)) { w.onResize?.(); kick(w); } });
     return w;
@@ -909,7 +910,7 @@ function mountTabBar(barEl) {
   return (tabBarGL = LiquidGL.register(w));
 }
 
-let orbGL = null;
+const orbGLs = [];
 function mountOrb(btnEl) {
   const canvas = btnEl?.querySelector('canvas.np-play-gl'); if (!canvas) return null;
   const fgCanvas = document.createElement('canvas');
@@ -926,7 +927,7 @@ function mountOrb(btnEl) {
       if (fgCanvas.width !== pw || fgCanvas.height !== ph) { fgCanvas.width = pw; fgCanvas.height = ph; }
       const c = fgCanvas.getContext('2d'); c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, this.width, this.height);
       const pl = S.s.state === 'playing';
-      const lyrOn = $('#view-now')?.classList.contains('lyrics-open');
+      const lyrOn = btnEl.id === 'lyrpp' || $('#view-now')?.classList.contains('lyrics-open');
       c.fillStyle = (isDark() || lyrOn) ? '#f5f5f7' : '#111114';
       c.save(); c.translate(this.width * 0.5 - 13, this.height * 0.5 - 13); c.scale(26 / 24, 26 / 24);
       if (pl) { c.fillRect(6.5, 4.5, 3.8, 15); c.fillRect(13.7, 4.5, 3.8, 15); }
@@ -939,9 +940,10 @@ function mountOrb(btnEl) {
       if (this.width < 28 || this.height < 28) return false;
       if (this.texDirty) this.paintFG();
       const m = LiquidGL.stepSpring(this.stPr, this.dragging ? 1 : 0, 520, 24, dt);
+      const lyrOn = btnEl.id === 'lyrpp' || $('#view-now')?.classList.contains('lyrics-open');
       LiquidGL.render(this.canvas, 'orb', {
         size: [this.width, this.height], radius: Math.max(16, (Math.min(this.width, this.height) - 32) * 0.5),
-        press: Math.max(0, Math.min(1.15, this.stPr.v)), dark: isDark() ? 1 : 0, art: artRGB,
+        press: Math.max(0, Math.min(1.15, this.stPr.v)), dark: (isDark() || lyrOn) ? 1 : 0, art: artRGB,
       }, tex);
       return m;
     },
@@ -949,9 +951,11 @@ function mountOrb(btnEl) {
   btnEl.addEventListener('pointerdown', () => { w.dragging = true; LiquidGL.kick(w); });
   const end = () => { if (!w.dragging) return; w.dragging = false; LiquidGL.kick(w); };
   addEventListener('pointerup', end); addEventListener('pointercancel', end);
-  return (orbGL = LiquidGL.register(w));
+  const reg = LiquidGL.register(w);
+  if (reg) orbGLs.push(reg);
+  return reg;
 }
-let seekGL = null, volGL = null, preampGL = null, crossfadeGL = null;
+let seekGL = null, lyrSeekGL = null, volGL = null, preampGL = null, crossfadeGL = null;
 
 /* ============ Theme & Accent Color ============ */
 const ACCENTS = [
@@ -1174,7 +1178,9 @@ let posAnchorPos = 0, posAnchorAt = performance.now();
 let activeRows = [];
 const currentPosMs = () => {
   const base = posAnchorPos + (S.s.state === 'playing' && !scrubbing ? Math.max(0, (performance.now() - posAnchorAt) / 1000) : 0);
-  return Math.max(0, Math.min((S.tr?.d || 9999), base)) * 1000;
+  // Sync visual playhead & live lyrics to the exact audio coming out of the phone when streaming
+  const streamLag = (streamOn && window.__sonorisStreamStats?.leadMs > 0) ? Math.min(2.0, window.__sonorisStreamStats.leadMs / 1000) : 0;
+  return Math.max(0, Math.min((S.tr?.d || 9999), base - streamLag)) * 1000;
 };
 
 function onState(m) {
@@ -1223,7 +1229,7 @@ function extractChroma(img) {
       if (ws2 > 0.4) rs.setProperty('--art-rgb-2', `${Math.round(r2 / ws2)},${Math.round(g2 / ws2)},${Math.round(b2 / ws2)}`);
       else rs.setProperty('--art-rgb-2', `${Math.min(255, cr + 34)},${Math.max(0, cg - 18)},${Math.min(255, cb + 24)}`);
     } else { rs.removeProperty('--art-rgb'); rs.removeProperty('--art-rgb-2'); artRGB = accentNorm.slice(); }
-    if (orbGL) LiquidGL.kick(orbGL);
+    orbGLs.forEach(o => LiquidGL.kick(o));
     if (tabBarGL) LiquidGL.kick(tabBarGL);
   } catch { document.documentElement.style.removeProperty('--art-rgb'); document.documentElement.style.removeProperty('--art-rgb-2'); artRGB = accentNorm.slice(); }
 }
@@ -1322,23 +1328,34 @@ function renderPlayIcons() {
   $('#npppicon').innerHTML = `<use href="#${pl ? 'i-pause' : 'i-play'}"/>`;
   $('#minipp').innerHTML = `<svg><use href="#${pl ? 'i-pause' : 'i-play'}"/></svg>`;
   const lpp = $('#lyrppicon'); if (lpp) lpp.innerHTML = `<use href="#${pl ? 'i-pause' : 'i-play'}"/>`;
-  if (orbGL) { orbGL.markDirty(); LiquidGL.kick(orbGL); }
+  orbGLs.forEach(o => { o.markDirty(); LiquidGL.kick(o); });
   markPlayingRows();
   if (lyricsOpen) kickLyricsLoop();
 }
 function renderSeek() {
-  const t = S.tr, sl = $('#npseek');
-  if (!t) { sl.value = 0; setFill(sl); seekGL?.sync(); $('#npelapsed').textContent = '0:00'; $('#npremain').textContent = '-0:00'; $('#miniprog').style.setProperty('--p', '0%'); return; }
-  const pos = Math.min(S.s.pos, t.d), full = t.d > 0 && t.d - pos <= 0.8, frac = t.d ? Math.min(1, pos / t.d) : 0;
-  if (!held(sl) && Date.now() > seekLock) {
-    const nv = full ? 1000 : frac * 1000;
-    if (Math.abs(+sl.value - nv) >= 0.4) { sl.value = nv; setFill(sl); if (activeTab === 'now') seekGL?.sync(); }
+  const t = S.tr, sl = $('#npseek'), lsl = $('#lyrseek');
+  if (!t) {
+    sl.value = 0; setFill(sl); seekGL?.sync();
+    if (lsl) { lsl.value = 0; setFill(lsl); lyrSeekGL?.sync(); }
+    $('#npelapsed').textContent = '0:00'; $('#npremain').textContent = '-0:00';
+    if ($('#lyrelapsed')) $('#lyrelapsed').textContent = '0:00';
+    if ($('#lyrremain')) $('#lyrremain').textContent = '-0:00';
+    $('#miniprog').style.setProperty('--p', '0%'); return;
   }
-  $('#npelapsed').textContent = fmtT(full ? t.d : pos);
-  $('#npremain').textContent = '-' + fmtT(Math.max(0, full ? 0 : t.d - pos));
-  const pct = (frac * 100).toFixed(2) + '%';
-  $('#miniprog').style.setProperty('--p', pct);
-  $('#lyrprog')?.style.setProperty('--p', pct);
+  const streamLag = (streamOn && window.__sonorisStreamStats?.leadMs > 0) ? Math.min(2.0, window.__sonorisStreamStats.leadMs / 1000) : 0;
+  const pos = Math.max(0, Math.min(S.s.pos - streamLag, t.d)), full = t.d > 0 && t.d - pos <= 0.8, frac = t.d ? Math.min(1, pos / t.d) : 0;
+  const nv = full ? 1000 : frac * 1000;
+  if (!held(sl) && Date.now() > seekLock && Math.abs(+sl.value - nv) >= 0.4) {
+    sl.value = nv; setFill(sl); if (activeTab === 'now') seekGL?.sync();
+  }
+  if (lsl && !held(lsl) && Date.now() > seekLock && Math.abs(+lsl.value - nv) >= 0.4) {
+    lsl.value = nv; setFill(lsl); if (lyricsOpen) lyrSeekGL?.sync();
+  }
+  const elTxt = fmtT(full ? t.d : pos), remTxt = '-' + fmtT(Math.max(0, full ? 0 : t.d - pos));
+  $('#npelapsed').textContent = elTxt; $('#npremain').textContent = remTxt;
+  if ($('#lyrelapsed')) $('#lyrelapsed').textContent = elTxt;
+  if ($('#lyrremain')) $('#lyrremain').textContent = remTxt;
+  $('#miniprog').style.setProperty('--p', (frac * 100).toFixed(2) + '%');
 }
 
 const dragging = new Set(), held = el => dragging.has(el);
@@ -1635,6 +1652,15 @@ $('#npseek').addEventListener('input', e => {
   if (S.tr) { const p = (e.target.value / 1000) * S.tr.d; $('#npelapsed').textContent = fmtT(p); $('#npremain').textContent = '-' + fmtT(Math.max(0, S.tr.d - p)); }
 });
 $('#npseek').addEventListener('change', e => {
+  seekLock = Date.now() + 1400;
+  if (S.tr) { S.s.pos = (e.target.value / 1000) * S.tr.d; posAnchorPos = S.s.pos; posAnchorAt = performance.now(); control('seek', S.s.pos); renderSeek(); if (lyricsOpen) updateLyricsFrame(true); }
+  setTimeout(() => scrubbing = false, 450);
+});
+$('#lyrseek')?.addEventListener('input', e => {
+  scrubbing = true; seekLock = Date.now() + 1400;
+  if (S.tr) { const p = (e.target.value / 1000) * S.tr.d; if ($('#lyrelapsed')) $('#lyrelapsed').textContent = fmtT(p); if ($('#lyrremain')) $('#lyrremain').textContent = '-' + fmtT(Math.max(0, S.tr.d - p)); }
+});
+$('#lyrseek')?.addEventListener('change', e => {
   seekLock = Date.now() + 1400;
   if (S.tr) { S.s.pos = (e.target.value / 1000) * S.tr.d; posAnchorPos = S.s.pos; posAnchorAt = performance.now(); control('seek', S.s.pos); renderSeek(); if (lyricsOpen) updateLyricsFrame(true); }
   setTimeout(() => scrubbing = false, 450);
@@ -1939,12 +1965,38 @@ function positionTabLens(idx, anim = true, dirtyFG = true) {
     $$('#tabbar button').forEach((b, i) => { const on = i === hi; if (b.classList.contains('on') !== on) ch = true; b.classList.toggle('on', on); });
     tabBarGL?.setTarget(x, lw, true, ch);
   };
-  bar.addEventListener('pointerdown', e => { if (!e.target.closest('button[data-tab]')) return; dr = true; sx = lx = e.clientX; lt = performance.now(); try { bar.setPointerCapture(e.pointerId); } catch {} bar.classList.add('pressed'); if (tabBarGL) { tabBarGL.dragging = true; } move(e.clientX, 0); });
-  bar.addEventListener('pointermove', e => { if (!dr) return; const n = performance.now(), vx = (e.clientX - lx) / Math.max(8, n - lt); lx = e.clientX; lt = n; if (Math.abs(e.clientX - sx) > 4) bar.classList.add('dragging'); move(e.clientX, vx); });
+  const onMv = e => {
+    if (!dr) return;
+    const n = performance.now(), vx = (e.clientX - lx) / Math.max(8, n - lt);
+    lx = e.clientX; lt = n;
+    if (Math.abs(e.clientX - sx) > 4) bar.classList.add('dragging');
+    move(e.clientX, vx);
+  };
+  const cleanup = () => {
+    dr = false; bar.classList.remove('pressed', 'dragging');
+    ['--drag-x', '--drag-sx', '--drag-sy'].forEach(p => bar.style.removeProperty(p));
+    removeEventListener('pointermove', onMv); removeEventListener('pointerup', onUp); removeEventListener('pointercancel', onCancel);
+    if (tabBarGL) { tabBarGL.dragging = false; LiquidGL.kick(tabBarGL); }
+  };
+  const onUp = e => {
+    if (!dr) return; cleanup();
+    const r = bar.getBoundingClientRect();
+    switchTab(TABS[Math.floor(Math.max(0, Math.min(0.999, (e.clientX - r.left) / r.width)) * 4)] || 'now');
+  };
+  const onCancel = () => {
+    if (!dr) return; cleanup();
+    $$('#tabbar button').forEach(b => b.classList.toggle('on', b.dataset.tab === activeTab));
+    tabBarGL?.markDirty(); positionTabLens(TABS.indexOf(activeTab), true, true);
+  };
+  bar.addEventListener('pointerdown', e => {
+    if (!e.target.closest('button[data-tab]')) return;
+    dr = true; sx = lx = e.clientX; lt = performance.now();
+    bar.classList.add('pressed');
+    if (tabBarGL) { tabBarGL.dragging = true; }
+    addEventListener('pointermove', onMv); addEventListener('pointerup', onUp); addEventListener('pointercancel', onCancel);
+    move(e.clientX, 0);
+  });
   bar.addEventListener('touchmove', e => dr && e.preventDefault(), { passive: false });
-  const reset = () => { dr = false; bar.classList.remove('pressed', 'dragging'); ['--drag-x', '--drag-sx', '--drag-sy'].forEach(p => bar.style.removeProperty(p)); if (tabBarGL) { tabBarGL.dragging = false; LiquidGL.kick(tabBarGL); } };
-  bar.addEventListener('pointerup', e => { if (!dr) return; reset(); const r = bar.getBoundingClientRect(); switchTab(TABS[Math.floor(Math.max(0, Math.min(0.999, (e.clientX - r.left) / r.width)) * 4)] || 'now'); });
-  bar.addEventListener('pointercancel', () => { if (!dr) return; reset(); $$('#tabbar button').forEach(b => b.classList.toggle('on', b.dataset.tab === activeTab)); tabBarGL?.markDirty(); positionTabLens(TABS.indexOf(activeTab), true); });
 })();
 
 const syncSidebar = () => {
@@ -2298,7 +2350,7 @@ function openPlaylist(p, anim = 'push') {
   const mKeys = p.ca ? null : (() => { const s = new Set(), out = []; for (const id of p.t) { const m = lib.tracks[id]; if (!m) continue; const sig = normStr(m.al) || id; if (!s.has(sig)) { s.add(sig); out.push(`${p.i}|${id}`); if (out.length === 4) break; } } return out; })();
   heroSetup(nm, p.s ? 'Smart playlist' : 'Playlist', `${plural(keys.length, 'song')} · ${dur}`, p.ca ? `${p.i}|__playlist__` : keys[0], null, mKeys);
   detailCtx = `pl:${p.i}`; $('#detailplay').onclick = () => keys.length && playKey(keys[0], [], nm, detailCtx);
-  $('#detailshuffle').onclick = () => { if (!keys.length) return; const s = keys.slice().sort(() => Math.random() - .5); playKey(s[0], s, nm); };
+  $('#detailshuffle').onclick = () => { if (!keys.length) return; playKey(keys[0], [], nm, `pl:${p.i}:shuffle`); };
   renderDetailTracks(keys, false); openDetail('playlist', p, false, prevTitle, anim);
 }
 function openArtist(a, nested = false, anim = 'push') {
@@ -2582,7 +2634,7 @@ on($('#deviceslist'), 'click', 'button[data-da]', (_, b) => {
 
 /* ============ 1:1 Apple Music Live Synced Lyrics ============ */
 let lyricsOpen = false, lyricsData = null, lyricsLastIdx = -2, lyricsRAF = 0, lyricsUserScrollUntil = 0;
-let lyricsLineEls = [], lyricsWordSets = [];
+let lyricsItems = [], lyricsEls = [], lyricsWordSets = [];
 
 function updateLyricsHeader(t) {
   const art = $('#lyrart'), ti = $('#lyrtitle'), ar = $('#lyrartist');
@@ -2611,14 +2663,33 @@ async function fetchLyricsNow() {
 
 function renderLyrics() {
   const box = $('#lyrlines'); if (!box) return;
-  lyricsLastIdx = -2; lyricsLineEls = []; lyricsWordSets = [];
+  lyricsLastIdx = -2; lyricsItems = []; lyricsEls = []; lyricsWordSets = [];
   const p = lyricsData;
   if (!p || !Array.isArray(p.lines) || !p.lines.length || p.sync === 'none') {
     box.innerHTML = '<div class="lyr-empty">No lyrics available for this song.</div>';
     return;
   }
   const isSyl = p.sync === 'syllable', isLine = p.sync === 'line', isPlain = p.sync === 'plain';
-  box.innerHTML = p.lines.map((ln, idx) => {
+  // Build unified timeline with 1:1 Apple Music instrumental interlude dot markers (•••)
+  const items = [];
+  if (!isPlain && p.lines[0].s >= 2200) {
+    items.push({ kind: 'dots', s: 0, e: p.lines[0].s });
+  }
+  for (let i = 0; i < p.lines.length; i++) {
+    const ln = p.lines[i];
+    const nextS = i + 1 < p.lines.length ? p.lines[i + 1].s : ((S.tr?.d || 0) * 1000 || (ln.e || ln.s + 4000));
+    const lnEnd = ln.e > ln.s ? ln.e : Math.min(nextS, ln.s + 5000);
+    items.push({ kind: 'line', ln, s: ln.s || 0, e: lnEnd, lineIdx: i });
+    if (!isPlain && i + 1 < p.lines.length && nextS - lnEnd >= 4200) {
+      items.push({ kind: 'dots', s: lnEnd, e: nextS });
+    }
+  }
+  lyricsItems = items;
+  box.innerHTML = items.map((it, idx) => {
+    if (it.kind === 'dots') {
+      return `<div class="lyr-interlude" data-idx="${idx}" data-s="${it.s}" data-e="${it.e}" data-dist="2" aria-label="Instrumental interlude"><i></i><i></i><i></i></div>`;
+    }
+    const ln = it.ln;
     const cls = ['lyr-line', ln.right ? 'is-right' : '', isLine ? 'is-line-sync' : '', isPlain ? 'is-plain' : ''].filter(Boolean).join(' ');
     let inner = '';
     if (isSyl && Array.isArray(ln.words) && ln.words.length) {
@@ -2634,29 +2705,31 @@ function renderLyrics() {
     } else if (ln.bgText) {
       inner += `<span class="lyr-bg-line">${esc(ln.bgText)}</span>`;
     }
-    return `<button type="button" class="${cls}" data-idx="${idx}" data-s="${ln.s || 0}" data-e="${ln.e || 0}" data-dist="3">${inner}</button>`;
+    return `<button type="button" class="${cls}" data-idx="${it.lineIdx}" data-s="${ln.s || 0}" data-e="${it.e}" data-dist="3">${inner}</button>`;
   }).join('');
-  lyricsLineEls = [...box.querySelectorAll('.lyr-line')];
-  lyricsWordSets = lyricsLineEls.map(el => [...el.querySelectorAll('.lyr-w')].map(w => ({ el: w, s: +w.dataset.s || 0, e: Math.max((+w.dataset.s || 0) + 60, +w.dataset.e || 0) })));
+  lyricsEls = [...box.children];
+  lyricsWordSets = lyricsEls.map(el => el.classList.contains('lyr-line')
+    ? [...el.querySelectorAll('.lyr-w')].map(w => ({ el: w, s: +w.dataset.s || 0, e: Math.max((+w.dataset.s || 0) + 60, +w.dataset.e || 0) }))
+    : []);
   updateLyricsFrame(true);
   kickLyricsLoop();
 }
 
 function updateLyricsFrame(forceScroll = false) {
   const p = lyricsData;
-  if (!lyricsOpen || !p || p.sync === 'plain' || p.sync === 'none' || !lyricsLineEls.length) return;
+  if (!lyricsOpen || !p || p.sync === 'plain' || p.sync === 'none' || !lyricsEls.length) return;
   const nowMs = currentPosMs();
-  const lines = p.lines;
-  let active = -1;
-  for (let i = 0; i < lines.length; i++) {
-    if (nowMs >= lines[i].s - 120) active = i;
+  let active = 0;
+  for (let i = 0; i < lyricsItems.length; i++) {
+    const it = lyricsItems[i];
+    const lead = it.kind === 'line' ? 120 : 0;
+    if (nowMs >= it.s - lead) active = i;
     else break;
   }
-  if (active < 0) active = 0;
   if (active !== lyricsLastIdx || forceScroll) {
     lyricsLastIdx = active;
-    for (let i = 0; i < lyricsLineEls.length; i++) {
-      const el = lyricsLineEls[i], d = Math.min(3, Math.abs(i - active));
+    for (let i = 0; i < lyricsEls.length; i++) {
+      const el = lyricsEls[i], d = Math.min(3, Math.abs(i - active));
       el.dataset.dist = String(d);
       el.dataset.past = i < active ? '1' : '0';
       if (i !== active && lyricsWordSets[i]?.length) {
@@ -2664,13 +2737,25 @@ function updateLyricsFrame(forceScroll = false) {
         for (const w of lyricsWordSets[i]) { w.el.style.setProperty('--wp', done); w.el.style.setProperty('--wl', '0'); delete w.el.dataset.lit; }
       }
     }
-    const sc = $('#lyrscroll'), targetEl = lyricsLineEls[active];
+    const sc = $('#lyrscroll'), targetEl = lyricsEls[active];
     if (sc && targetEl && (forceScroll || performance.now() > lyricsUserScrollUntil)) {
       const top = Math.max(0, targetEl.offsetTop - sc.clientHeight * 0.34);
       sc.scrollTo({ top, behavior: forceScroll ? 'auto' : 'smooth' });
     }
   }
-  if (p.sync === 'syllable' && lyricsWordSets[active]?.length) {
+  const curItem = lyricsItems[active];
+  if (curItem?.kind === 'dots') {
+    const prog = Math.max(0, Math.min(1, (nowMs - curItem.s) / Math.max(400, curItem.e - curItem.s)));
+    const pulse = 0.5 + 0.5 * Math.sin(performance.now() * 0.0045);
+    const dots = lyricsEls[active].children;
+    for (let k = 0; k < 3; k++) {
+      const dProg = Math.max(0, Math.min(1, (prog - k * 0.30) / 0.36));
+      const alpha = 0.24 + dProg * 0.76 * (0.86 + 0.14 * pulse);
+      const scale = 0.84 + dProg * 0.22 + (dProg > 0.05 && dProg < 0.98 ? pulse * 0.08 : 0);
+      dots[k].style.setProperty('--da', alpha.toFixed(3));
+      dots[k].style.setProperty('--ds', scale.toFixed(3));
+    }
+  } else if (p.sync === 'syllable' && lyricsWordSets[active]?.length) {
     for (const w of lyricsWordSets[active]) {
       const prog = Math.max(0, Math.min(1, (nowMs - w.s) / Math.max(40, w.e - w.s)));
       const lift = prog > 0 && prog < 1 ? Math.sin(prog * Math.PI) : 0;
@@ -2679,7 +2764,6 @@ function updateLyricsFrame(forceScroll = false) {
       if (prog > 0.04) w.el.dataset.lit = '1'; else delete w.el.dataset.lit;
     }
   }
-  if (S.tr?.d > 0) $('#lyrprog')?.style.setProperty('--p', (Math.min(1, (nowMs / 1000) / S.tr.d) * 100).toFixed(2) + '%');
 }
 
 function kickLyricsLoop() {
@@ -2701,9 +2785,11 @@ function setLyricsOpen(open) {
   $('#nplyricsbtn')?.classList.toggle('on', lyricsOpen);
   document.body.classList.toggle('lyrics-open', lyricsOpen);
   document.body.classList.toggle('lyrics-mobile', lyricsOpen);
-  if (orbGL) { orbGL.markDirty(); LiquidGL.kick(orbGL); }
+  orbGLs.forEach(o => { o.markDirty(); LiquidGL.kick(o); });
   if (lyricsOpen) {
     updateLyricsHeader(S.tr);
+    renderSeek();
+    requestAnimationFrame(() => LiquidGL.resizeAll());
     if (lyricsData && lyricsData.trackId === S.tr?.id) renderLyrics();
     else fetchLyricsNow();
     kickLyricsLoop();
@@ -2736,24 +2822,12 @@ on($('#lyrlines'), 'click', '.lyr-line', (_, btn) => {
   sc?.addEventListener('touchstart', onUser, { passive: true });
 })();
 
-/* ============ AirPlay & Phone Audio Stream (Hardware AAC-LC fMP4 + Telemetry) ============ */
+/* ============ AirPlay & 24-bit Lossless Audio Stream + Telemetry ============ */
 const SELF_LABEL = () => /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) ? 'This phone' : 'This browser';
-const SILENT_WAV_URI = (() => {
-  const sr = 8000, n = sr, buf = new ArrayBuffer(44 + n), v = new DataView(buf);
-  const wStr = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
-  wStr(0, 'RIFF'); v.setUint32(4, 36 + n, true); wStr(8, 'WAVEfmt '); v.setUint32(16, 16, true);
-  v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, sr, true); v.setUint32(28, sr, true);
-  v.setUint16(32, 1, true); v.setUint16(34, 8, true); wStr(36, 'data'); v.setUint32(40, n, true);
-  new Uint8Array(buf, 44).fill(128);
-  let bin = ''; const u8 = new Uint8Array(buf);
-  for (let i = 0; i < u8.length; i++) bin += String.fromCharCode(u8[i]);
-  return 'data:audio/wav;base64,' + btoa(bin);
-})();
-let streamOn = false, streamCtx = null, streamWorker = null, streamNode = null, streamGain = null, streamSrcs = new Set();
-let streamAACWS = null, streamMS = null, streamMSURL = null, streamSB = null, streamLogTimer = 0, streamStatsTimer = 0;
+let streamOn = false, streamAACWS = null, streamMS = null, streamMSURL = null, streamSB = null, streamLogTimer = 0, streamStatsTimer = 0;
 let streamLogQ = [];
 let localVol = Math.max(0, Math.min(100, +(localStorage.getItem('sonoris_local_vol') ?? 100) || 100)), localMute = false;
-let streamMeta = { permissionOK: true, aac: true }, apList = [];
+let streamMeta = { permissionOK: true, lossless: true }, apList = [];
 
 function logStreamEvent(type, extra = {}) {
   streamLogQ.push({ ts: Date.now(), ev: type, did: DEVICE_ID.slice(0, 8), ...extra });
@@ -2773,11 +2847,8 @@ function flushStreamLogs() {
 
 function applyLocalStreamVol() {
   const g = localMute ? 0 : Math.pow(Math.max(0, Math.min(100, localVol)) / 100, 1.5);
-  if (streamGain && streamCtx) {
-    try { streamGain.gain.setTargetAtTime(g, streamCtx.currentTime, 0.015); } catch { streamGain.gain.value = g; }
-  }
   const au = $('#liveaudio');
-  if (au && streamMS) {
+  if (au && streamOn) {
     try { au.muted = !!localMute; au.volume = g; } catch {}
   }
 }
@@ -2798,12 +2869,6 @@ const stopStream = () => {
   streamSB = null;
   if (streamMS) { try { if (streamMS.readyState === 'open') streamMS.endOfStream(); } catch {} streamMS = null; }
   if (streamMSURL) { try { URL.revokeObjectURL(streamMSURL); } catch {} streamMSURL = null; }
-  for (const s of streamSrcs) { try { s.stop(); s.disconnect(); } catch {} }
-  streamSrcs.clear();
-  try { streamWorker?.postMessage({ t: 'stop' }); streamWorker?.terminate(); } catch {} streamWorker = null;
-  try { streamNode?.disconnect(); } catch {} streamNode = null;
-  try { streamGain?.disconnect(); } catch {} streamGain = null;
-  try { streamCtx?.close(); } catch {} streamCtx = null;
   const au = $('#liveaudio');
   if (au) { au.onwaiting = au.onstalled = au.onplaying = au.onerror = null; au.pause(); au.loop = false; au.playbackRate = 1.0; au.srcObject = null; au.removeAttribute('src'); }
   updateAirPlayBtn(); renderPlayer();
@@ -2942,17 +3007,17 @@ self.onmessage = ev => {
   ws.onerror = () => { try { ws && ws.close(); } catch {} };
 };`;
 
-async function startAACStream() {
+async function startLosslessStream() {
   const MS = window.ManagedMediaSource || window.MediaSource;
   const au = $('#liveaudio');
-  const mime = 'audio/mp4; codecs="mp4a.40.2"';
+  const mime = 'audio/mp4; codecs="flac"';
   if (!MS || !au || typeof MS.isTypeSupported !== 'function' || !MS.isTypeSupported(mime)) return false;
 
   const isManaged = !!window.ManagedMediaSource;
   const stStats = {
-    mode: isManaged ? 'managed-mse-aac' : 'mse-aac',
+    mode: isManaged ? 'managed-mse-flac-lossless' : 'mse-flac-lossless',
     fragsRx: 0, bytesRx: 0, stalls: 0, underruns: 0, leadMs: 0, currentTime: 0, bitrateKbps: 0,
-    startedAt: Date.now(), playing: false,
+    startedAt: Date.now(), playing: false, lossless: true,
   };
   streamOn = true; window.__sonorisStreamStats = stStats;
   const ms = new MS();
@@ -2965,7 +3030,7 @@ async function startAACStream() {
   au.srcObject = null;
   au.src = msURL;
   applyLocalStreamVol();
-  logStreamEvent('aac_start', { mode: stStats.mode, ios: IS_IOS(), pwa: IS_PWA() });
+  logStreamEvent('lossless_start', { mode: stStats.mode, ios: IS_IOS(), pwa: IS_PWA() });
 
   const q = [];
   let sb = null, playAttempted = false, lastPruneAt = 0;
@@ -2990,22 +3055,22 @@ async function startAACStream() {
     stStats.currentTime = +cur.toFixed(3);
     const elapsedS = Math.max(0.5, (Date.now() - stStats.startedAt) / 1000);
     stStats.bitrateKbps = Math.round((stStats.bytesRx * 8) / elapsedS / 1000);
-    if (!playAttempted && lead >= 0.24) {
+    if (!playAttempted && lead >= 0.30) {
       playAttempted = true;
-      au.play().then(() => { stStats.playing = true; logStreamEvent('aac_playing', { leadMs: stStats.leadMs }); }).catch(err => {
-        logStreamEvent('aac_play_err', { msg: String(err?.message || err) });
+      au.play().then(() => { stStats.playing = true; logStreamEvent('lossless_playing', { leadMs: stStats.leadMs }); }).catch(err => {
+        logStreamEvent('lossless_play_err', { msg: String(err?.message || err) });
       });
-    } else if (au.paused && lead >= 0.36 && stStats.playing) {
+    } else if (au.paused && lead >= 0.42 && stStats.playing) {
       au.play().catch(() => {});
     }
-    // Live-edge governor: never hard-jump unless far behind; trim small drift with an inaudible 2% rate nudge.
-    if (lead > 1.8) {
-      au.currentTime = Math.max(cur, end - 0.5);
+    // Never hard-jump during normal playback (zero skips); only recover if OS suspended for > 3.5s
+    if (lead > 3.5) {
+      au.currentTime = Math.max(cur, end - 0.55);
       au.playbackRate = 1.0;
-      logStreamEvent('drift_jump', { fromLeadMs: Math.round(lead * 1000) });
-    } else if (lead > 0.8) {
-      if (au.playbackRate !== 1.02) au.playbackRate = 1.02;
-    } else if (lead < 0.5 && au.playbackRate !== 1.0) {
+      logStreamEvent('drift_recover', { fromLeadMs: Math.round(lead * 1000) });
+    } else if (lead > 1.1) {
+      if (au.playbackRate !== 1.015) au.playbackRate = 1.015;
+    } else if (lead < 0.55 && au.playbackRate !== 1.0) {
       au.playbackRate = 1.0;
     }
     if (sb && !sb.updating && cur > 14 && Date.now() - lastPruneAt > 4000) {
@@ -3032,28 +3097,27 @@ async function startAACStream() {
   au.onplaying = () => { stStats.playing = true; };
   au.onerror = () => logStreamEvent('audio_el_err', { code: au.error?.code || 0 });
 
-  // Kick playback immediately inside user gesture so iOS Safari unlocks AVAudioSession
   au.play().catch(() => {});
 
-  const wsURL = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws-audio-aac?key=${encodeURIComponent(KEY)}`;
+  const wsURL = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws-audio-lossless?key=${encodeURIComponent(KEY)}`;
   const aacWS = new WebSocket(wsURL);
   aacWS.binaryType = 'arraybuffer';
   streamAACWS = aacWS;
-  aacWS.onopen = () => logStreamEvent('aac_ws_open');
+  aacWS.onopen = () => logStreamEvent('lossless_ws_open');
   aacWS.onmessage = e => {
     if (!streamOn || streamAACWS !== aacWS || !(e.data instanceof ArrayBuffer)) return;
     stStats.fragsRx++;
     stStats.bytesRx += e.data.byteLength;
-    if (stStats.fragsRx === 1) logStreamEvent('aac_init_seg', { bytes: e.data.byteLength });
-    if (q.length > 24) q.splice(0, q.length - 8);
+    if (stStats.fragsRx === 1) logStreamEvent('lossless_init_seg', { bytes: e.data.byteLength });
+    if (q.length > 32) q.splice(0, q.length - 10);
     q.push(e.data);
     flushQ();
   };
   aacWS.onclose = ev => {
-    logStreamEvent('aac_ws_close', { code: ev.code, fragsRx: stStats.fragsRx });
+    logStreamEvent('lossless_ws_close', { code: ev.code, fragsRx: stStats.fragsRx });
     if (streamOn && streamAACWS === aacWS) { stopStream(); loadAirPlay(); toast('Audio stream closed'); }
   };
-  aacWS.onerror = () => { logStreamEvent('aac_ws_err'); try { aacWS.close(); } catch {} };
+  aacWS.onerror = () => { logStreamEvent('lossless_ws_err'); try { aacWS.close(); } catch {} };
 
   clearInterval(streamLogTimer); streamLogTimer = setInterval(flushStreamLogs, 2500);
   clearInterval(streamStatsTimer); streamStatsTimer = setInterval(() => {
@@ -3062,7 +3126,7 @@ async function startAACStream() {
   }, 5000);
 
   updateAirPlayBtn(); renderPlayer(); renderAP(apList); updateMediaSession(S.tr);
-  toast('Streaming HD AAC to this device (Mac locked muted)');
+  toast('Streaming 24-bit Lossless to this device (Mac muted)');
   return true;
 }
 
@@ -3070,127 +3134,25 @@ async function toggleStream() {
   if (streamOn) { stopStream(); loadAirPlay(); return toast('Switched back to Mac'); }
   if (!streamMeta.permissionOK) { api('/api/stream', { method: 'POST', body: JSON.stringify({ requestPermission: true }) }).catch(() => {}); return toast('Allow Screen Recording on your Mac first'); }
   const MS = window.ManagedMediaSource || window.MediaSource;
-  if (!window.__sonorisForcePCMStream && MS && typeof MS.isTypeSupported === 'function' && MS.isTypeSupported('audio/mp4; codecs="mp4a.40.2"')) {
-    if (await startAACStream()) return;
+  if (!window.__sonorisForceWAVStream && MS && typeof MS.isTypeSupported === 'function' && MS.isTypeSupported('audio/mp4; codecs="flac"')) {
+    if (await startLosslessStream()) return;
   }
-  const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return toast('Web Audio unsupported');
-  try {
-    const ctx = new AC({ sampleRate: 48000, latencyHint: 'interactive' });
-    const sr = ctx.sampleRate || 48000;
-    const stStats = { packetsRx: 0, seqGaps: 0, underruns: 0, jitterMs: 0, targetMs: 160, fillMs: 0, mode: 'worklet', sampleRate: sr };
-    streamCtx = ctx; streamOn = true; window.__sonorisStreamStats = stStats;
-    logStreamEvent('pcm_start', { sr, secure: window.isSecureContext });
-    clearInterval(streamLogTimer); streamLogTimer = setInterval(flushStreamLogs, 2500);
-    // Keep iOS background AVAudioSession & Lock Screen MediaSession active with an isolated silent WAV
-    const au = $('#liveaudio');
-    if (au) {
-      au.srcObject = null; au.src = SILENT_WAV_URI; au.loop = true; au.volume = 0.01;
-      try { await Promise.race([au.play(), new Promise(r => setTimeout(r, 150))]); } catch {}
-    }
-    if (!streamOn || streamCtx !== ctx) return;
-    // Wait briefly for hardware CoreAudio clock to start ticking so first buffers are never scheduled in the past
-    try { await Promise.race([ctx.resume(), new Promise(r => setTimeout(r, 350))]); } catch {}
-    if (!streamOn || streamCtx !== ctx) return;
-    const gain = ctx.createGain();
-    // Connect DIRECTLY to hardware CoreAudio destination (never through createMediaStreamDestination!)
-    gain.connect(ctx.destination);
-    // Warm up hardware audio output route (e.g. AirPods A2DP / CoreAudio) before connecting /ws-audio
-    try {
-      const wb = ctx.createBuffer(1, 128, sr);
-      const ws0 = ctx.createBufferSource(); ws0.buffer = wb; ws0.connect(ctx.destination); ws0.start();
-    } catch {}
-    const tWake = performance.now(), c0 = ctx.currentTime;
-    while (performance.now() - tWake < 500 && (ctx.state !== 'running' || ctx.currentTime - c0 < 0.04)) {
-      await new Promise(r => setTimeout(r, 25));
-      if (!streamOn || streamCtx !== ctx) return;
-    }
-    ctx.onstatechange = () => { if (streamOn && streamCtx === ctx && (ctx.state === 'suspended' || ctx.state === 'interrupted')) ctx.resume?.().catch(() => {}); };
-    streamGain = gain; applyLocalStreamVol();
-    let workletPort = null, onChunk = null;
-    if (ctx.audioWorklet && window.isSecureContext && !window.__sonorisForceHTTPStream) {
-      try {
-        const blob = new Blob([STREAM_WORKLET_CODE], { type: 'application/javascript' });
-        const url = URL.createObjectURL(blob);
-        await ctx.audioWorklet.addModule(url); URL.revokeObjectURL(url);
-        if (!streamOn || streamCtx !== ctx) return;
-        const node = new AudioWorkletNode(ctx, 'sonoris-jitter', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2] });
-        node.port.onmessage = ev => { stStats.underruns = ev.data.underruns; stStats.fillMs = ev.data.fillMs; };
-        const ch = new MessageChannel();
-        node.port.postMessage({ t: 'port', port: ch.port2 }, [ch.port2]);
-        workletPort = ch.port1;
-        node.connect(gain); streamNode = node;
-      } catch {}
-    }
-    if (!workletPort) {
-      // Plain-HTTP LAN/Tailscale iOS Safari path:
-      // Worker continuously resamples to native ctx.sampleRate; main thread schedules exact sample-aligned
-      // 100ms buffers with playbackRate = 1.0 onto CoreAudio's real-time thread (zero clicks, zero drops).
-      stStats.mode = 'coalescedBuffer';
-      let baseTime = 0, scheduledSamples = 0, primed = false, needFade = true, primeQ = [];
-      const schedBuf = (l, r, targetLead) => {
-        const now = ctx.currentTime, n = l.length;
-        const buf = ctx.createBuffer(2, n, sr);
-        const oL = buf.getChannelData(0), oR = buf.getChannelData(1);
-        oL.set(l); oR.set(r);
-        let nextTime = primed ? (baseTime + scheduledSamples / sr) : 0;
-        if (!primed) {
-          primed = true; baseTime = now + targetLead; scheduledSamples = 0; nextTime = baseTime; needFade = true;
-        } else if (nextTime < now + 0.020) {
-          stStats.underruns++; baseTime = now + targetLead; scheduledSamples = 0; nextTime = baseTime; needFade = true;
-        } else if (nextTime - now > targetLead + 0.30) {
-          baseTime = now + targetLead; scheduledSamples = 0; nextTime = baseTime; needFade = true;
-        }
-        if (needFade) {
-          const ramp = Math.min(192, n);
-          for (let i = 0; i < ramp; i++) { const g = 0.5 - 0.5 * Math.cos(Math.PI * i / ramp); oL[i] *= g; oR[i] *= g; }
-          needFade = false;
-        }
-        const leadMs = (nextTime - now) * 1000;
-        stStats.fillMs = +leadMs.toFixed(1);
-        streamWorker?.postMessage({ t: 'fill', leadMs, targetMs: targetLead * 1000 });
-        const src = ctx.createBufferSource();
-        src.buffer = buf; src.playbackRate.value = 1.0; src.connect(gain);
-        streamSrcs.add(src);
-        src.onended = () => { streamSrcs.delete(src); try { src.disconnect(); } catch {} };
-        src.start(nextTime);
-        scheduledSamples += n;
-      };
-      onChunk = (l, r, tgt) => {
-        if (ctx.state !== 'running' || ctx.currentTime <= 0.001) { ctx.resume?.().catch(() => {}); return; }
-        const targetLead = Math.max(0.28, Math.min(0.42, (tgt / 48000) + 0.14));
-        if (!primed) {
-          primeQ.push([l, r]);
-          if (primeQ.length < 2) return;
-          for (const [pl, pr] of primeQ) schedBuf(pl, pr, targetLead);
-          primeQ = [];
-          return;
-        }
-        schedBuf(l, r, targetLead);
-      };
-    }
-
-    const wsURL = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws-audio?key=${encodeURIComponent(KEY)}`;
-    const wBlob = new Blob([STREAM_WORKER_CODE], { type: 'application/javascript' });
-    const wURL = URL.createObjectURL(wBlob);
-    const worker = new Worker(wURL); URL.revokeObjectURL(wURL);
-    streamWorker = worker;
-    worker.onmessage = ev => {
-      if (!streamOn || streamWorker !== worker) return;
-      const m = ev.data;
-      if (m.t === 'stats') { stStats.packetsRx = m.packetsRx; stStats.seqGaps = m.seqGaps; stStats.jitterMs = m.jitterMs; stStats.targetMs = m.targetMs; }
-      else if (m.t === 'chunk') {
-        stStats.packetsRx = m.packetsRx; stStats.seqGaps = m.seqGaps; stStats.jitterMs = m.jitterMs; stStats.targetMs = m.targetMs;
-        onChunk?.(m.l, m.r, m.tgt);
-      } else if (m.t === 'closed') {
-        if (streamOn) { stopStream(); loadAirPlay(); toast('Audio stream closed'); }
-      }
-    };
-    worker.onerror = () => { if (streamOn) { stopStream(); toast('Audio stream error'); } };
-    if (workletPort) worker.postMessage({ t: 'start', url: wsURL, outRate: sr, port: workletPort }, [workletPort]);
-    else worker.postMessage({ t: 'start', url: wsURL, outRate: sr, coalesce: Math.round(sr * 0.1) });
-
-    updateAirPlayBtn(); renderPlayer(); renderAP(apList); updateMediaSession(S.tr); toast('Streaming to this phone (Mac muted)');
-  } catch { stopStream(); toast('Could not start audio stream'); }
+  // 24-bit Uncompressed Lossless WAV fallback (never lossy!)
+  const au = $('#liveaudio');
+  if (au) {
+    streamOn = true;
+    const stStats = { mode: 'wav-24bit-lossless', fragsRx: 0, bytesRx: 0, stalls: 0, underruns: 0, leadMs: 350, currentTime: 0, bitrateKbps: 2304, startedAt: Date.now(), playing: false, lossless: true };
+    window.__sonorisStreamStats = stStats;
+    au.disableRemotePlayback = true; au.loop = false; au.srcObject = null;
+    au.src = qs('/stream');
+    applyLocalStreamVol();
+    au.onplaying = () => { stStats.playing = true; };
+    au.play().catch(() => {});
+    updateAirPlayBtn(); renderPlayer(); renderAP(apList); updateMediaSession(S.tr);
+    toast('Streaming 24-bit Lossless WAV (Mac muted)');
+    return;
+  }
+  toast('Audio streaming unsupported');
 }
 const apIcon = k => (k || '').toLowerCase().includes('bluetooth') ? '<svg viewBox="0 0 24 24" width="18" height="18"><path d="M6.5 6.5l11 11L12 22V2l5.5 4.5-11 11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>' : (k || '').toLowerCase().includes('computer') || (k || '').toLowerCase().includes('speaker') ? '<svg viewBox="0 0 24 24" width="18" height="18"><rect x="3" y="4" width="18" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M2 20h20" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>' : svgIcon('i-ap', 18);
 function renderAP(list) {
@@ -3276,10 +3238,12 @@ function boot() {
 if (IS_PWA()) document.documentElement.classList.add('is-pwa');
 buildChrome(); applyAppearance();
 seekGL = mountSlider($('#npseek-shell'), $('#npseek'));
+lyrSeekGL = mountSlider($('#lyrseek-shell'), $('#lyrseek'));
 volGL = mountSlider($('#npvol-shell'), $('#npvol'));
 preampGL = mountSlider($('#eqpreamp-shell'), $('#eqpreamp'), { bipolar: true });
 crossfadeGL = mountSlider($('#crossfade-shell'), $('#crossfadesec'), { ticks: 11 });
 mountOrb($('#nppp'));
+mountOrb($('#lyrpp'));
 mountSwitch($('#eqon').closest('.ui-switch'));
 mountSwitch($('#autoeqon').closest('.ui-switch'));
 mountSeg($('#authmode'), b => setAuthMode(b.dataset.mode));

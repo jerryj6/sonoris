@@ -1,0 +1,249 @@
+import Foundation
+import AudioToolbox
+
+/// 100% bit-exact 24-bit Stereo Lossless FLAC encoder (Apple AudioToolbox) + ISO BMFF Fragmented MP4 muxer.
+/// Zero lossy compression: captures at the Mac's native hardware sample rate (48 / 88.2 / 96 / 192 kHz)
+/// and delivers hardware-decoded lossless audio to iOS Safari ManagedMediaSource & Chrome MediaSource.
+final class LosslessFMP4Encoder: @unchecked Sendable {
+    private var converter: AudioConverterRef?
+    let sampleRate: Int
+    private let channels: UInt32 = 2
+    private var framesPerPacket: Int = 4608
+    private var pcmRing = Data()
+    private var seqNum: UInt32 = 1
+    private var samplesSent: UInt64 = 0
+    private(set) var initSegment = Data()
+    private(set) var avgEncodeMs: Double = 0
+    private var encodeCount: UInt64 = 0
+    private var maxPacketSize: UInt32 = 65536
+
+    init?(sampleRate: Int = 48_000) {
+        let sr = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000].contains(sampleRate) ? sampleRate : 48_000
+        self.sampleRate = sr
+
+        var inDesc = AudioStreamBasicDescription(
+            mSampleRate: Float64(sr),
+            mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked,
+            mBytesPerPacket: 6,
+            mFramesPerPacket: 1,
+            mBytesPerFrame: 6,
+            mChannelsPerFrame: 2,
+            mBitsPerChannel: 24,
+            mReserved: 0
+        )
+        var outDesc = AudioStreamBasicDescription()
+        outDesc.mSampleRate = Float64(sr)
+        outDesc.mFormatID = kAudioFormatFLAC
+        outDesc.mChannelsPerFrame = 2
+
+        var conv: AudioConverterRef?
+        guard AudioConverterNew(&inDesc, &outDesc, &conv) == noErr, let conv else { return nil }
+        self.converter = conv
+
+        var sz = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
+        _ = AudioConverterGetProperty(conv, kAudioConverterCurrentOutputStreamDescription, &sz, &outDesc)
+        if outDesc.mFramesPerPacket > 0 { self.framesPerPacket = Int(outDesc.mFramesPerPacket) }
+
+        var maxSz: UInt32 = 65536
+        var mSz = UInt32(MemoryLayout<UInt32>.size)
+        if AudioConverterGetProperty(conv, kAudioConverterPropertyMaximumOutputPacketSize, &mSz, &maxSz) == noErr, maxSz > 0 {
+            self.maxPacketSize = max(maxSz, 65536)
+        }
+
+        // AudioToolbox supplies the complete ISO BMFF `dfLa` box as its compression magic cookie.
+        var cookieSz: UInt32 = 0
+        guard AudioConverterGetPropertyInfo(conv, kAudioConverterCompressionMagicCookie, &cookieSz, nil) == noErr, cookieSz >= 42 else {
+            AudioConverterDispose(conv); self.converter = nil; return nil
+        }
+        var cookie = Data(count: Int(cookieSz))
+        guard cookie.withUnsafeMutableBytes({ AudioConverterGetProperty(conv, kAudioConverterCompressionMagicCookie, &cookieSz, $0.baseAddress!) }) == noErr else {
+            AudioConverterDispose(conv); self.converter = nil; return nil
+        }
+        self.initSegment = Self.buildInitSegment(sampleRate: UInt32(sr), channels: channels, dfLaBox: cookie)
+    }
+
+    deinit {
+        if let c = converter { AudioConverterDispose(c) }
+    }
+
+    func reset() {
+        pcmRing.removeAll(keepingCapacity: true)
+        seqNum = 1
+        samplesSent = 0
+        if let c = converter { AudioConverterReset(c) }
+    }
+
+    /// Appends 24-bit signed little-endian interleaved stereo PCM (6 bytes/frame) and emits lossless FLAC fMP4 fragments.
+    func encode(pcm24: Data) -> [Data] {
+        guard let conv = converter, !pcm24.isEmpty else { return [] }
+        pcmRing.append(pcm24)
+        let bytesPerFrame = 6
+        let packetBytes = framesPerPacket * bytesPerFrame
+        var frags: [Data] = []
+        while pcmRing.count >= packetBytes {
+            let chunk = Data(pcmRing.prefix(packetBytes))
+            pcmRing.removeFirst(packetBytes)
+            let t0 = CFAbsoluteTimeGetCurrent()
+            if let flacPkt = encodeOnePacket(conv: conv, pcm24Chunk: chunk) {
+                let dt = (CFAbsoluteTimeGetCurrent() - t0) * 1000
+                encodeCount &+= 1
+                avgEncodeMs = encodeCount == 1 ? dt : (avgEncodeMs * 0.9 + dt * 0.1)
+                let frag = Self.buildMediaFragment(seqNum: seqNum, baseDecodeTime: samplesSent, sampleDuration: UInt32(framesPerPacket), packet: flacPkt)
+                seqNum &+= 1
+                samplesSent &+= UInt64(framesPerPacket)
+                frags.append(frag)
+            }
+        }
+        return frags
+    }
+
+    private final class FeedBox {
+        let data: Data
+        var consumed = false
+        init(_ data: Data) { self.data = data }
+    }
+
+    private func encodeOnePacket(conv: AudioConverterRef, pcm24Chunk: Data) -> Data? {
+        let box = FeedBox(pcm24Chunk)
+        let outCap = Int(maxPacketSize)
+        var outBuf = Data(count: outCap)
+        var packetCount: UInt32 = 1
+        var outDesc = AudioStreamPacketDescription()
+
+        let needMoreErr: OSStatus = 1836019570 // 'more' — signals streaming boundary without triggering converter EOF
+        let status: OSStatus = outBuf.withUnsafeMutableBytes { outRaw in
+            var abl = AudioBufferList(
+                mNumberBuffers: 1,
+                mBuffers: AudioBuffer(mNumberChannels: channels, mDataByteSize: UInt32(outCap), mData: outRaw.baseAddress)
+            )
+            let userPtr = Unmanaged.passUnretained(box).toOpaque()
+            return AudioConverterFillComplexBuffer(conv, { _, ioNumberDataPackets, ioData, _, inUserData in
+                let feed = Unmanaged<FeedBox>.fromOpaque(inUserData!).takeUnretainedValue()
+                if feed.consumed {
+                    ioNumberDataPackets.pointee = 0
+                    return 1836019570
+                }
+                feed.consumed = true
+                let frames = UInt32(feed.data.count / 6)
+                ioNumberDataPackets.pointee = frames
+                feed.data.withUnsafeBytes { raw in
+                    ioData.pointee.mNumberBuffers = 1
+                    ioData.pointee.mBuffers.mNumberChannels = 2
+                    ioData.pointee.mBuffers.mDataByteSize = UInt32(feed.data.count)
+                    ioData.pointee.mBuffers.mData = UnsafeMutableRawPointer(mutating: raw.baseAddress)
+                }
+                return noErr
+            }, userPtr, &packetCount, &abl, &outDesc)
+        }
+        guard (status == noErr || status == needMoreErr), packetCount == 1, outDesc.mDataByteSize > 0 else { return nil }
+        let start = Int(outDesc.mStartOffset)
+        let len = Int(outDesc.mDataByteSize)
+        guard start >= 0, start + len <= outBuf.count else { return nil }
+        return outBuf.subdata(in: start..<(start + len))
+    }
+
+    // MARK: - ISO BMFF fMP4 Muxer (fLaC + dfLa)
+
+    private static func be16(_ v: UInt16) -> Data { var x = v.bigEndian; return Data(bytes: &x, count: 2) }
+    private static func be32(_ v: UInt32) -> Data { var x = v.bigEndian; return Data(bytes: &x, count: 4) }
+    private static func be64(_ v: UInt64) -> Data { var x = v.bigEndian; return Data(bytes: &x, count: 8) }
+    private static func box(_ type: String, _ payload: Data) -> Data {
+        var d = Data(capacity: 8 + payload.count)
+        d.append(be32(UInt32(8 + payload.count)))
+        d.append(contentsOf: type.utf8)
+        d.append(payload)
+        return d
+    }
+    private static func fullBox(_ type: String, version: UInt8 = 0, flags: UInt32 = 0, _ payload: Data) -> Data {
+        var p = Data(capacity: 4 + payload.count)
+        p.append(be32((UInt32(version) << 24) | (flags & 0x00FF_FFFF)))
+        p.append(payload)
+        return box(type, p)
+    }
+
+    private static func buildInitSegment(sampleRate: UInt32, channels: UInt32, dfLaBox: Data) -> Data {
+        var ftypP = Data()
+        ftypP.append(contentsOf: "isom".utf8)
+        ftypP.append(be32(512))
+        ftypP.append(contentsOf: "isomiso5iso6mp41".utf8)
+        let ftyp = box("ftyp", ftypP)
+
+        var mvhdP = Data()
+        mvhdP.append(be32(0)); mvhdP.append(be32(0)); mvhdP.append(be32(sampleRate)); mvhdP.append(be32(0))
+        mvhdP.append(be32(0x0001_0000)); mvhdP.append(be16(0x0100)); mvhdP.append(Data(count: 10))
+        for v: UInt32 in [0x0001_0000,0,0, 0,0x0001_0000,0, 0,0,0x4000_0000] { mvhdP.append(be32(v)) }
+        mvhdP.append(Data(count: 24)); mvhdP.append(be32(2))
+        let mvhd = fullBox("mvhd", mvhdP)
+
+        var tkhdP = Data()
+        tkhdP.append(be32(0)); tkhdP.append(be32(0)); tkhdP.append(be32(1)); tkhdP.append(be32(0)); tkhdP.append(be32(0))
+        tkhdP.append(Data(count: 8)); tkhdP.append(be16(0)); tkhdP.append(be16(0)); tkhdP.append(be16(0x0100)); tkhdP.append(be16(0))
+        for v: UInt32 in [0x0001_0000,0,0, 0,0x0001_0000,0, 0,0,0x4000_0000] { tkhdP.append(be32(v)) }
+        tkhdP.append(be32(0)); tkhdP.append(be32(0))
+        let tkhd = fullBox("tkhd", flags: 0x000007, tkhdP)
+
+        var mdhdP = Data()
+        mdhdP.append(be32(0)); mdhdP.append(be32(0)); mdhdP.append(be32(sampleRate)); mdhdP.append(be32(0))
+        mdhdP.append(be16(0x55C4)); mdhdP.append(be16(0))
+        let mdhd = fullBox("mdhd", mdhdP)
+
+        var hdlrP = Data()
+        hdlrP.append(be32(0)); hdlrP.append(contentsOf: "soun".utf8); hdlrP.append(Data(count: 12))
+        hdlrP.append(contentsOf: "Sonoris Lossless\0".utf8)
+        let hdlr = fullBox("hdlr", hdlrP)
+
+        let smhd = fullBox("smhd", Data(count: 4))
+        let urlBox = fullBox("url ", flags: 1, Data())
+        var drefP = Data(); drefP.append(be32(1)); drefP.append(urlBox)
+        let dinf = box("dinf", fullBox("dref", drefP))
+
+        // ISO BMFF `fLaC` AudioSampleEntry + `dfLa` child box
+        var flacP = Data()
+        flacP.append(Data(count: 6)); flacP.append(be16(1))
+        flacP.append(Data(count: 8)); flacP.append(be16(UInt16(channels))); flacP.append(be16(24))
+        flacP.append(Data(count: 4))
+        let sr16: UInt32 = sampleRate <= 65535 ? (sampleRate << 16) : 0
+        flacP.append(be32(sr16))
+        flacP.append(dfLaBox)
+        let flacEntry = box("fLaC", flacP)
+
+        var stsdP = Data(); stsdP.append(be32(1)); stsdP.append(flacEntry)
+        let stsd = fullBox("stsd", stsdP)
+        let emptyFull = { (t: String) -> Data in fullBox(t, be32(0)) }
+        var stblP = Data()
+        stblP.append(stsd); stblP.append(emptyFull("stts")); stblP.append(emptyFull("stsc"))
+        stblP.append(fullBox("stsz", be32(0) + be32(0))); stblP.append(emptyFull("stco"))
+        let minf = box("minf", smhd + dinf + box("stbl", stblP))
+        let trak = box("trak", tkhd + box("mdia", mdhd + hdlr + minf))
+
+        var trexP = Data()
+        trexP.append(be32(1)); trexP.append(be32(1)); trexP.append(be32(0)); trexP.append(be32(0)); trexP.append(be32(0))
+        let mvex = box("mvex", fullBox("trex", trexP))
+        let moov = box("moov", mvhd + trak + mvex)
+        return ftyp + moov
+    }
+
+    private static func buildMediaFragment(seqNum: UInt32, baseDecodeTime: UInt64, sampleDuration: UInt32, packet: Data) -> Data {
+        let mfhd = fullBox("mfhd", be32(seqNum))
+        var tfhdP = Data(); tfhdP.append(be32(1)); tfhdP.append(be32(sampleDuration))
+        let tfhd = fullBox("tfhd", flags: 0x020008, tfhdP)
+        let tfdt = fullBox("tfdt", version: 1, be64(baseDecodeTime))
+
+        let trunPayloadSize = 4 + 4 + 4 + 4
+        let trafSize = 8 + tfhd.count + tfdt.count + (8 + trunPayloadSize)
+        let moofSize = 8 + mfhd.count + trafSize
+        let dataOffset = UInt32(moofSize + 8)
+
+        var trunP = Data()
+        trunP.append(be32(1))
+        trunP.append(be32(dataOffset))
+        trunP.append(be32(UInt32(packet.count)))
+        let trun = fullBox("trun", flags: 0x000201, trunP)
+
+        let traf = box("traf", tfhd + tfdt + trun)
+        let moof = box("moof", mfhd + traf)
+        let mdat = box("mdat", packet)
+        return moof + mdat
+    }
+}
