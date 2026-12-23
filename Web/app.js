@@ -59,148 +59,279 @@ function toast(msg, ms = 2200) {
   toastT = setTimeout(() => { t.style.opacity = 0; setTimeout(() => { t.hidden = true; }, 260); }, ms);
 }
 
-/* ============ Shared Single-Context WebGL Liquid Glass Engine ============ */
+/* ============ Shared Single-Context WebGL Liquid Glass Engine (uikit.even.how port) ============ */
 const LiquidGL = (() => {
   const VS = 'attribute vec2 a;varying vec2 uv;void main(){uv=a*.5+.5;gl_Position=vec4(a,0.,1.);}';
-  const COMMON = 'precision highp float;varying vec2 uv;float rr(vec2 p,vec2 b,float r){vec2 q=abs(p)-b+r;return min(max(q.x,q.y),0.)+length(max(q,0.))-r;}vec2 nrm(vec2 l,vec2 hs,float r){float e=.6;return normalize(vec2(rr(l+vec2(e,0.),hs,r)-rr(l-vec2(e,0.),hs,r),rr(l+vec2(0.,e),hs,r)-rr(l-vec2(0.,e),hs,r))+1e-5);}';
+  // Exact Apple / uikit.even.how WGSL optical helpers ported to GLSL ES 1.00
+  const COMMON = `precision highp float;varying vec2 uv;
+    float rr(vec2 p,vec2 b,float r){vec2 q=abs(p)-b+r;return min(max(q.x,q.y),0.)+length(max(q,0.))-r;}
+    vec2 nrm(vec2 l,vec2 hs,float r){float e=.5;return normalize(vec2(rr(l+vec2(e,0.),hs,r)-rr(l-vec2(e,0.),hs,r),rr(l+vec2(0.,e),hs,r)-rr(l-vec2(0.,e),hs,r))+1e-5);}
+    float glassProf(float x,float amt,float invH){float s=clamp(invH*x,0.,1.);return amt*(1.-sqrt(max(0.,(2.-s)*s)));}
+    float kfLobe(float ins,vec2 g,float h,float sp,float amt,vec2 dir){
+      float t=clamp(ins/max(h,1e-3),0.,1.);float band=(1.-t)*(1.-smoothstep(h-.9,h+.9,ins));
+      float invS=1./max(1.-sp,1e-4);float c=dot(dir,g);
+      float l1=clamp((c-sp)*invS,0.,1.)*band;float l2=clamp((-c-sp)*invS,0.,1.)*band;
+      return l1/max(amt*(1.-l1)+1.,1e-4)+l2/max(amt*(1.-l2)+1.,1e-4);}
+    vec3 colorBias(vec3 rgb,float k){return clamp((k*(-2.*rgb+3.)+1.)*rgb,0.,1.);}
+    vec3 lumaBoost(vec3 c,float comp){float y=dot(vec3(.2126,.7152,.0722),c);float s=clamp(1.-y*comp,0.,1.);return mix(vec3(s*y),s*c,(1.-s)*.3+1.);}
+    float ringSh(vec2 l,vec2 hs,float r,vec2 off,float sw,float rad){float d0=rr(l-off,hs,r);return smoothstep(-sw-rad,-sw,d0)*(1.-smoothstep(-rad,rad,d0));}
+    vec4 overC(vec4 top,vec4 bot){float a=top.a+bot.a*(1.-top.a);vec3 rgb=(top.rgb*top.a+bot.rgb*bot.a*(1.-top.a))/max(a,1e-5);return vec4(rgb,a);}
+    vec4 abTex(sampler2D tx,vec2 c,vec2 off){
+      if(dot(off,off)<1e-8){vec4 t=texture2D(tx,clamp(c,0.,1.));return vec4(t.rgb/max(t.a,1e-5),t.a);}
+      vec4 sum=vec4(0.);
+      for(int i=0;i<3;i++){float w=1.-float(i)*.33333334;vec4 t=texture2D(tx,clamp(c+w*off,0.,1.));vec2 rg=t.rg/max(t.a,1e-5);sum.r+=w*rg.x;sum.g+=(1.-w)*rg.y;sum.a+=t.a;}
+      for(int i=0;i<4;i++){float t0=float(i)*.33333334;vec4 t=texture2D(tx,clamp(c-t0*off,0.,1.));vec2 gb=t.gb/max(t.a,1e-5);sum.g+=(1.-t0)*gb.x;sum.b+=t0*gb.y;sum.a+=t.a;}
+      float a=sum.a*.14285715;vec3 rgb=clamp(sum.rgb*vec3(.5,.33333334,.5),0.,1.);return vec4(rgb,a);}`;
+
   const FS = {
-    slider: COMMON + `uniform vec2 size;uniform float pos,zero,press,dark,vert,ticks,vel,pad;uniform vec3 accent;
+    slider: COMMON + `uniform vec2 size;uniform float pos,zero,press,dark,ticks,vel,pad;uniform vec3 accent;
       vec4 sc(vec2 q,float trv){float rd=length(vec2(max(abs(q.x)-trv*.5,0.),q.y));float tr=1.-smoothstep(1.9,2.9,rd);
         float px=(pos-.5)*trv,zx=(zero-.5)*trv;
-        float fm=zero<.01?(1.-smoothstep(px-1.,px+1.,q.x)):smoothstep(min(px,zx)-1.,min(px,zx)+1.,q.x)*(1.-smoothstep(max(px,zx)-1.,max(px,zx)+1.,q.x));
+        float fm=zero<.01?(1.-smoothstep(px-.8,px+.8,q.x)):smoothstep(min(px,zx)-.8,min(px,zx)+.8,q.x)*(1.-smoothstep(max(px,zx)-.8,max(px,zx)+.8,q.x));
         vec3 rail=mix(vec3(.74,.74,.78),vec3(.30,.31,.35),dark);
-        vec3 rc=mix(rail,accent,fm);float ra=tr*mix(mix(.52,.60,dark),.96,fm);
-        if(ticks>1.5){float sp=trv/max(1.,ticks-1.);float idx=clamp(floor((q.x+trv*.5)/sp+.5),0.,ticks-1.);float td=length(q-vec2(-trv*.5+idx*sp,0.));float ta=(1.-smoothstep(.9,1.7,td))*mix(.24,.30,dark)*(1.-fm*.45);rc=mix(rc,mix(vec3(.2),vec3(.9),dark),ta*(1.-ra*.4));ra=max(ra,ta);}
-        if(zero>.25){float nd=rr(q-vec2(zx,0.),vec2(.8,5.2),.8);float na=(1.-smoothstep(-.3,.7,nd))*mix(.26,.28,dark);if(na>0.){rc=mix(mix(vec3(.25),vec3(.88),dark),rc,ra);ra=max(ra,na);}}
+        vec3 rc=mix(rail,accent,fm);float ra=tr*mix(mix(.52,.60,dark),.98,fm);
+        if(ticks>1.5){float sp=trv/max(1.,ticks-1.);float idx=clamp(floor((q.x+trv*.5)/sp+.5),0.,ticks-1.);float td=length(q-vec2(-trv*.5+idx*sp,0.));float ta=(1.-smoothstep(.9,1.7,td))*mix(.28,.34,dark)*(1.-fm*.45);rc=mix(rc,mix(vec3(.18),vec3(.92),dark),ta*(1.-ra*.4));ra=max(ra,ta);}
+        if(zero>.25){float nd=rr(q-vec2(zx,0.),vec2(.85,5.5),.85);float na=(1.-smoothstep(-.3,.7,nd))*mix(.30,.32,dark);if(na>0.){rc=mix(mix(vec3(.22),vec3(.90),dark),rc,ra);ra=max(ra,na);}}
         return vec4(rc,ra);}
-      void main(){vec2 raw=(uv-.5)*size;vec2 p=vert>.5?vec2(raw.y,raw.x):raw;vec2 sz=vert>.5?vec2(size.y,size.x):size;
-        float trv=max(10.,sz.x-pad*2.);float px=(pos-.5)*trv;
-        vec2 hs=vert>.5?mix(vec2(6.5,11.5),vec2(12.,17.5),press):mix(vec2(13.5,8.),vec2(21.5,13.5),press);
-        float st=min(abs(vel)*2.8,3.6)*press;hs+=vec2(st,-st*.28);float rad=min(hs.x,hs.y);
+      vec4 abSc(vec2 c,vec2 off,float trv){
+        if(dot(off,off)<1e-6)return sc(c,trv);
+        vec4 sum=vec4(0.);
+        for(int i=0;i<3;i++){float w=1.-float(i)*.33333334;vec4 t=sc(c+w*off,trv);sum.r+=w*t.r*t.a;sum.g+=(1.-w)*t.g*t.a;sum.a+=t.a;}
+        for(int i=0;i<4;i++){float t0=float(i)*.33333334;vec4 t=sc(c-t0*off,trv);sum.g+=(1.-t0)*t.g*t.a;sum.b+=t0*t.b*t.a;sum.a+=t.a;}
+        float a=sum.a*.14285715;vec3 rgb=clamp(sum.rgb*vec3(.5,.33333334,.5)/max(a,1e-4),0.,1.);return vec4(rgb,a);}
+      void main(){vec2 p=(uv-.5)*size;float trv=max(10.,size.x-pad*2.);float px=(pos-.5)*trv;
+        vec2 hs=mix(vec2(13.5,8.),vec2(22.,14.),press);float st=min(abs(vel)*3.,4.)*press;hs+=vec2(st,-st*.26);float rad=min(hs.x,hs.y);
         vec2 l=p-vec2(px,0.);float d=rr(l,hs,rad);vec4 b=sc(p,trv);
-        vec2 shOff=vert>.5?vec2(-1.8,0.):vec2(0.,-2.2);
-        float sh=exp(-max(rr(l-shOff,hs,rad),0.)*.30)*(1.-smoothstep(0.,1.,-d));
-        float sha=sh*mix(mix(.20,.30,press),mix(.34,.40,press),dark);
-        b.rgb=mix(vec3(0.),b.rgb,clamp(b.a/(b.a+sha+1e-4),0.,1.));b.a=max(b.a,sha);
-        if(d<1.2){float ins=max(-d,0.);float bv=1.-smoothstep(0.,8.5,ins);vec2 n=nrm(l,hs,rad);
-          vec2 sn=vert>.5?vec2(n.y,-n.x):n;
-          vec4 rR=sc(p-n*bv*7.2-l*.08,trv),rG=sc(p-n*bv*5.4-l*.05,trv),rB=sc(p-n*bv*3.6-l*.03,trv);
-          float rA=clamp((rR.a+rG.a+rB.a)/3.,0.,1.);
-          vec3 gt=mix(vec3(.98,.99,1.),vec3(.88,.93,1.),dark);
-          vec3 disp=mix(gt*.96,vec3(rR.r,rG.g,rB.b),rA)+vec3(max(0.,sn.x),0.,max(0.,-sn.x))*bv*press*.20;
-          vec3 g=mix(vec3(1.),disp,press*.94);
-          float rim=1.-smoothstep(.22,1.65,ins);
-          float fr=pow(clamp(dot(sn,normalize(vec2(-.7,.7))),0.,1.),2.)*.68+pow(clamp(dot(sn,normalize(vec2(.7,-.7))),0.,1.),2.3)*.44;
-          float ca=smoothstep(.1,.8,-sn.y)*(1.-smoothstep(1.1,4.,ins))*press*.24;
-          g+=vec3(rim*mix(mix(-.07,.04,dark),.24+fr*.74,press)+ca);
-          float cv=1.-smoothstep(-.75,.75,d);
-          b.rgb=mix(b.rgb,g,cv);b.a=mix(b.a,mix(.99,mix(.18,.78,rA)+rim*.36+ca*.38,press),cv);}
+        float sh=exp(-max(rr(l-vec2(0.,-2.2),hs,rad),0.)*.28)*(1.-smoothstep(0.,1.,-d));
+        b=overC(b,vec4(0.,0.,0.,sh*mix(mix(.20,.30,press),mix(.34,.44,press),dark)));
+        if(d<1.2){float ins=max(-d,0.);vec2 n=nrm(l,hs,rad);
+          float inR=glassProf(ins,6.2,1./10.);float outR=glassProf(ins,-3.5,1./4.5);
+          vec2 off=n*glassProf(ins,4.6,1./9.5)*press;
+          vec4 ri=abSc(p-n*inR*press-l*.05*press,off,trv);
+          vec4 ro=sc(p-n*outR*press,trv);
+          float rimBlend=smoothstep(3.2,0.,ins)*press;
+          vec4 ref=mix(ri,ro,rimBlend*.40);
+          ref.rgb=lumaBoost(ref.rgb,.28*press);
+          float bleed=smoothstep(5.5,0.,ins)*press*.22;
+          ref.rgb=mix(ref.rgb,lumaBoost(accent,.25),bleed*(.35+ref.a*.65));
+          vec3 gt=mix(vec3(.99,.995,1.),vec3(.88,.93,1.),dark);
+          vec3 glass=mix(gt,ref.rgb,ref.a);
+          float rs=ringSh(l,hs,rad,vec2(0.,-1.1),1.2,1.6)*press;
+          glass=mix(glass,vec3(0.),rs*mix(.14,.26,dark));
+          float kf=kfLobe(ins,n,4.2,.18,.65,normalize(vec2(-.7,.7)))*press;
+          float rim=1.-smoothstep(.2,1.4,ins);
+          glass=colorBias(glass,kf*.42)+vec3(rim*mix(mix(-.06,.04,dark),.16,press));
+          vec3 col=mix(vec3(1.),glass,press*.96);
+          float ga=mix(.99,clamp(mix(.14,.82,ref.a)+rim*.36+kf*.28+rs*.14,0.,1.),press);
+          float cv=1.-smoothstep(-.7,.7,d);
+          b=overC(vec4(col,cv*ga),b);}
+        gl_FragColor=vec4(clamp(b.rgb,0.,1.)*clamp(b.a,0.,1.),clamp(b.a,0.,1.));}`,
+
+    eqdeck: COMMON + `uniform vec2 size;uniform float xs[10],vals[10],press[10],vel[10];uniform float dark;uniform vec3 accent;
+      const float HALF_R=77.5;
+      vec4 sc(vec2 q){
+        vec4 c=vec4(0.);
+        float g0=1.-smoothstep(.35,1.0,abs(q.y));
+        float g6=1.-smoothstep(.3,1.0,min(abs(q.y-HALF_R*.5),abs(q.y+HALF_R*.5)));
+        float ga=max(g0*mix(.13,.16,dark),g6*mix(.055,.075,dark));
+        if(ga>0.)c=vec4(mix(vec3(.12),vec3(.92),dark),ga);
+        vec3 railC=mix(vec3(.74,.74,.78),vec3(.29,.30,.34),dark);
+        for(int i=0;i<10;i++){
+          float dx=q.x-xs[i];
+          if(abs(dx)>4.5)continue;
+          float rd=length(vec2(dx,max(abs(q.y)-HALF_R,0.)));
+          float tr=1.-smoothstep(1.85,2.75,rd);
+          if(tr<=0.)continue;
+          float py=(vals[i]-.5)*HALF_R*2.;
+          float fm=smoothstep(min(py,0.)-.8,min(py,0.)+.8,q.y)*(1.-smoothstep(max(py,0.)-.8,max(py,0.)+.8,q.y));
+          vec3 rc=mix(railC,accent,fm);float ra=tr*mix(mix(.52,.60,dark),.98,fm);
+          c=overC(vec4(rc,ra),c);}
+        return c;}
+      vec4 abSc(vec2 q,vec2 off){
+        if(dot(off,off)<1e-6)return sc(q);
+        vec4 sum=vec4(0.);
+        for(int i=0;i<3;i++){float w=1.-float(i)*.33333334;vec4 t=sc(q+w*off);sum.r+=w*t.r*t.a;sum.g+=(1.-w)*t.g*t.a;sum.a+=t.a;}
+        for(int i=0;i<4;i++){float t0=float(i)*.33333334;vec4 t=sc(q-t0*off);sum.g+=(1.-t0)*t.g*t.a;sum.b+=t0*t.b*t.a;sum.a+=t.a;}
+        float a=sum.a*.14285715;vec3 rgb=clamp(sum.rgb*vec3(.5,.33333334,.5)/max(a,1e-4),0.,1.);return vec4(rgb,a);}
+      vec4 drawThumb(vec4 b,vec2 p,int idx,float cx,float v,float pr,float vl){
+        float py=(v-.5)*HALF_R*2.;
+        vec2 hs=mix(vec2(11.5,6.5),vec2(19.,12.5),pr);
+        float st=min(abs(vl)*2.8,3.5)*pr;hs+=vec2(-st*.26,st);float rad=min(hs.x,hs.y);
+        vec2 l=p-vec2(cx,py);float d=rr(l,hs,rad);
+        if(d>8.)return b;
+        float sh=exp(-max(rr(l-vec2(0.,-2.0),hs,rad),0.)*.30)*(1.-smoothstep(0.,1.,-d));
+        b=overC(b,vec4(0.,0.,0.,sh*mix(mix(.20,.30,pr),mix(.36,.44,pr),dark)));
+        if(d<1.2){float ins=max(-d,0.);vec2 n=nrm(l,hs,rad);
+          vec3 col=vec3(1.);float ga=.99;float rim=1.-smoothstep(.2,1.3,ins);
+          if(pr>.01){
+            float inR=glassProf(ins,6.2,1./10.);float outR=glassProf(ins,-3.5,1./4.5);
+            vec2 off=n*glassProf(ins,4.6,1./9.5)*pr;
+            vec4 ri=abSc(p-n*inR*pr-l*.055*pr,off);
+            vec4 ro=sc(p-n*outR*pr);
+            vec4 ref=mix(ri,ro,smoothstep(3.2,0.,ins)*pr*.40);
+            ref.rgb=lumaBoost(ref.rgb,.28*pr);
+            vec3 gt=mix(vec3(.99,.995,1.),vec3(.88,.93,1.),dark);
+            vec3 glass=mix(gt,ref.rgb,ref.a);
+            float rs=ringSh(l,hs,rad,vec2(0.,-1.1),1.2,1.6)*pr;
+            glass=mix(glass,vec3(0.),rs*mix(.14,.28,dark));
+            float kf=kfLobe(ins,n,4.4,.18,.62,normalize(vec2(-.7,.7)))*pr;
+            glass=colorBias(glass,kf*.45)+vec3(rim*.18);
+            col=mix(vec3(1.),glass,pr*.97);
+            ga=mix(.99,clamp(mix(.14,.84,ref.a)+rim*.38+kf*.30+rs*.14,0.,1.),pr);
+          } else { col+=vec3(rim*mix(-.06,.04,dark)); }
+          float cv=1.-smoothstep(-.7,.7,d);
+          b=overC(vec4(col,cv*ga),b);}
+        return b;}
+      void main(){vec2 p=(uv-.5)*size;vec4 b=sc(p);
+        int topI=-1;float topP=0.;
+        for(int i=0;i<10;i++){if(press[i]>=.01){if(press[i]>=topP){topP=press[i];topI=i;}}else b=drawThumb(b,p,i,xs[i],vals[i],press[i],vel[i]);}
+        for(int i=0;i<10;i++){if(press[i]>=.01&&i!=topI)b=drawThumb(b,p,i,xs[i],vals[i],press[i],vel[i]);}
+        if(topI>=0){for(int i=0;i<10;i++){if(i==topI)b=drawThumb(b,p,i,xs[i],vals[i],press[i],vel[i]);}}
         gl_FragColor=vec4(clamp(b.rgb,0.,1.)*clamp(b.a,0.,1.),clamp(b.a,0.,1.));}`,
 
     switch: COMMON + `uniform vec2 size;uniform float val,press,dark,vel;uniform vec3 accent;
       vec4 sc(vec2 q){vec2 tb=vec2(30.,14.);float td=rr(q,tb,14.);float tm=1.-smoothstep(-.6,.6,td);
-        vec3 offC=mix(vec3(.78,.78,.80),vec3(.30,.30,.34),dark);
-        vec3 tc=mix(offC,accent,val);float ta=tm*mix(mix(.52,.72,dark),1.,val);
+        if(tm<=0.)return vec4(0.);
+        vec3 offC=mix(vec3(.78,.78,.81),vec3(.30,.30,.34),dark);
+        vec3 tc=mix(offC,accent,val);float ta=tm*mix(mix(.56,.74,dark),1.,val);
+        float iOn=1.-smoothstep(.4,1.1,rr(q-vec2(-16.,0.),vec2(.7,4.2),.7));
+        float iOff=1.-smoothstep(.4,1.0,abs(length(q-vec2(16.,0.))-3.6)-.5);
+        tc=mix(tc,vec3(1.),iOn*val*.75+iOff*(1.-val)*mix(.65,.48,dark));
         float rim=tm*(1.-smoothstep(0.,1.2,abs(td)));tc=mix(tc,vec3(1.),rim*mix(.28,.16,dark));
         return vec4(tc,ta);}
+      vec4 abSc(vec2 q,vec2 off){
+        if(dot(off,off)<1e-6)return sc(q);
+        vec4 sum=vec4(0.);
+        for(int i=0;i<3;i++){float w=1.-float(i)*.33333334;vec4 t=sc(q+w*off);sum.r+=w*t.r*t.a;sum.g+=(1.-w)*t.g*t.a;sum.a+=t.a;}
+        for(int i=0;i<4;i++){float t0=float(i)*.33333334;vec4 t=sc(q-t0*off);sum.g+=(1.-t0)*t.g*t.a;sum.b+=t0*t.b*t.a;sum.a+=t.a;}
+        float a=sum.a*.14285715;vec3 rgb=clamp(sum.rgb*vec3(.5,.33333334,.5)/max(a,1e-4),0.,1.);return vec4(rgb,a);}
       void main(){vec2 p=(uv-.5)*size;float tx=mix(-10.,10.,val);vec2 l=p-vec2(tx,0.);
-        vec2 hs=mix(vec2(18.,12.),vec2(21.5,15.5),press);float st=min(abs(vel)*2.8,3.6)*press;hs+=vec2(st,-st*.25);float rad=min(hs.x,hs.y);
+        vec2 hs=mix(vec2(18.,12.),vec2(22.,16.),press);float st=min(abs(vel)*3.,3.8)*press;hs+=vec2(st,-st*.24);float rad=min(hs.x,hs.y);
         float d=rr(l,hs,rad);vec4 b=sc(p);
-        float sh=exp(-max(rr(l-vec2(0.,-1.8),hs,rad),0.)*.32)*(1.-smoothstep(0.,1.,-d));
-        float sha=sh*mix(.22,.36,dark);
-        b.rgb=mix(vec3(0.),b.rgb,clamp(b.a/(b.a+sha+1e-4),0.,1.));b.a=max(b.a,sha);
-        if(d<1.2){float ins=max(-d,0.);float bv=1.-smoothstep(0.,9.,ins);vec2 n=nrm(l,hs,rad);
-          vec4 rR=sc(p-n*bv*7.5-l*.08),rG=sc(p-n*bv*5.6-l*.05),rB=sc(p-n*bv*3.7-l*.03);
-          float rA=clamp((rR.a+rG.a+rB.a)/3.,0.,1.);
-          vec3 gt=mix(vec3(.98,.99,1.),vec3(.88,.93,1.),dark);
-          vec3 disp=mix(gt*.96,vec3(rR.r,rG.g,rB.b),rA)+vec3(max(0.,n.x),0.,max(0.,-n.x))*bv*press*.20;
-          vec3 g=mix(vec3(1.),disp,press*.96);
-          float rim=1.-smoothstep(.22,1.65,ins);
-          float fr=pow(clamp(dot(n,normalize(vec2(-.7,.7))),0.,1.),2.)*.68+pow(clamp(dot(n,normalize(vec2(.7,-.7))),0.,1.),2.3)*.44;
-          float ca=smoothstep(.1,.8,-n.y)*(1.-smoothstep(1.1,4.2,ins))*press*.24;
-          g+=vec3(rim*mix(.04,.24+fr*.74,press)+ca);
-          float cv=1.-smoothstep(-.75,.75,d);
-          b.rgb=mix(b.rgb,g,cv);b.a=mix(b.a,mix(.99,mix(.16,.84,rA)+rim*.36+ca*.38,press),cv);}
+        float sh=exp(-max(rr(l-vec2(0.,-1.8),hs,rad),0.)*.30)*(1.-smoothstep(0.,1.,-d));
+        b=overC(b,vec4(0.,0.,0.,sh*mix(.22,.38,dark)));
+        if(d<1.2){float ins=max(-d,0.);vec2 n=nrm(l,hs,rad);
+          float inR=glassProf(ins,6.5,1./10.5);float outR=glassProf(ins,-3.5,1./4.5);
+          vec2 off=n*glassProf(ins,4.6,1./9.5)*press;
+          vec4 ri=abSc(p-n*inR*press-l*.055*press,off);
+          vec4 ro=sc(p-n*outR*press);
+          vec4 ref=mix(ri,ro,smoothstep(3.4,0.,ins)*press*.42);
+          ref.rgb=lumaBoost(ref.rgb,.28*press);
+          vec3 gt=mix(vec3(.99,.995,1.),vec3(.88,.93,1.),dark);
+          vec3 glass=mix(gt,ref.rgb,ref.a);
+          float rs=ringSh(l,hs,rad,vec2(0.,-1.1),1.2,1.6)*press;
+          glass=mix(glass,vec3(0.),rs*mix(.14,.26,dark));
+          float kf=kfLobe(ins,n,4.4,.18,.62,normalize(vec2(-.7,.7)))*press;
+          float rim=1.-smoothstep(.2,1.5,ins);
+          glass=colorBias(glass,kf*.46)+vec3(rim*mix(.04,.18,press));
+          vec3 col=mix(vec3(1.),glass,press*.97);
+          float ga=mix(.99,clamp(mix(.14,.86,ref.a)+rim*.38+kf*.30+rs*.14,0.,1.),press);
+          float cv=1.-smoothstep(-.7,.7,d);
+          b=overC(vec4(col,cv*ga),b);}
         gl_FragColor=vec4(clamp(b.rgb,0.,1.)*clamp(b.a,0.,1.),clamp(b.a,0.,1.));}`,
 
-    seg: COMMON + `uniform vec2 size,box;uniform float thumbX,thumbW,press,dark,vel;
-      vec4 sc(vec2 q){vec2 tb=box*.5;float td=rr(q,tb,tb.y);float tm=1.-smoothstep(-.6,.6,td);
-        vec3 tc=mix(vec3(.46,.46,.50),vec3(1.),dark);float ta=tm*mix(.11,.10,dark);
-        float rim=tm*(1.-smoothstep(0.,1.2,-td));float ea=rim*mix(.12,.14,dark);
-        tc=mix(tc,vec3(mix(.2,1.,dark)),ea);ta=max(ta,ea);return vec4(tc,ta);}
+    seg: COMMON + `uniform sampler2D fg;uniform vec2 size,box;uniform float thumbX,thumbW,press,dark,vel;
+      vec4 track(vec2 q){vec2 tb=box*.5;float td=rr(q,tb,tb.y);float tm=1.-smoothstep(-.6,.6,td);
+        if(tm<=0.)return vec4(0.);
+        vec3 tc=mix(vec3(.46,.46,.50),vec3(1.),dark);float ta=tm*mix(.12,.11,dark);
+        float rim=tm*(1.-smoothstep(0.,1.2,-td));
+        return overC(vec4(mix(vec3(.2),vec3(1.),dark),rim*mix(.14,.16,dark)),vec4(tc,ta));}
       void main(){vec2 p=(uv-.5)*size;vec2 tb=box*.5;float cx=-tb.x+thumbX+thumbW*.5;
-        vec2 l=p-vec2(cx,0.);vec2 hs=vec2(thumbW*.5+press*3.5,tb.y-2.+press*6.);
-        float st=min(abs(vel)*3.,4.)*press;hs+=vec2(st,-st*.22);float rad=min(hs.x,hs.y);
-        float d=rr(l,hs,rad);vec4 b=sc(p);
-        float sh=exp(-max(rr(l-vec2(0.,-1.8),hs,rad),0.)*.32)*(1.-smoothstep(0.,1.,-d));
-        float sha=sh*mix(mix(.12,.22,press),mix(.24,.38,press),dark);
-        b.rgb=mix(vec3(0.),b.rgb,clamp(b.a/(b.a+sha+1e-4),0.,1.));b.a=max(b.a,sha);
-        if(d<1.2){float ins=max(-d,0.);float bv=1.-smoothstep(0.,9.,ins);vec2 n=nrm(l,hs,rad);
-          vec4 rR=sc(p-n*bv*7.8-l*.08),rG=sc(p-n*bv*5.8-l*.05),rB=sc(p-n*bv*3.8-l*.03);
-          float rA=clamp((rR.a+rG.a+rB.a)/3.,0.,1.);
-          vec3 gt=mix(vec3(.98,.99,1.),vec3(.88,.93,1.),dark);
-          vec3 disp=mix(gt*.96,vec3(rR.r,rG.g,rB.b),rA)+vec3(max(0.,n.x),0.,max(0.,-n.x))*bv*press*.20;
-          vec3 restC=vec3(1.);float restA=mix(.98,.20,dark);
-          vec3 g=mix(restC,disp,press*.96);
-          float rim=1.-smoothstep(.22,1.65,ins);
-          float fr=pow(clamp(dot(n,normalize(vec2(-.7,.7))),0.,1.),2.)*.68+pow(clamp(dot(n,normalize(vec2(.7,-.7))),0.,1.),2.3)*.46;
-          float ca=smoothstep(.1,.8,-n.y)*(1.-smoothstep(1.1,4.2,ins))*press*.24;
-          g+=vec3(rim*mix(mix(.02,.20,dark),.24+fr*.74,press)+ca);
-          float cv=1.-smoothstep(-.75,.75,d);
-          b.rgb=mix(b.rgb,g,cv);b.a=mix(b.a,mix(restA,mix(.14,.64,rA)+rim*.38+ca*.38,press),cv);}
+        vec2 l=p-vec2(cx,0.);vec2 hs=vec2(thumbW*.5+press*4.,tb.y-2.+press*6.5);
+        float st=min(abs(vel)*3.2,4.2)*press;hs+=vec2(st,-st*.20);float rad=min(hs.x,hs.y);
+        float d=rr(l,hs,rad);
+        vec4 trk=track(p);vec4 fgc=texture2D(fg,uv);fgc.rgb/=max(fgc.a,1e-5);
+        float sh=exp(-max(rr(l-vec2(0.,-1.8),hs,rad),0.)*.30)*(1.-smoothstep(0.,1.,-d));
+        vec4 under=overC(vec4(0.,0.,0.,sh*mix(mix(.12,.24,press),mix(.24,.40,press),dark)),trk);
+        vec4 pill=vec4(vec3(1.),mix(.98,.20,dark)*(1.-smoothstep(-.7,.7,d)));
+        vec4 b=overC(fgc,overC(pill,under));
+        if(d<1.2&&press>.01){float ins=max(-d,0.);vec2 n=nrm(l,hs,rad);
+          float inR=glassProf(ins,5.8,1./9.5);float outR=glassProf(ins,-3.0,1./4.2);
+          vec2 off=(n*glassProf(ins,2.2,1./8.5)*press)/size;
+          vec2 uvIn=uv-(n*inR*press+l*.045*press)/size;
+          vec4 fgRef=abTex(fg,uvIn,off);
+          vec4 trIn=track(p-n*inR*press-l*.045*press);
+          vec4 trOut=track(p-n*outR*press);
+          vec4 trRef=mix(trIn,trOut,smoothstep(3.2,0.,ins)*press*.45);
+          vec3 gt=mix(vec3(.99,.995,1.),vec3(.88,.93,1.),dark);
+          vec4 glass=vec4(mix(gt,trRef.rgb,trRef.a),mix(.12,.58,trRef.a));
+          glass=overC(fgRef,glass);
+          float rs=ringSh(l,hs,rad,vec2(0.,-1.2),1.3,1.7)*press;
+          glass.rgb=mix(glass.rgb,vec3(0.),rs*mix(.12,.25,dark));
+          float kf=kfLobe(ins,n,4.8,.16,.60,normalize(vec2(-.7,.7)))*press;
+          float rim=1.-smoothstep(.2,1.5,ins);
+          glass.rgb=colorBias(glass.rgb,kf*.44)+vec3(rim*.18);
+          glass.a=clamp(glass.a+rim*.38+kf*.28+rs*.14,0.,1.);
+          float cv=1.-smoothstep(-.7,.7,d);
+          b=mix(b,overC(glass,under),cv*press);}
         gl_FragColor=vec4(clamp(b.rgb,0.,1.)*clamp(b.a,0.,1.),clamp(b.a,0.,1.));}`,
 
-    tabbar: COMMON + `uniform vec2 size,box;uniform float thumbX,thumbW,press,dark,vel;
-      vec4 sc(vec2 q){vec2 tb=box*.5;float td=rr(q,tb,tb.y);float tm=1.-smoothstep(-.6,.6,td);
+    tabbar: COMMON + `uniform sampler2D fg;uniform vec2 size,box;uniform float thumbX,thumbW,press,dark,vel;uniform vec3 art;
+      vec4 outerRim(vec2 q){vec2 tb=box*.5;float td=rr(q,tb,tb.y);float tm=1.-smoothstep(-.6,.6,td);
         float ins=max(-td,0.);vec2 n=nrm(q,tb,tb.y);
+        float kf=kfLobe(ins,n,4.2,.18,.65,normalize(vec2(-.7,.7)));
         float edge=1.-smoothstep(.1,1.15,ins);
-        float fr=pow(clamp(dot(n,normalize(vec2(-.7,.7))),0.,1.),1.8)*.75+pow(clamp(dot(n,normalize(vec2(.7,-.7))),0.,1.),2.2)*.52;
         float ca=smoothstep(.15,.85,-n.y)*(1.-smoothstep(1.2,5.,ins));
-        float outerE=(1.-smoothstep(0.,.9,abs(td)));
-        vec3 col=vec3(1.)*(edge*(mix(.18,.12,dark)+fr*mix(.72,.38,dark))+ca*mix(.18,.10,dark));
-        float a=tm*clamp(edge*(mix(.22,.12,dark)+fr*mix(.66,.32,dark))+ca*mix(.16,.09,dark),0.,1.);
-        float ea=outerE*mix(.10,.14,dark);
-        col=mix(mix(vec3(0.),vec3(1.),dark),col,clamp(a/(a+ea+1e-4),0.,1.));a=max(a,ea);
-        return vec4(col,a);}
+        float outE=1.-smoothstep(0.,.9,abs(td));
+        vec3 col=mix(vec3(1.),lumaBoost(art,.2),.16*ca);
+        float a=tm*clamp(edge*mix(.24,.14,dark)+kf*mix(.68,.36,dark)+ca*mix(.18,.10,dark),0.,1.);
+        float ea=outE*mix(.12,.15,dark);
+        return overC(vec4(col,a),vec4(mix(vec3(0.),vec3(1.),dark),ea));}
       void main(){vec2 p=(uv-.5)*size;vec2 tb=box*.5;float od=rr(p,tb,tb.y);
         float osh=exp(-max(rr(p-vec2(0.,-6.),tb,tb.y),0.)*.14)*(1.-smoothstep(0.,1.5,-od));
-        vec4 b=sc(p);float osha=osh*mix(.11,.46,dark);
-        b.rgb=mix(vec3(0.),b.rgb,clamp(b.a/(b.a+osha+1e-4),0.,1.));b.a=max(b.a,osha);
+        vec4 bar=overC(outerRim(p),vec4(0.,0.,0.,osh*mix(.11,.48,dark)));
         float cx=-tb.x+thumbX+thumbW*.5;vec2 l=p-vec2(cx,0.);
-        vec2 hs=vec2(thumbW*.5+press*4.5,tb.y-4.+press*9.);
+        vec2 hs=vec2(thumbW*.5+press*5.,tb.y-4.+press*10.);
         float st=min(abs(vel)*4.2,5.5)*press;hs+=vec2(st,-st*.18);float rad=min(hs.x,hs.y);
         float d=rr(l,hs,rad);
-        float sh=exp(-max(rr(l-vec2(0.,-2.5),hs,rad),0.)*.26)*(1.-smoothstep(0.,1.,-d));
-        float sha=sh*mix(mix(.09,.24,press),mix(.22,.40,press),dark);
-        b.rgb=mix(vec3(0.),b.rgb,clamp(b.a/(b.a+sha+1e-4),0.,1.));b.a=max(b.a,sha);
-        if(d<1.2){float ins=max(-d,0.);float bv=1.-smoothstep(0.,11.,ins);vec2 n=nrm(l,hs,rad);
-          vec4 rR=sc(p-n*bv*9.5-l*.09),rG=sc(p-n*bv*7.0-l*.06),rB=sc(p-n*bv*4.5-l*.03);
-          float rA=clamp((rR.a+rG.a+rB.a)/3.,0.,1.);
-          vec3 gt=mix(vec3(.98,.99,1.),vec3(.90,.95,1.),dark);
-          vec3 disp=mix(gt*.96,vec3(rR.r,rG.g,rB.b),rA)+vec3(max(0.,n.x),0.,max(0.,-n.x))*bv*press*.22+vec3(0.,0.,max(0.,-n.y))*bv*press*.12;
-          vec3 restC=vec3(1.);float restA=mix(.92,.17,dark);
-          vec3 g=mix(restC,disp,press*.96);
-          float rim=1.-smoothstep(.22,1.65,ins);
-          float fr=pow(clamp(dot(n,normalize(vec2(-.7,.7))),0.,1.),1.8)*.78+pow(clamp(dot(n,normalize(vec2(.7,-.7))),0.,1.),2.2)*.56;
-          float ca=smoothstep(.1,.82,-n.y)*(1.-smoothstep(1.1,4.8,ins))*press*.28;
-          g+=vec3(rim*mix(mix(.05,.22,dark),.26+fr*.78,press)+ca);
-          float cv=1.-smoothstep(-.75,.75,d);
-          b.rgb=mix(b.rgb,g,cv);b.a=mix(b.a,mix(restA,mix(.14,.70,rA)+rim*.40+ca*.40,press),cv);}
+        vec4 fgc=texture2D(fg,uv);fgc.rgb/=max(fgc.a,1e-5);
+        float sh=exp(-max(rr(l-vec2(0.,-2.5),hs,rad),0.)*.25)*(1.-smoothstep(0.,1.,-d));
+        vec4 under=overC(vec4(0.,0.,0.,sh*mix(mix(.09,.24,press),mix(.22,.42,press),dark)),bar);
+        float pillCv=1.-smoothstep(-.7,.7,d);
+        vec4 restPill=vec4(vec3(1.),pillCv*mix(.92,.17,dark));
+        vec4 b=overC(fgc,overC(restPill,under));
+        if(d<1.2&&press>.01){float ins=max(-d,0.);vec2 n=nrm(l,hs,rad);
+          float inR=glassProf(ins,6.8,1./10.5);float outR=glassProf(ins,-3.5,1./4.5);
+          vec2 off=(n*glassProf(ins,2.4,1./9.5)*press)/size;
+          vec2 uvIn=uv-(n*inR*press+l*.055*press)/size;
+          vec4 fgRef=abTex(fg,uvIn,off);
+          vec4 oIn=outerRim(p-n*inR*press-l*.055*press);
+          vec4 oOut=outerRim(p-n*outR*press);
+          vec4 oRef=mix(oIn,oOut,smoothstep(3.8,0.,ins)*press*.45);
+          vec3 gt=mix(vec3(.98,.99,1.),vec3(.88,.93,1.),dark);
+          float bleed=smoothstep(7.,0.,ins)*press*.22;
+          vec3 baseG=mix(gt,lumaBoost(art,.22),bleed);
+          vec4 glass=overC(oRef,vec4(baseG,mix(.12,.38,oRef.a)));
+          glass=overC(fgRef,glass);
+          float rs=ringSh(l,hs,rad,vec2(0.,-1.4),1.4,1.9)*press;
+          glass.rgb=mix(glass.rgb,vec3(0.),rs*mix(.14,.28,dark));
+          float kf=kfLobe(ins,n,5.2,.15,.58,normalize(vec2(-.7,.7)))*press;
+          float rim=1.-smoothstep(.2,1.6,ins);
+          glass.rgb=colorBias(glass.rgb,kf*.48)+vec3(rim*.20);
+          glass.a=clamp(glass.a+rim*.42+kf*.32+rs*.16,0.,1.);
+          b=mix(b,overC(glass,under),pillCv*press);}
         gl_FragColor=vec4(clamp(b.rgb,0.,1.)*clamp(b.a,0.,1.),clamp(b.a,0.,1.));}`,
 
-    orb: COMMON + `uniform vec2 size;uniform float radius,press,dark;
+    orb: COMMON + `uniform sampler2D fg;uniform vec2 size;uniform float radius,press,dark;uniform vec3 art;
       void main(){vec2 p=(uv-.5)*size;float r=radius*mix(1.,.93,press);float d=length(p)-r;
         float sh=exp(-max(length(p-vec2(0.,-4.5))-r,0.)*.18)*(1.-smoothstep(0.,1.,-d));
         vec4 b=vec4(0.,0.,0.,sh*mix(.15,.44,dark));
         if(d<1.2){float ins=max(-d,0.);vec2 n=normalize(p+1e-5);
-          float fr=pow(clamp(dot(n,normalize(vec2(-.7,.7))),0.,1.),1.8)*.75+pow(clamp(dot(n,normalize(vec2(.7,-.7))),0.,1.),2.2)*.48;
-          float edge=1.-smoothstep(.2,1.6,ins);
-          float ca=smoothstep(.15,.85,-n.y)*(1.-smoothstep(1.2,5.5,ins));
-          vec3 ch=vec3(max(0.,n.x),0.,max(0.,-n.x))*(1.-smoothstep(1.5,8.,ins))*mix(.07,.14,press);
-          vec3 g=mix(vec3(.98,.99,1.),vec3(.88,.92,1.),dark)*.94+ch+vec3(edge*(.18+fr*.72)+ca*mix(.18,.26,press));
-          float a=mix(mix(.44,.62,press),mix(.15,.28,press),dark)+edge*mix(.28,.38,dark)+ca*.14;
-          float cv=1.-smoothstep(-.75,.75,d);
-          b.rgb=mix(b.rgb,g,cv);b.a=mix(b.a,clamp(a,0.,1.),cv);}
+          float inR=glassProf(ins,8.,1./10.)*(.35+press*.65);
+          vec2 off=(n*glassProf(ins,2.8,1./9.)*(.25+press*.75))/size;
+          vec4 fgRef=abTex(fg,uv-(n*inR+p*.05*press)/size,off);
+          vec3 gt=mix(vec3(.98,.99,1.),vec3(.12,.12,.14),dark);
+          float bleed=smoothstep(8.,0.,ins)*(.12+press*.18);
+          vec3 baseG=mix(gt,lumaBoost(art,.25),bleed);
+          float rs=ringSh(p,vec2(r),r,vec2(0.,-1.3),1.3,1.8)*(.4+press*.6);
+          baseG=mix(baseG,vec3(0.),rs*mix(.10,.26,dark));
+          float kf=kfLobe(ins,n,5.2,.18,.62,normalize(vec2(-.7,.7)));
+          float rim=1.-smoothstep(.2,1.5,ins);
+          baseG=colorBias(baseG,kf*.42)+vec3(rim*(.16+press*.12));
+          float ga=clamp(mix(.52,.36,dark)+rim*.30+kf*.28+rs*.10,0.,1.);
+          vec4 glass=overC(fgRef,vec4(baseG,ga));
+          float cv=1.-smoothstep(-.7,.7,d);
+          b=overC(vec4(glass.rgb,cv*glass.a),b);}
         gl_FragColor=vec4(clamp(b.rgb,0.,1.)*clamp(b.a,0.,1.),clamp(b.a,0.,1.));}`,
   };
   let glCanvas = null, gl = null;
@@ -214,14 +345,20 @@ const LiquidGL = (() => {
     glCanvas.width = 512; glCanvas.height = 256;
     gl = glCanvas.getContext('webgl', { alpha: true, premultipliedAlpha: true, antialias: false, preserveDrawingBuffer: true, powerPreference: 'low-power' });
     if (!gl) return null;
-    const mk = (t, s) => { const o = gl.createShader(t); gl.shaderSource(o, s); gl.compileShader(o); return gl.getShaderParameter(o, gl.COMPILE_STATUS) ? o : null; };
-    const v = mk(gl.VERTEX_SHADER, VS); if (!v) { gl = null; return null; }
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+    const mk = (t, s, name) => {
+      const o = gl.createShader(t); gl.shaderSource(o, s); gl.compileShader(o);
+      if (!gl.getShaderParameter(o, gl.COMPILE_STATUS)) { console.error(`LiquidGL ${name} shader error:`, gl.getShaderInfoLog(o)); return null; }
+      return o;
+    };
+    const v = mk(gl.VERTEX_SHADER, VS, 'vs'); if (!v) { gl = null; return null; }
     const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1,1,-1,-1,1,1,1]), gl.STATIC_DRAW);
     for (const [name, fs] of Object.entries(FS)) {
-      const f = mk(gl.FRAGMENT_SHADER, fs); if (!f) continue;
+      const f = mk(gl.FRAGMENT_SHADER, fs, name); if (!f) continue;
       const p = gl.createProgram(); gl.attachShader(p, v); gl.attachShader(p, f); gl.linkProgram(p);
-      if (!gl.getProgramParameter(p, gl.LINK_STATUS)) continue;
+      if (!gl.getProgramParameter(p, gl.LINK_STATUS)) { console.error(`LiquidGL ${name} link error:`, gl.getProgramInfoLog(p)); continue; }
       const u = {};
       const n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
       for (let i = 0; i < n; i++) { const info = gl.getActiveUniform(p, i); u[info.name] = gl.getUniformLocation(p, info.name); }
@@ -231,13 +368,28 @@ const LiquidGL = (() => {
     return gl;
   }
 
-  function render(target, progName, uniforms) {
+  function makeTex() {
+    if (!ensureGL()) return null;
+    const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    return t;
+  }
+  function uploadTex(tex, srcCanvas) {
+    if (!gl || !tex || !srcCanvas || srcCanvas.width < 2 || srcCanvas.height < 2) return;
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, srcCanvas);
+  }
+
+  function render(target, progName, uniforms, fgTex = null) {
     if (!gl || !progs[progName]) return;
     const pw = target.width, ph = target.height;
     if (pw < 2 || ph < 2) return;
     if (glCanvas.width < pw || glCanvas.height < ph) {
-      glCanvas.width = Math.min(1400, Math.max(glCanvas.width, pw));
-      glCanvas.height = Math.min(800, Math.max(glCanvas.height, ph));
+      glCanvas.width = Math.min(1800, Math.max(glCanvas.width, pw));
+      glCanvas.height = Math.min(900, Math.max(glCanvas.height, ph));
     }
     const cw = Math.min(pw, glCanvas.width), ch = Math.min(ph, glCanvas.height);
     gl.viewport(0, 0, cw, ch);
@@ -248,10 +400,13 @@ const LiquidGL = (() => {
     gl.useProgram(p);
     gl.enableVertexAttribArray(a);
     gl.vertexAttribPointer(a, 2, gl.FLOAT, false, 0, 0);
+    if (fgTex && u.fg) { gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, fgTex); gl.uniform1i(u.fg, 0); }
     for (const [k, v] of Object.entries(uniforms)) {
-      if (u[k] == null) continue;
-      if (Array.isArray(v)) { if (v.length === 2) gl.uniform2f(u[k], v[0], v[1]); else if (v.length === 3) gl.uniform3f(u[k], v[0], v[1], v[2]); }
-      else gl.uniform1f(u[k], v);
+      const loc = u[k] || u[k + '[0]'];
+      if (loc == null) continue;
+      if (v instanceof Float32Array) gl.uniform1fv(loc, v);
+      else if (Array.isArray(v)) { if (v.length === 2) gl.uniform2f(loc, v[0], v[1]); else if (v.length === 3) gl.uniform3f(loc, v[0], v[1], v[2]); }
+      else gl.uniform1f(loc, v);
     }
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     const ctx = target.getContext('2d');
@@ -259,7 +414,7 @@ const LiquidGL = (() => {
   }
 
   function prune() {
-    for (const w of widgets) if (!w.el.isConnected) { w.ro?.disconnect(); widgets.delete(w); dirty.delete(w); }
+    for (const w of widgets) if (!w.el.isConnected) { w.ro?.disconnect(); w.tex && gl?.deleteTexture(w.tex); widgets.delete(w); dirty.delete(w); }
   }
   function tick() {
     raf = 0; prune();
@@ -271,7 +426,7 @@ const LiquidGL = (() => {
   function sizeCanvas(w) {
     const r = w.canvas.getBoundingClientRect();
     const dpr = Math.min(devicePixelRatio || 1, 3);
-    w.width = r.width; w.height = r.height;
+    w.width = r.width; w.height = r.height; w.dpr = dpr;
     if (r.width < 2 || r.height < 2) return false;
     const pw = Math.max(2, Math.round(r.width * dpr)), ph = Math.max(2, Math.round(r.height * dpr));
     if (w.canvas.width !== pw || w.canvas.height !== ph) { w.canvas.width = pw; w.canvas.height = ph; }
@@ -287,9 +442,9 @@ const LiquidGL = (() => {
     return w;
   }
   return {
-    register, render, kick,
-    kickAll() { prune(); for (const w of widgets) kick(w); },
-    resizeAll() { prune(); for (const w of widgets) if (sizeCanvas(w)) { w.onResize?.(); kick(w); } },
+    register, render, kick, makeTex, uploadTex,
+    kickAll(dirtyTex = false) { prune(); for (const w of widgets) { if (dirtyTex && w.markDirty) w.markDirty(); kick(w); } },
+    resizeAll() { prune(); for (const w of widgets) if (sizeCanvas(w)) { w.onResize?.(); if (w.markDirty) w.markDirty(); kick(w); } },
   };
 })();
 
@@ -305,27 +460,78 @@ function mountSlider(shell, input, opts = {}) {
     draw() {
       if (this.width < 2 || this.height < 2) return false;
       const prev = this.val, dv = this.target - this.val, dp = (this.dragging ? 1 : 0) - this.press;
-      this.val += dv * (this.dragging ? 0.62 : 0.30);
-      this.press += dp * 0.28;
+      this.val += dv * (this.dragging ? 0.62 : 0.30); this.press += dp * 0.28;
       this.vel = this.vel * 0.55 + (this.val - prev) * 18;
       if (Math.abs(dv) < 0.0007) this.val = this.target;
       if (Math.abs(dp) < 0.002) this.press = this.dragging ? 1 : 0;
-      const vert = opts.vertical ? 1 : 0;
       LiquidGL.render(this.canvas, 'slider', {
         size: [this.width, this.height], pos: this.val, zero: opts.bipolar ? 0.5 : 0,
-        press: this.press, dark: isDark() ? 1 : 0, vert, ticks: opts.ticks || 0,
-        vel: Math.max(-1.5, Math.min(1.5, this.vel)), pad: vert ? 20.5 : 29.5, accent: accentNorm,
+        press: this.press, dark: isDark() ? 1 : 0, ticks: opts.ticks || 0,
+        vel: Math.max(-1.5, Math.min(1.5, this.vel)), pad: 29.5, accent: accentNorm,
       });
       return Math.abs(this.target - this.val) > 0.0007 || Math.abs((this.dragging ? 1 : 0) - this.press) > 0.002 || Math.abs(this.vel) > 0.015;
     },
   };
-  input.addEventListener('pointerdown', () => { w.dragging = true; shell.closest('.eq-band')?.classList.add('is-dragging'); LiquidGL.kick(w); });
-  const end = () => { if (!w.dragging) return; w.dragging = false; shell.closest('.eq-band')?.classList.remove('is-dragging'); LiquidGL.kick(w); };
+  input.addEventListener('pointerdown', () => { w.dragging = true; LiquidGL.kick(w); });
+  const end = () => { if (!w.dragging) return; w.dragging = false; LiquidGL.kick(w); };
   addEventListener('pointerup', end); addEventListener('pointercancel', end);
   input.addEventListener('input', () => w.sync());
   const reg = LiquidGL.register(w);
   if (reg) sliderWidgets.set(input, reg);
   return reg;
+}
+
+let eqDeckGL = null;
+function mountEQDeck(deckEl) {
+  const canvas = deckEl?.querySelector('#eqbands-gl'); if (!canvas) return null;
+  const inputs = [...deckEl.querySelectorAll('input[type=range]')];
+  if (inputs.length !== 10) return null;
+  const norm = sl => (+sl.value + 12) / 24;
+  const xs = new Float32Array(10), vals = new Float32Array(10), target = new Float32Array(10);
+  const press = new Float32Array(10), drag = new Uint8Array(10), vel = new Float32Array(10);
+  inputs.forEach((sl, i) => { vals[i] = target[i] = norm(sl); });
+  const w = {
+    el: deckEl, canvas, prog: 'eqdeck', width: 360, height: 200,
+    onResize() {
+      const dr = deckEl.getBoundingClientRect();
+      inputs.forEach((sl, i) => {
+        const b = sl.closest('.eq-band'), br = b.getBoundingClientRect();
+        xs[i] = (br.left - dr.left + br.width * 0.5) - dr.width * 0.5;
+      });
+    },
+    sync(i) {
+      if (i >= 0) target[i] = norm(inputs[i]);
+      else inputs.forEach((sl, k) => { target[k] = norm(sl); });
+      LiquidGL.kick(this);
+    },
+    draw() {
+      if (this.width < 20 || this.height < 20) return false;
+      let more = false;
+      for (let i = 0; i < 10; i++) {
+        const prev = vals[i], dv = target[i] - vals[i], dp = (drag[i] ? 1 : 0) - press[i];
+        vals[i] += dv * (drag[i] ? 0.65 : 0.30); press[i] += dp * 0.30;
+        vel[i] = vel[i] * 0.55 + (vals[i] - prev) * 18;
+        if (Math.abs(dv) < 0.0007) vals[i] = target[i];
+        if (Math.abs(dp) < 0.002) press[i] = drag[i] ? 1 : 0;
+        if (Math.abs(target[i] - vals[i]) > 0.0007 || Math.abs((drag[i] ? 1 : 0) - press[i]) > 0.002 || Math.abs(vel[i]) > 0.015) more = true;
+      }
+      LiquidGL.render(this.canvas, 'eqdeck', {
+        size: [this.width, this.height], xs, vals, press, vel, dark: isDark() ? 1 : 0, accent: accentNorm,
+      });
+      return more;
+    },
+  };
+  inputs.forEach((sl, i) => {
+    sl.addEventListener('pointerdown', () => { drag[i] = 1; sl.closest('.eq-band')?.classList.add('is-dragging'); LiquidGL.kick(w); });
+    sl.addEventListener('input', () => w.sync(i));
+  });
+  const end = () => {
+    let any = false;
+    for (let i = 0; i < 10; i++) if (drag[i]) { drag[i] = 0; inputs[i].closest('.eq-band')?.classList.remove('is-dragging'); any = true; }
+    if (any) LiquidGL.kick(w);
+  };
+  addEventListener('pointerup', end); addEventListener('pointercancel', end);
+  return (eqDeckGL = LiquidGL.register(w));
 }
 
 const switchWidgets = new Map();
@@ -340,8 +546,7 @@ function mountSwitch(labelEl) {
       if (this.width < 2 || this.height < 2) return false;
       const prev = this.val, goalP = this.dragging ? 1 : this.pulse;
       const dv = this.target - this.val, dp = goalP - this.press;
-      this.val += dv * (this.dragging ? 0.65 : 0.28);
-      this.press += dp * 0.28;
+      this.val += dv * (this.dragging ? 0.65 : 0.28); this.press += dp * 0.28;
       this.pulse *= 0.80; if (this.pulse < 0.01) this.pulse = 0;
       this.vel = this.vel * 0.55 + (this.val - prev) * 14;
       if (Math.abs(dv) < 0.001) this.val = this.target;
@@ -382,27 +587,46 @@ function mountSwitch(labelEl) {
   return reg;
 }
 
+const FONT_UI = '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif';
 const segWidgets = new Map();
 function mountSeg(segEl, onSelect) {
   const canvas = segEl?.querySelector('canvas.seg-gl'); if (!canvas) return null;
+  const fgCanvas = document.createElement('canvas');
+  const tex = LiquidGL.makeTex();
   const btns = () => [...segEl.querySelectorAll('button')];
   const rectOf = b => b && b.offsetWidth ? [b.offsetLeft, b.offsetWidth] : null;
   const activeRect = () => rectOf(btns().find(b => b.classList.contains('on')) || btns()[0]);
   const w = {
-    el: segEl, canvas, prog: 'seg', width: 1, height: 1,
+    el: segEl, canvas, prog: 'seg', tex, width: 1, height: 1, dpr: 2, texDirty: true,
     tx: 2, tw: 48, x: 2, wd: 48, press: 0, dragging: false, vel: 0, inited: false,
-    onResize() { const r = activeRect(); if (r) { this.tx = r[0]; this.tw = r[1]; if (!this.inited) { this.x = r[0]; this.wd = r[1]; this.inited = true; } } },
-    sync(anim = true) { const r = activeRect(); if (!r) return; this.tx = r[0]; this.tw = r[1]; if (!anim || !this.inited) { this.x = r[0]; this.wd = r[1]; this.inited = true; } LiquidGL.kick(this); },
+    markDirty() { this.texDirty = true; },
+    paintFG() {
+      const pw = this.canvas.width, ph = this.canvas.height, dpr = this.dpr || 2;
+      if (pw < 2 || ph < 2) return;
+      if (fgCanvas.width !== pw || fgCanvas.height !== ph) { fgCanvas.width = pw; fgCanvas.height = ph; }
+      const c = fgCanvas.getContext('2d'); c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, this.width, this.height);
+      const dark = isDark(), subC = dark ? 'rgba(245,245,247,.66)' : 'rgba(17,17,20,.64)', lblC = dark ? '#f5f5f7' : '#111114';
+      c.textAlign = 'center'; c.textBaseline = 'middle';
+      btns().forEach(b => {
+        const on = b.classList.contains('on');
+        c.font = `${on ? 600 : 500} 13px ${FONT_UI}`; c.fillStyle = on ? lblC : subC;
+        c.fillText(b.textContent.trim(), 12 + b.offsetLeft + b.offsetWidth * 0.5, 12 + b.offsetTop + b.offsetHeight * 0.5 + 0.5);
+      });
+      LiquidGL.uploadTex(tex, fgCanvas); this.texDirty = false;
+    },
+    onResize() { this.texDirty = true; const r = activeRect(); if (r) { this.tx = r[0]; this.tw = r[1]; if (!this.inited) { this.x = r[0]; this.wd = r[1]; this.inited = true; } } },
+    sync(anim = true) { this.texDirty = true; const r = activeRect(); if (!r) return; this.tx = r[0]; this.tw = r[1]; if (!anim || !this.inited) { this.x = r[0]; this.wd = r[1]; this.inited = true; } LiquidGL.kick(this); },
     draw() {
-      if (this.width < 22 || this.height < 22) return false;
+      if (this.width < 26 || this.height < 26) return false;
+      if (this.texDirty) this.paintFG();
       const prev = this.x, dx = this.tx - this.x, dw = this.tw - this.wd, dp = (this.dragging ? 1 : 0) - this.press;
       this.x += dx * (this.dragging ? 0.58 : 0.28); this.wd += dw * (this.dragging ? 0.58 : 0.28); this.press += dp * 0.28;
-      this.vel = this.vel * 0.55 + ((this.x - prev) / Math.max(10, this.width - 20)) * 20;
+      this.vel = this.vel * 0.55 + ((this.x - prev) / Math.max(10, this.width - 24)) * 20;
       if (Math.abs(dx) < 0.15) this.x = this.tx; if (Math.abs(dw) < 0.15) this.wd = this.tw; if (Math.abs(dp) < 0.002) this.press = this.dragging ? 1 : 0;
       LiquidGL.render(this.canvas, 'seg', {
-        size: [this.width, this.height], box: [this.width - 20, this.height - 20],
+        size: [this.width, this.height], box: [this.width - 24, this.height - 24],
         thumbX: this.x, thumbW: this.wd, press: this.press, dark: isDark() ? 1 : 0, vel: Math.max(-1.5, Math.min(1.5, this.vel)),
-      });
+      }, tex);
       return Math.abs(this.tx - this.x) > 0.15 || Math.abs(this.tw - this.wd) > 0.15 || Math.abs((this.dragging ? 1 : 0) - this.press) > 0.002 || Math.abs(this.vel) > 0.015;
     },
   };
@@ -419,7 +643,7 @@ function mountSeg(segEl, onSelect) {
     if (moved && h) {
       const r = segEl.getBoundingClientRect(), bw = h.offsetWidth || 48;
       w.tx = Math.max(2, Math.min(r.width - bw - 2, e.clientX - r.left - bw / 2)); w.tw = bw;
-      if (h !== lastHit) { lastHit = h; btns().forEach(b => b.classList.toggle('on', b === h)); }
+      if (h !== lastHit) { lastHit = h; btns().forEach(b => b.classList.toggle('on', b === h)); w.texDirty = true; }
       LiquidGL.kick(w);
     }
   };
@@ -448,50 +672,100 @@ function mountSeg(segEl, onSelect) {
   return reg;
 }
 
+const TAB_PATHS = {
+  now: c => { c.beginPath(); c.arc(12, 12, 8.2, 0, Math.PI * 2); c.lineWidth = 1.8; c.stroke(); c.beginPath(); c.moveTo(10.2, 8.7); c.lineTo(15.6, 12); c.lineTo(10.2, 15.3); c.closePath(); c.fill(); },
+  library: c => { c.lineWidth = 1.7; c.lineCap = 'round'; c.beginPath(); c.roundRect(4, 4, 12, 12, 2.5); c.stroke(); c.beginPath(); c.moveTo(8.5, 20); c.lineTo(17.5, 20); c.arcTo(20, 20, 20, 17.5, 2.5); c.lineTo(20, 8.5); c.stroke(); },
+  eq: c => { c.lineWidth = 1.8; c.lineCap = 'round'; c.beginPath(); c.moveTo(5,4); c.lineTo(5,9.4); c.moveTo(5,13.4); c.lineTo(5,20); c.moveTo(12,4); c.lineTo(12,5.4); c.moveTo(12,9.4); c.lineTo(12,20); c.moveTo(19,4); c.lineTo(19,13.4); c.moveTo(19,17.4); c.lineTo(19,20); c.stroke(); [[5,11.4],[12,7.4],[19,15.4]].forEach(([x,y]) => { c.beginPath(); c.arc(x,y,2.1,0,Math.PI*2); c.fill(); }); },
+  settings: c => { const p = new Path2D('M19.14 12.94a7 7 0 0 0 0-1.88l2.03-1.58a.5.5 0 0 0 .12-.61l-1.92-3.32a.5.5 0 0 0-.59-.22l-2.39.96a7 7 0 0 0-1.62-.94l-.36-2.54a.49.49 0 0 0-.48-.41h-3.84a.49.49 0 0 0-.48.41l-.36 2.54a7 7 0 0 0-1.62.94l-2.39-.96a.5.5 0 0 0-.59.22L2.74 8.87a.5.5 0 0 0 .12.61l2.03 1.58a7 7 0 0 0 0 1.88l-2.03 1.58a.5.5 0 0 0-.12.61l1.92 3.32a.5.5 0 0 0 .59.22l2.39-.96c.5.38 1.04.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.48-.41l.36-2.54a7 7 0 0 0 1.62-.94l2.39.96a.5.5 0 0 0 .59-.22l1.92-3.32a.5.5 0 0 0-.12-.61l-2.03-1.58ZM12 15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2Z'); c.lineWidth = 1.6; c.lineJoin = 'round'; c.stroke(p); },
+};
+
 let tabBarGL = null;
 function mountTabBar(barEl) {
   const canvas = barEl?.querySelector('#tabbar-gl'); if (!canvas) return null;
+  const fgCanvas = document.createElement('canvas');
+  const tex = LiquidGL.makeTex();
   const w = {
-    el: barEl, canvas, prog: 'tabbar', width: 1, height: 1,
+    el: barEl, canvas, prog: 'tabbar', tex, width: 1, height: 1, dpr: 2, texDirty: true,
     tx: 4, tw: 85, x: 4, wd: 85, press: 0, dragging: false, vel: 0, inited: false,
-    onResize() { const b = barEl.querySelectorAll('button')[TABS.indexOf(activeTab)]; if (b?.offsetWidth) { this.tx = b.offsetLeft; this.tw = b.offsetWidth; if (!this.inited) { this.x = b.offsetLeft; this.wd = b.offsetWidth; this.inited = true; } } },
-    setTarget(x, wd, anim = true) { this.tx = x; this.tw = wd; if (!anim || !this.inited) { this.x = x; this.wd = wd; this.inited = true; } LiquidGL.kick(this); },
+    markDirty() { this.texDirty = true; },
+    paintFG() {
+      const pw = this.canvas.width, ph = this.canvas.height, dpr = this.dpr || 2;
+      if (pw < 2 || ph < 2) return;
+      if (fgCanvas.width !== pw || fgCanvas.height !== ph) { fgCanvas.width = pw; fgCanvas.height = ph; }
+      const c = fgCanvas.getContext('2d'); c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, this.width, this.height);
+      const dark = isDark(), offC = dark ? 'rgba(245,245,247,.72)' : 'rgba(17,17,20,.68)', onC = normHex(accentPref) || '#E83B4A';
+      barEl.querySelectorAll('button[data-tab]').forEach(b => {
+        const on = b.classList.contains('on'), id = b.dataset.tab, lab = b.querySelector('span')?.textContent || '';
+        const bx = 14 + b.offsetLeft + b.offsetWidth * 0.5, by = 18 + b.offsetTop + b.offsetHeight * 0.5;
+        const sc = this.dragging && on ? 1.07 : 1;
+        c.save(); c.translate(bx, by); c.scale(sc, sc);
+        c.fillStyle = c.strokeStyle = on ? onC : offC;
+        c.save(); c.translate(-10.5, -17.5); c.scale(21 / 24, 21 / 24);
+        TAB_PATHS[id]?.(c); c.restore();
+        c.font = `600 10px ${FONT_UI}`; c.textAlign = 'center'; c.textBaseline = 'middle';
+        c.fillText(lab, 0, 12.5);
+        c.restore();
+      });
+      LiquidGL.uploadTex(tex, fgCanvas); this.texDirty = false;
+    },
+    onResize() { this.texDirty = true; const b = barEl.querySelectorAll('button')[TABS.indexOf(activeTab)]; if (b?.offsetWidth) { this.tx = b.offsetLeft; this.tw = b.offsetWidth; if (!this.inited) { this.x = b.offsetLeft; this.wd = b.offsetWidth; this.inited = true; } } },
+    setTarget(x, wd, anim = true) { this.texDirty = true; this.tx = x; this.tw = wd; if (!anim || !this.inited) { this.x = x; this.wd = wd; this.inited = true; } LiquidGL.kick(this); },
     draw() {
       if (this.width < 30 || this.height < 38) return false;
+      if (this.texDirty) this.paintFG();
       const prev = this.x, dx = this.tx - this.x, dw = this.tw - this.wd, dp = (this.dragging ? 1 : 0) - this.press;
       this.x += dx * (this.dragging ? 0.56 : 0.28); this.wd += dw * (this.dragging ? 0.56 : 0.28); this.press += dp * 0.28;
       this.vel = this.vel * 0.55 + ((this.x - prev) / Math.max(10, this.width - 28)) * 22;
       if (Math.abs(dx) < 0.15) this.x = this.tx; if (Math.abs(dw) < 0.15) this.wd = this.tw; if (Math.abs(dp) < 0.002) this.press = this.dragging ? 1 : 0;
       LiquidGL.render(this.canvas, 'tabbar', {
         size: [this.width, this.height], box: [this.width - 28, this.height - 36],
-        thumbX: this.x, thumbW: this.wd, press: this.press, dark: isDark() ? 1 : 0, vel: Math.max(-1.5, Math.min(1.5, this.vel)),
-      });
+        thumbX: this.x, thumbW: this.wd, press: this.press, dark: isDark() ? 1 : 0, vel: Math.max(-1.5, Math.min(1.5, this.vel)), art: artRGB,
+      }, tex);
       return Math.abs(this.tx - this.x) > 0.15 || Math.abs(this.tw - this.wd) > 0.15 || Math.abs((this.dragging ? 1 : 0) - this.press) > 0.002 || Math.abs(this.vel) > 0.015;
     },
   };
   return (tabBarGL = LiquidGL.register(w));
 }
 
+let orbGL = null;
 function mountOrb(btnEl) {
   const canvas = btnEl?.querySelector('canvas.np-play-gl'); if (!canvas) return null;
+  const fgCanvas = document.createElement('canvas');
+  const tex = LiquidGL.makeTex();
   const w = {
-    el: btnEl, canvas, prog: 'orb', width: 86, height: 86, press: 0, dragging: false,
+    el: btnEl, canvas, prog: 'orb', tex, width: 86, height: 86, dpr: 2, texDirty: true, press: 0, dragging: false,
+    markDirty() { this.texDirty = true; },
+    paintFG() {
+      const pw = this.canvas.width, ph = this.canvas.height, dpr = this.dpr || 2;
+      if (pw < 2 || ph < 2) return;
+      if (fgCanvas.width !== pw || fgCanvas.height !== ph) { fgCanvas.width = pw; fgCanvas.height = ph; }
+      const c = fgCanvas.getContext('2d'); c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, this.width, this.height);
+      const pl = S.s.state === 'playing';
+      c.fillStyle = isDark() ? '#f5f5f7' : '#111114';
+      c.save(); c.translate(this.width * 0.5 - 13, this.height * 0.5 - 13); c.scale(26 / 24, 26 / 24);
+      if (pl) { c.fillRect(6.5, 4.5, 3.8, 15); c.fillRect(13.7, 4.5, 3.8, 15); }
+      else { c.beginPath(); c.moveTo(7, 4.5); c.lineTo(7, 19.5); c.lineTo(20, 12); c.closePath(); c.fill(); }
+      c.restore();
+      LiquidGL.uploadTex(tex, fgCanvas); this.texDirty = false;
+    },
+    onResize() { this.texDirty = true; },
     draw() {
       if (this.width < 28 || this.height < 28) return false;
+      if (this.texDirty) this.paintFG();
       const dp = (this.dragging ? 1 : 0) - this.press;
       this.press += dp * 0.30;
       if (Math.abs(dp) < 0.002) this.press = this.dragging ? 1 : 0;
       LiquidGL.render(this.canvas, 'orb', {
         size: [this.width, this.height], radius: Math.max(16, (Math.min(this.width, this.height) - 28) * 0.5),
-        press: this.press, dark: isDark() ? 1 : 0,
-      });
+        press: this.press, dark: isDark() ? 1 : 0, art: artRGB,
+      }, tex);
       return Math.abs((this.dragging ? 1 : 0) - this.press) > 0.002;
     },
   };
   btnEl.addEventListener('pointerdown', () => { w.dragging = true; LiquidGL.kick(w); });
   const end = () => { if (!w.dragging) return; w.dragging = false; LiquidGL.kick(w); };
   addEventListener('pointerup', end); addEventListener('pointercancel', end);
-  return LiquidGL.register(w);
+  return (orbGL = LiquidGL.register(w));
 }
 let seekGL = null, volGL = null, preampGL = null, crossfadeGL = null;
 
@@ -503,6 +777,7 @@ const ACCENTS = [
 let themePref = localStorage.getItem('sonoris_theme') || 'system';
 let accentPref = localStorage.getItem('sonoris_accent') || '#E83B4A';
 let accentNorm = [232 / 255, 59 / 255, 74 / 255];
+let artRGB = [232 / 255, 59 / 255, 74 / 255];
 
 const normHex = v => {
   const s = String(v || '').trim().replace(/^#/, '');
@@ -529,7 +804,7 @@ function applyAppearance() {
   if ($('#accenthex') && document.activeElement !== $('#accenthex')) $('#accenthex').value = hex.slice(1);
   if ($('#accenthexlabel')) $('#accenthexlabel').textContent = hex;
   if ($('#accentwheelring')) $('#accentwheelring').style.boxShadow = `inset 0 0 0 2px ${hex}`;
-  LiquidGL.kickAll();
+  LiquidGL.kickAll(true);
 }
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyAppearance);
 
@@ -694,8 +969,13 @@ function extractChroma(img) {
       r += d[i] * w; g += d[i + 1] * w; b += d[i + 2] * w; ws += w;
     }
     const rs = document.documentElement.style;
-    ws > 0.5 ? rs.setProperty('--art-rgb', `${Math.round(r / ws)},${Math.round(g / ws)},${Math.round(b / ws)}`) : rs.removeProperty('--art-rgb');
-  } catch { document.documentElement.style.removeProperty('--art-rgb'); }
+    if (ws > 0.5) {
+      const cr = Math.round(r / ws), cg = Math.round(g / ws), cb = Math.round(b / ws);
+      rs.setProperty('--art-rgb', `${cr},${cg},${cb}`);
+      artRGB = [cr / 255, cg / 255, cb / 255];
+    } else { rs.removeProperty('--art-rgb'); artRGB = accentNorm.slice(); }
+    LiquidGL.kickAll();
+  } catch { document.documentElement.style.removeProperty('--art-rgb'); artRGB = accentNorm.slice(); }
 }
 
 function onTrackChange() {
@@ -769,6 +1049,7 @@ function renderPlayIcons() {
   $('#npartwrap')?.classList.toggle('paused', !pl);
   $('#npppicon').innerHTML = `<use href="#${pl ? 'i-pause' : 'i-play'}"/>`;
   $('#minipp').innerHTML = `<svg><use href="#${pl ? 'i-pause' : 'i-play'}"/></svg>`;
+  if (orbGL) { orbGL.markDirty(); LiquidGL.kick(orbGL); }
   markPlayingRows();
 }
 function renderSeek() {
@@ -1160,14 +1441,16 @@ function positionTabLens(idx, anim = true) {
     bar.style.setProperty('--drag-sy', (1.18 - sp * 0.06).toFixed(3));
     tabBarGL?.setTarget(x, lw, true);
     const hi = Math.floor(Math.max(0, Math.min(0.999, (cx - r.left) / r.width)) * 4);
-    $$('#tabbar button').forEach((b, i) => b.classList.toggle('on', i === hi));
+    let ch = false;
+    $$('#tabbar button').forEach((b, i) => { const on = i === hi; if (b.classList.contains('on') !== on) ch = true; b.classList.toggle('on', on); });
+    if (ch && tabBarGL) tabBarGL.markDirty();
   };
   bar.addEventListener('pointerdown', e => { if (!e.target.closest('button[data-tab]')) return; dr = true; sx = lx = e.clientX; lt = performance.now(); try { bar.setPointerCapture(e.pointerId); } catch {} bar.classList.add('pressed'); if (tabBarGL) { tabBarGL.dragging = true; } move(e.clientX, 0); });
   bar.addEventListener('pointermove', e => { if (!dr) return; const n = performance.now(), vx = (e.clientX - lx) / Math.max(8, n - lt); lx = e.clientX; lt = n; if (Math.abs(e.clientX - sx) > 4) bar.classList.add('dragging'); move(e.clientX, vx); });
   bar.addEventListener('touchmove', e => dr && e.preventDefault(), { passive: false });
   const reset = () => { dr = false; bar.classList.remove('pressed', 'dragging'); ['--drag-x', '--drag-sx', '--drag-sy'].forEach(p => bar.style.removeProperty(p)); if (tabBarGL) { tabBarGL.dragging = false; LiquidGL.kick(tabBarGL); } };
   bar.addEventListener('pointerup', e => { if (!dr) return; reset(); const r = bar.getBoundingClientRect(); switchTab(TABS[Math.floor(Math.max(0, Math.min(0.999, (e.clientX - r.left) / r.width)) * 4)] || 'now'); });
-  bar.addEventListener('pointercancel', () => { if (!dr) return; reset(); $$('#tabbar button').forEach(b => b.classList.toggle('on', b.dataset.tab === activeTab)); positionTabLens(TABS.indexOf(activeTab), true); });
+  bar.addEventListener('pointercancel', () => { if (!dr) return; reset(); $$('#tabbar button').forEach(b => b.classList.toggle('on', b.dataset.tab === activeTab)); tabBarGL?.markDirty(); positionTabLens(TABS.indexOf(activeTab), true); });
 })();
 
 const syncSidebar = () => {
@@ -1537,10 +1820,11 @@ function renderEQ() {
   $('#eqpreampv').textContent = `${fmtDB(eqState.preamp)} dB`;
   const w = $('#eqbands');
   if (!w.children.length) {
-    w.innerHTML = BANDS.map((f, i) => `<div class="eq-band"><div class="sl"><div class="liquid-slider-shell vertical"><canvas class="liquid-gl" aria-hidden="true"></canvas><input type="range" class="eq-bipolar" min="-12" max="12" step="0.5" data-b="${i + 1}" aria-label="${f} Hz"></div></div><div class="db" id="eqdb${i + 1}">0.0</div><div class="freq">${f}</div></div>`).join('');
-    w.querySelectorAll('.liquid-slider-shell').forEach(sh => mountSlider(sh, sh.querySelector('input'), { vertical: true, bipolar: true }));
+    w.innerHTML = `<canvas id="eqbands-gl" class="liquid-gl" aria-hidden="true"></canvas>` + BANDS.map((f, i) => `<div class="eq-band"><div class="sl"><input type="range" class="eq-bipolar" min="-12" max="12" step="0.5" data-b="${i + 1}" aria-label="${f} Hz"></div><div class="db" id="eqdb${i + 1}">0.0</div><div class="freq">${f}</div></div>`).join('');
+    mountEQDeck(w);
   }
   w.querySelectorAll('input').forEach(sl => { const i = +sl.dataset.b, dbEl = $(`#eqdb${i}`); if (!held(sl)) { sl.value = eqState.bands[i - 1] ?? 0; dbEl.textContent = fmtDB(sl.value); dbEl.classList.toggle('nz', +sl.value !== 0); } setFill(sl); });
+  eqDeckGL?.sync(-1);
   renderEQGraph(eqState.bands);
 }
 on($('#eqcats'), 'click', '.eq-chip', (_, b) => { eqCatFilter = b.dataset.cat; renderEQ(); });
