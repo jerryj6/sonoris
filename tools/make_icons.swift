@@ -2,7 +2,7 @@ import AppKit
 import CoreGraphics
 import Foundation
 
-// Programmatic Sonoris Harmonic S-Wave icon renderer (pure CoreGraphics Bezier geometry).
+// Programmatic Sonoris 5-bar Harmonic Acoustic Wave icon renderer (pure CoreGraphics).
 // Usage: swift tools/make_icons.swift <webOutDir> <iconsetDir> <assetsDir>
 let (outDir, iconsetDir, assetsDir) = (CommandLine.arguments[1], CommandLine.arguments[2], CommandLine.arguments[3])
 let fm = FileManager.default
@@ -44,121 +44,111 @@ func writeICO(p16: Data, p32: Data, to path: String) {
     try? out.write(to: URL(fileURLWithPath: path))
 }
 
-// Studio Crimson-Ruby full-bleed backdrop (clean modern gradient, no legacy glossy dome).
+// Deep studio obsidian-graphite lacquer backdrop with warm crimson-coral resonance bloom.
 func drawBackground(_ ctx: CGContext, _ s: CGFloat) {
     ctx.drawLinearGradient(
-        grad([col(1.00, 0.302, 0.392), col(0.863, 0.094, 0.243), col(0.549, 0.043, 0.157)], [0, 0.50, 1]),
-        start: CGPoint(x: s * 0.12, y: s),
-        end: CGPoint(x: s * 0.88, y: 0),
+        grad([col(0.071, 0.071, 0.094), col(0.110, 0.086, 0.125), col(0.039, 0.039, 0.059)], [0, 0.50, 1]),
+        start: CGPoint(x: s * 0.18, y: s),
+        end: CGPoint(x: s * 0.82, y: 0),
         options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
     )
-    // Soft warm top-center studio key light.
+    // Primary crimson-coral studio bloom centered behind the 5 acoustic capsules.
     ctx.drawRadialGradient(
-        grad([col(1.00, 0.52, 0.59, 0.38), col(1.00, 0.42, 0.50, 0.12), col(1.00, 0.42, 0.50, 0)], [0, 0.45, 1]),
-        startCenter: CGPoint(x: s * 0.44, y: s * 0.86), startRadius: 0,
-        endCenter: CGPoint(x: s * 0.44, y: s * 0.86), endRadius: s * 0.68,
+        grad([col(1.00, 0.216, 0.373, 0.54), col(0.910, 0.145, 0.282, 0.22), col(0.910, 0.145, 0.282, 0)], [0, 0.46, 1]),
+        startCenter: CGPoint(x: s * 0.50, y: s * 0.49), startRadius: 0,
+        endCenter: CGPoint(x: s * 0.50, y: s * 0.49), endRadius: s * 0.49,
         options: []
     )
-    // Subtle luminous center bloom behind the S-wave.
+    // Subtle cool upper-edge studio fill light for tactile depth.
     ctx.drawRadialGradient(
-        grad([col(1.00, 0.34, 0.45, 0.24), col(1.00, 0.22, 0.34, 0)], [0, 1]),
-        startCenter: CGPoint(x: s * 0.50, y: s * 0.50), startRadius: 0,
-        endCenter: CGPoint(x: s * 0.50, y: s * 0.50), endRadius: s * 0.40,
-        options: []
-    )
-    // Soft bottom vignette for tactile depth.
-    ctx.drawRadialGradient(
-        grad([col(0.24, 0.01, 0.06, 0.34), col(0.24, 0.01, 0.06, 0)], [0, 1]),
-        startCenter: CGPoint(x: s * 0.56, y: s * 0.04), startRadius: 0,
-        endCenter: CGPoint(x: s * 0.56, y: s * 0.04), endRadius: s * 0.62,
+        grad([col(1.00, 0.72, 0.80, 0.10), col(1.00, 0.72, 0.80, 0)], [0, 1]),
+        startCenter: CGPoint(x: s * 0.50, y: s * 0.96), startRadius: 0,
+        endCenter: CGPoint(x: s * 0.50, y: s * 0.96), endRadius: s * 0.56,
         options: []
     )
 }
 
-func strokeToShape(_ path: CGPath, width: CGFloat) -> CGPath {
-    path.copy(strokingWithWidth: width, lineCap: .round, lineJoin: .round, miterLimit: 10)
-}
-
-// Original Sonoris Harmonic S-Wave mark: ONE continuous C1-tangent liquid-glass S-ribbon.
+// Sculpted 5-bar symmetric harmonic acoustic wave (precision stadium capsules).
 func drawGlyph(_ ctx: CGContext, _ s: CGFloat, forIconComposer: Bool = false) {
-    let rx = s * 0.178
-    let ry = s * 0.142
-    let lw = s * 0.118
-    let midX = s * 0.50
-    let midY = s * 0.50
+    let heights: [CGFloat] = [0.22, 0.48, 0.70, 0.48, 0.22]
+    let barW = s * 0.088
+    let gap = s * 0.056
+    let step = barW + gap
+    let startX = s * 0.50 - step * 2.0 - barW * 0.5
 
-    // Single seamless cubic Bezier path with exact horizontal C1 tangency at (midX, midY).
-    let seamless = CGMutablePath()
-    func appendElliptical(_ p: CGMutablePath, moveFirst: Bool, center: CGPoint, rx: CGFloat, ry: CGFloat, startAngle: CGFloat, endAngle: CGFloat) {
-        let total = endAngle - startAngle
-        let segs = max(6, Int(ceil(abs(total) / (.pi / 6))))
-        let dTheta = total / CGFloat(segs)
-        let k = (4.0 / 3.0) * tan(dTheta / 4.0)
-        func pt(_ t: CGFloat) -> CGPoint { CGPoint(x: center.x + rx * cos(t), y: center.y + ry * sin(t)) }
-        func dv(_ t: CGFloat) -> CGPoint { CGPoint(x: -rx * sin(t), y: ry * cos(t)) }
-        if moveFirst { p.move(to: pt(startAngle)) }
-        for i in 0..<segs {
-            let t0 = startAngle + CGFloat(i) * dTheta
-            let t1 = t0 + dTheta
-            let p0 = pt(t0), d0 = dv(t0)
-            let p1 = pt(t1), d1 = dv(t1)
-            p.addCurve(to: p1,
-                       control1: CGPoint(x: p0.x + k * d0.x, y: p0.y + k * d0.y),
-                       control2: CGPoint(x: p1.x - k * d1.x, y: p1.y - k * d1.y))
+    for (i, hFrac) in heights.enumerated() {
+        let h = s * hFrac
+        let x = startX + CGFloat(i) * step
+        let y = (s - h) * 0.50
+        let rect = CGRect(x: x, y: y, width: barW, height: h)
+        let cr = barW * 0.50
+        let path = CGPath(roundedRect: rect, cornerWidth: cr, cornerHeight: cr, transform: nil)
+        let isOuter = (i == 0 || i == 4)
+        let isCenter = (i == 2)
+
+        if !forIconComposer {
+            ctx.saveGState()
+            ctx.setShadow(
+                offset: CGSize(width: 0, height: -s * 0.018),
+                blur: s * (isCenter ? 0.052 : 0.038),
+                color: col(0.05, 0.00, 0.02, isOuter ? 0.42 : 0.54)
+            )
+            ctx.addPath(path)
+            ctx.setFillColor(col(1, 1, 1, isOuter ? 0.85 : 0.98))
+            ctx.fillPath()
+            ctx.restoreGState()
         }
-    }
-    appendElliptical(seamless, moveFirst: true, center: CGPoint(x: midX, y: midY + ry), rx: rx, ry: ry, startAngle: .pi * 0.18, endAngle: .pi * 1.50)
-    appendElliptical(seamless, moveFirst: false, center: CGPoint(x: midX, y: midY - ry), rx: rx, ry: ry, startAngle: .pi * 0.50, endAngle: -.pi * 0.82)
 
-    // Subtle -5 deg forward tilt for dynamic acoustic flow.
-    var xform = CGAffineTransform(translationX: midX, y: midY)
-        .rotated(by: -5.0 * .pi / 180.0)
-        .translatedBy(x: -midX, y: -midY)
-    let tilted = seamless.copy(using: &xform) ?? seamless
-    let shape = strokeToShape(tilted, width: lw)
-
-    // Soft sculptural floating glass shadow (omitted for Icon Composer glass asset export).
-    if !forIconComposer {
+        // Capsule fill: inner 3 satin pearl-glass, outer 2 frosted coral-glass.
         ctx.saveGState()
-        ctx.setShadow(offset: CGSize(width: 0, height: -s * 0.022), blur: s * 0.064, color: col(0.24, 0.01, 0.06, 0.40))
-        ctx.addPath(shape)
-        ctx.setFillColor(col(1, 1, 1, 0.98))
-        ctx.fillPath()
+        ctx.addPath(path)
+        ctx.clip()
+        if isOuter {
+            ctx.drawLinearGradient(
+                grad([col(1.00, 0.85, 0.90, 0.94), col(1.00, 0.52, 0.64, 0.86)], [0, 1]),
+                start: CGPoint(x: rect.midX, y: rect.maxY),
+                end: CGPoint(x: rect.midX, y: rect.minY),
+                options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
+            )
+        } else if isCenter {
+            ctx.drawLinearGradient(
+                grad([col(1.00, 1.00, 1.00, 1.00), col(0.98, 0.93, 0.95, 0.97), col(0.96, 0.84, 0.89, 0.93)], [0, 0.58, 1]),
+                start: CGPoint(x: rect.midX, y: rect.maxY),
+                end: CGPoint(x: rect.midX, y: rect.minY),
+                options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
+            )
+        } else {
+            ctx.drawLinearGradient(
+                grad([col(1.00, 0.98, 0.99, 0.97), col(0.98, 0.86, 0.90, 0.92)], [0, 1]),
+                start: CGPoint(x: rect.midX, y: rect.maxY),
+                end: CGPoint(x: rect.midX, y: rect.minY),
+                options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
+            )
+        }
+
+        // Soft studio top highlight sheen inside each capsule.
+        ctx.drawRadialGradient(
+            grad([col(1, 1, 1, isOuter ? 0.34 : 0.48), col(1, 1, 1, 0)], [0, 1]),
+            startCenter: CGPoint(x: rect.midX - barW * 0.14, y: rect.maxY - barW * 0.35), startRadius: 0,
+            endCenter: CGPoint(x: rect.midX - barW * 0.14, y: rect.maxY - barW * 0.35), endRadius: max(barW * 1.4, h * 0.55),
+            options: []
+        )
+        ctx.restoreGState()
+
+        // Crisp liquid-glass rim highlight.
+        ctx.saveGState()
+        ctx.addPath(path)
+        ctx.setLineWidth(max(0.8, s * 0.0045))
+        ctx.replacePathWithStrokedPath()
+        ctx.clip()
+        ctx.drawLinearGradient(
+            grad([col(1, 1, 1, isOuter ? 0.72 : 0.94), col(1, 1, 1, 0.14), col(1, 0.78, 0.85, isOuter ? 0.48 : 0.42)], [0, 0.52, 1]),
+            start: CGPoint(x: rect.minX, y: rect.maxY),
+            end: CGPoint(x: rect.maxX, y: rect.minY),
+            options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
+        )
         ctx.restoreGState()
     }
-
-    // Silky pearl-glass body with smooth ruby subsurface warmth (no hard internal banding).
-    ctx.saveGState()
-    ctx.addPath(shape)
-    ctx.clip()
-    ctx.drawLinearGradient(
-        grad([col(1.00, 1.00, 1.00, 0.99), col(1.00, 0.96, 0.97, 0.96), col(1.00, 0.86, 0.90, 0.92)], [0, 0.55, 1]),
-        start: CGPoint(x: midX - rx * 0.8, y: midY + ry * 2.2),
-        end: CGPoint(x: midX + rx * 0.9, y: midY - ry * 2.3),
-        options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
-    )
-    // Soft radial top-left studio sheen inside the glass volume.
-    ctx.drawRadialGradient(
-        grad([col(1, 1, 1, 0.55), col(1, 1, 1, 0)], [0, 1]),
-        startCenter: CGPoint(x: midX - s * 0.14, y: midY + s * 0.24), startRadius: 0,
-        endCenter: CGPoint(x: midX - s * 0.14, y: midY + s * 0.24), endRadius: s * 0.42,
-        options: []
-    )
-    ctx.restoreGState()
-
-    // Crisp glass edge rim highlight along outer perimeter.
-    ctx.saveGState()
-    ctx.addPath(shape)
-    ctx.setLineWidth(max(0.9, s * 0.0055))
-    ctx.replacePathWithStrokedPath()
-    ctx.clip()
-    ctx.drawLinearGradient(
-        grad([col(1, 1, 1, 0.95), col(1, 1, 1, 0.26), col(1, 0.82, 0.87, 0.56)], [0, 0.50, 1]),
-        start: CGPoint(x: midX - rx * 1.1, y: midY + ry * 2.3),
-        end: CGPoint(x: midX + rx * 1.1, y: midY - ry * 2.3),
-        options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
-    )
-    ctx.restoreGState()
 }
 
 func render(_ sz: Int, rounded: Bool, bg: Bool = true, glyph: Bool = true, forIconComposer: Bool = false) -> CGImage {
@@ -173,7 +163,7 @@ func render(_ sz: Int, rounded: Bool, bg: Bool = true, glyph: Bool = true, forIc
     return ctx.makeImage()!
 }
 
-// Apple macOS Dock grid: 100/1024 inset (~0.09766) with soft ground shadow and subtle top glass rim.
+// Apple macOS Dock grid: 100/1024 inset with soft ground shadow and subtle top rim.
 func renderMac(_ sz: Int) -> CGImage {
     let ctx = makeCtx(sz), s = CGFloat(sz)
     let ins = s * (100.0 / 1024.0)
@@ -182,9 +172,9 @@ func renderMac(_ sz: Int) -> CGImage {
     let p = CGPath(roundedRect: box, cornerWidth: cr, cornerHeight: cr, transform: nil)
 
     ctx.saveGState()
-    ctx.setShadow(offset: CGSize(width: 0, height: -s * 0.012), blur: s * 0.028, color: col(0, 0, 0, 0.34))
+    ctx.setShadow(offset: CGSize(width: 0, height: -s * 0.012), blur: s * 0.028, color: col(0, 0, 0, 0.36))
     ctx.addPath(p)
-    ctx.setFillColor(col(0.55, 0.04, 0.16))
+    ctx.setFillColor(col(0.05, 0.05, 0.07))
     ctx.fillPath()
     ctx.restoreGState()
 
@@ -192,13 +182,12 @@ func renderMac(_ sz: Int) -> CGImage {
     ctx.addPath(p)
     ctx.clip()
     ctx.draw(render(sz, rounded: false), in: box)
-    // Razor-subtle top-edge inner glass rim.
     ctx.addPath(p)
     ctx.setLineWidth(max(1.0, s * 0.0028))
     ctx.replacePathWithStrokedPath()
     ctx.clip()
     ctx.drawLinearGradient(
-        grad([col(1, 1, 1, 0.30), col(1, 1, 1, 0.06), col(1, 1, 1, 0)], [0, 0.35, 1]),
+        grad([col(1, 1, 1, 0.26), col(1, 1, 1, 0.06), col(1, 1, 1, 0)], [0, 0.38, 1]),
         start: CGPoint(x: s * 0.5, y: box.maxY),
         end: CGPoint(x: s * 0.5, y: box.minY),
         options: []
@@ -217,7 +206,7 @@ writePNG(gl1024, "\(assetsDir)/AppIcon-glyph.png")
 writePNG(bg1024, "\(assetsDir)/AppIcon.icon/Assets/Background.png")
 writePNG(gl1024, "\(assetsDir)/AppIcon.icon/Assets/SonorisEmblem.png")
 try? """
-{"fill":{"automatic-gradient":"srgb:0.86,0.10,0.24,1.0"},"groups":[{"layers":[{"image-name":"Background.png","name":"Studio Backdrop"},{"glass":true,"image-name":"SonorisEmblem.png","name":"Harmonic S-Wave"}],"shadow":{"kind":"neutral","opacity":0.42},"translucency":{"enabled":true,"value":0.62}}],"supported-platforms":{"circles":["watchOS"],"squares":"shared"}}
+{"fill":{"automatic-gradient":"srgb:0.08,0.07,0.10,1.0"},"groups":[{"layers":[{"image-name":"Background.png","name":"Studio Backdrop"},{"glass":true,"image-name":"SonorisEmblem.png","name":"Harmonic Wave"}],"shadow":{"kind":"neutral","opacity":0.44},"translucency":{"enabled":true,"value":0.64}}],"supported-platforms":{"circles":["watchOS"],"squares":"shared"}}
 """.write(toFile: "\(assetsDir)/AppIcon.icon/icon.json", atomically: true, encoding: .utf8)
 
 for (n, px) in [

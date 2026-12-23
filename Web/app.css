@@ -345,9 +345,9 @@ img { -webkit-user-drag: none; }
 
 /* Library Compact Strip, Flat Lists & Art Grids */
 .catstrip { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; padding: 2px 18px 6px; }
-.catpill { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 10px 6px; border-radius: 14px; background: var(--surface); font-size: 12.5px; font-weight: 600; color: var(--label); transition: transform .14s; }
+.catpill { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 11px 6px; border-radius: 14px; background: var(--surface); font-size: 12px; font-weight: 600; color: var(--label); transition: transform .14s; }
 .catpill:active { transform: scale(.96); }
-.catpill b { font-size: 14px; color: var(--accent-text); font-variant-numeric: tabular-nums; }
+.catpill svg { width: 18px; height: 18px; color: var(--accent); }
 .flat-list { margin: 0 18px 12px; background: var(--surface); border-radius: 20px; overflow: hidden; }
 .row { display: flex; align-items: center; gap: 12px; padding: 8px 14px; min-height: 60px; position: relative; cursor: pointer; transition: background .12s; }
 .row:active { background: var(--pill); }
@@ -368,7 +368,9 @@ img { -webkit-user-drag: none; }
 .h-strip { display: flex; gap: 12px; overflow-x: auto; padding: 4px 18px 10px; scrollbar-width: none; -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent 100%); mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent 100%); }
 .h-strip::-webkit-scrollbar { display: none; }
 .h-card { width: 132px; flex: none; cursor: pointer; }
-.h-card img, .h-card .art-ph { width: 132px; height: 132px; }
+.h-card img, .h-card .art-ph, .h-card .mosaic { width: 132px; height: 132px; border-radius: 12px; }
+.h-card.is-artist { width: 92px; text-align: center; }
+.h-card.is-artist img, .h-card.is-artist .art-ph { width: 92px; height: 92px; border-radius: 50%; }
 
 .row .art-slot { position: relative; width: 46px; height: 46px; flex: none; border-radius: 9px; overflow: hidden; display: block; }
 .row .art-slot img, .row .art-slot .thumb { width: 100%; height: 100%; border-radius: 9px; object-fit: cover; display: block; }
@@ -438,7 +440,7 @@ img { -webkit-user-drag: none; }
 .seg-gl { position: absolute; inset: -12px; width: calc(100% + 24px); height: calc(100% + 24px); display: none; pointer-events: none; z-index: 3; }
 .seg[data-gl="true"] { background: transparent; }
 .seg[data-gl="true"] .seg-thumb { display: none; }
-.seg[data-gl="true"] button { color: transparent; background: transparent; }
+.seg[data-gl="true"] button, .seg[data-gl="true"] button.on { color: transparent; background: transparent; }
 .seg[data-gl="true"] .seg-gl { display: block; }
 .seg button { position: relative; z-index: 1; padding: 0 12px; font-size: 13px; font-weight: 500; color: var(--sub); border-radius: 9999px; white-space: nowrap; display: inline-flex; align-items: center; justify-content: center; }
 .seg button.on { color: var(--label); font-weight: 600; }
@@ -520,7 +522,7 @@ input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; appearance: 
 #tabbar[data-gl="true"] { box-shadow: none; }
 #tabbar[data-gl="true"] #tabbar-gl { display: block; }
 #tabbar[data-gl="true"] #tab-lens { display: none; }
-#tabbar[data-gl="true"] button { color: transparent; background: transparent; opacity: 1; }
+#tabbar[data-gl="true"] button, #tabbar[data-gl="true"] button.on { color: transparent; background: transparent; opacity: 1; }
 #tabbar[data-gl="true"] button svg { opacity: 0; }
 #tab-lens { position: absolute; top: 4px; bottom: 4px; left: 4px; border-radius: 9999px; background: var(--lens-bg); box-shadow: 0 2px 8px rgba(0, 0, 0, .08), inset 0 1px 0 var(--glass-rim); pointer-events: none; transition: transform .34s cubic-bezier(.22, 1.18, .32, 1), width .26s, background .16s; }
 #tabbar.pressed #tab-lens, #tabbar.dragging #tab-lens { transition: background .12s; transform: var(--drag-x, translateX(0)) scale(var(--drag-sx, 1.07), var(--drag-sy, 1.2)); background: var(--glass-clear-fill); }

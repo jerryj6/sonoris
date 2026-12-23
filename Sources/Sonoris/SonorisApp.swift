@@ -6,14 +6,15 @@ import ServiceManagement
 @MainActor
 final class AppUIState: ObservableObject {
     @Published var tab = 0
+    @Published var popoverTab = 0
+    @Published var popoverInit = false
     @Published var copiedMsg: String?
-    @Published var showQR = false
     @Published var confirmRotateKey = false
     @Published var editingID: String?
     @Published var editingName = ""
     @Published var loginItem = (SMAppService.mainApp.status == .enabled)
     private var toastTask: Task<Void, Never>?
-    private var rotateResetTask: Task<Void, Never>?
+    private var rotateTask: Task<Void, Never>?
 
     func copy(_ text: String, label: String = "Copied") {
         NSPasteboard.general.clearContents()
@@ -29,12 +30,12 @@ final class AppUIState: ObservableObject {
     func armRotateKey(execute: () -> Void) {
         if confirmRotateKey {
             confirmRotateKey = false
-            rotateResetTask?.cancel()
+            rotateTask?.cancel()
             execute()
         } else {
             confirmRotateKey = true
-            rotateResetTask?.cancel()
-            rotateResetTask = Task {
+            rotateTask?.cancel()
+            rotateTask = Task {
                 try? await Task.sleep(nanoseconds: 4_000_000_000)
                 if !Task.isCancelled { self.confirmRotateKey = false }
             }
@@ -89,83 +90,31 @@ enum BrandArt {
            let img = NSImage(contentsOf: url) {
             return img
         }
-        if let img = NSApp?.applicationIconImage, img.isValid {
-            return img
-        }
+        if let img = NSApp?.applicationIconImage, img.isValid { return img }
         return NSImage(size: NSSize(width: 64, height: 64))
     }()
 
-    private static let blurCtx = CIContext()
-    private static var lastBlurKey: ObjectIdentifier?
-    private static var lastBlurImg: NSImage?
-
-    static func blurredAmbient(from img: NSImage?) -> NSImage? {
-        guard let img else { return nil }
-        let key = ObjectIdentifier(img)
-        if key == lastBlurKey, let cached = lastBlurImg { return cached }
-        guard let tiff = img.tiffRepresentation,
-              let ci = CIImage(data: tiff) else { return nil }
-        let ext = ci.extent
-        let scale = min(1.0, 140.0 / max(1.0, max(ext.width, ext.height)))
-        let small = ci.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-        let target = small.extent
-        guard let out = small.clampedToExtent()
-            .applyingGaussianBlur(sigma: 18)
-            .cropped(to: target) as CIImage?,
-              let cg = blurCtx.createCGImage(out, from: target) else { return nil }
-        let res = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
-        lastBlurKey = key
-        lastBlurImg = res
-        return res
-    }
-
-    // Monochrome template S-wave matching the redesigned app icon geometry.
+    // Centered 5-bar harmonic acoustic wave template icon matching the app icon.
     static func menuBarIcon(connected: Bool) -> NSImage {
         let s: CGFloat = 18
         let img = NSImage(size: NSSize(width: s, height: s), flipped: false) { _ in
-            let midX = s * 0.50
-            let midY = s * 0.50
-            let rx: CGFloat = 3.25
-            let ry: CGFloat = 2.60
-            let path = CGMutablePath()
-
-            func appendElliptical(_ p: CGMutablePath, moveFirst: Bool, center: CGPoint, startAngle: CGFloat, endAngle: CGFloat) {
-                let total = endAngle - startAngle
-                let segs = 6
-                let dTheta = total / CGFloat(segs)
-                let k = (4.0 / 3.0) * tan(dTheta / 4.0)
-                func pt(_ t: CGFloat) -> CGPoint { CGPoint(x: center.x + rx * cos(t), y: center.y + ry * sin(t)) }
-                func dv(_ t: CGFloat) -> CGPoint { CGPoint(x: -rx * sin(t), y: ry * cos(t)) }
-                if moveFirst { p.move(to: pt(startAngle)) }
-                for i in 0..<segs {
-                    let t0 = startAngle + CGFloat(i) * dTheta
-                    let t1 = t0 + dTheta
-                    let p0 = pt(t0), d0 = dv(t0)
-                    let p1 = pt(t1), d1 = dv(t1)
-                    p.addCurve(to: p1,
-                               control1: CGPoint(x: p0.x + k * d0.x, y: p0.y + k * d0.y),
-                               control2: CGPoint(x: p1.x - k * d1.x, y: p1.y - k * d1.y))
-                }
-            }
-
-            appendElliptical(path, moveFirst: true, center: CGPoint(x: midX, y: midY + ry), startAngle: .pi * 0.18, endAngle: .pi * 1.50)
-            appendElliptical(path, moveFirst: false, center: CGPoint(x: midX, y: midY - ry), startAngle: .pi * 0.50, endAngle: -.pi * 0.82)
-
-            var xf = CGAffineTransform(translationX: midX, y: midY)
-                .rotated(by: -5.0 * .pi / 180.0)
-                .translatedBy(x: -midX, y: -midY)
-            let tilted = path.copy(using: &xf) ?? path
-
             guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
-            NSColor.black.set()
-            ctx.addPath(tilted)
-            ctx.setLineWidth(2.15)
+            let heights: [CGFloat] = [4.0, 8.6, 12.6, 8.6, 4.0]
+            let step: CGFloat = 3.0
+            let startX = s * 0.5 - step * 2.0
+            ctx.setStrokeColor(NSColor.black.cgColor)
+            ctx.setLineWidth(1.8)
             ctx.setLineCap(.round)
-            ctx.setLineJoin(.round)
+            for (i, h) in heights.enumerated() {
+                let x = startX + CGFloat(i) * step
+                let y0 = (s - h) * 0.5
+                ctx.move(to: CGPoint(x: x, y: y0))
+                ctx.addLine(to: CGPoint(x: x, y: y0 + h))
+            }
             ctx.strokePath()
-
             if !connected {
-                ctx.fillEllipse(in: CGRect(x: 13.6, y: 12.8, width: 3.1, height: 3.1))
+                ctx.setFillColor(NSColor.black.cgColor)
+                ctx.fillEllipse(in: CGRect(x: 13.8, y: 12.8, width: 2.8, height: 2.8))
             }
             return true
         }
@@ -175,21 +124,21 @@ enum BrandArt {
 }
 
 private func formatPIN(_ code: String) -> String {
-    let digits = code.filter(\.isNumber)
-    guard digits.count == 6 else { return code }
-    let idx = digits.index(digits.startIndex, offsetBy: 3)
-    return "\(digits[..<idx]) \(digits[idx...])"
+    let d = code.filter(\.isNumber)
+    guard d.count == 6 else { return code }
+    let i = d.index(d.startIndex, offsetBy: 3)
+    return "\(d[..<i]) \(d[i...])"
 }
 
 private func formatTime(_ seconds: Double) -> String {
-    let total = max(0, Int(seconds.rounded()))
-    return String(format: "%d:%02d", total / 60, total % 60)
+    let t = max(0, Int(seconds.rounded()))
+    return String(format: "%d:%02d", t / 60, t % 60)
 }
 
 @MainActor
-private func activeTransportLabel(_ core: RelayCore) -> String {
+private func activeNetLabel(_ core: RelayCore) -> String {
     if core.selectedKind != "auto", let ep = core.endpoints.first(where: { $0.kind == core.selectedKind }) {
-        return shortNetworkName(ep.kind)
+        return ["wifi": "Wi-Fi", "bonjour": "Bonjour", "tailscale": "Tailscale", "localhost": "Local"][ep.kind] ?? "Wi-Fi"
     }
     if core.activeURL.contains("100.") { return "Tailscale" }
     if core.activeURL.contains(".local") { return "Bonjour" }
@@ -197,22 +146,12 @@ private func activeTransportLabel(_ core: RelayCore) -> String {
     return "Wi-Fi"
 }
 
-private func shortNetworkName(_ kind: String) -> String {
-    switch kind {
-    case "wifi": return "Wi-Fi"
-    case "bonjour": return "Bonjour"
-    case "tailscale": return "Tailscale"
-    case "localhost": return "This Mac"
-    default: return "Wi-Fi"
-    }
-}
-
 private func displayURL(_ raw: String) -> String {
     if let idx = raw.range(of: "?key=")?.lowerBound { return String(raw[..<idx]) }
     return raw
 }
 
-private func deviceSymbol(platform: String) -> String {
+private func deviceSymbol(_ platform: String) -> String {
     let p = platform.lowercased()
     if p.contains("iphone") || p.contains("android") { return "iphone" }
     if p.contains("ipad") { return "ipad" }
@@ -233,43 +172,34 @@ func openPrivacyPane(_ anchor: String) {
     }
 }
 
-// MARK: - Reusable Native UI Primitives
+// MARK: - Shared Views
 
 struct AppIconView: View {
     let size: CGFloat
-    var radius: CGFloat? = nil
-
     var body: some View {
-        let r = radius ?? size * 0.23
+        let r = size * 0.23
         Image(nsImage: BrandArt.appIcon)
             .resizable()
             .interpolation(.high)
-            .aspectRatio(contentMode: .fill)
+            .scaledToFill()
             .frame(width: size, height: size)
             .clipShape(RoundedRectangle(cornerRadius: r, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: r, style: .continuous)
-                    .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.5)
-            )
-            .shadow(color: .black.opacity(0.16), radius: size > 30 ? 4 : 2, y: 1)
+            .overlay(RoundedRectangle(cornerRadius: r, style: .continuous).strokeBorder(.white.opacity(0.16), lineWidth: 0.5))
     }
 }
 
 struct ArtworkView: View {
     let image: NSImage?
     let size: CGFloat
-    let cornerRadius: CGFloat
+    let radius: CGFloat
 
     var body: some View {
         Group {
             if let img = image {
-                Image(nsImage: img)
-                    .resizable()
-                    .interpolation(.high)
-                    .scaledToFill()
+                Image(nsImage: img).resizable().interpolation(.high).scaledToFill()
             } else {
                 ZStack {
-                    Color.primary.opacity(0.08)
+                    Color.primary.opacity(0.07)
                     Image(systemName: "music.note")
                         .font(.system(size: max(14, size * 0.34), weight: .medium))
                         .foregroundStyle(.secondary)
@@ -277,128 +207,16 @@ struct ArtworkView: View {
             }
         }
         .frame(width: size, height: size)
-        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)
-        )
-        .shadow(color: .black.opacity(size > 100 ? 0.22 : 0.14), radius: size > 100 ? 14 : 4, y: size > 100 ? 6 : 2)
-    }
-}
-
-struct InsetCard<Content: View>: View {
-    var radius: CGFloat = 13
-    var padding: CGFloat = 12
-    @ViewBuilder var content: Content
-
-    var body: some View {
-        content
-            .padding(padding)
-            .background(
-                RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .fill(Color.primary.opacity(0.048))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.085), lineWidth: 0.5)
-            )
-    }
-}
-
-final class HoverState: ObservableObject {
-    @Published var on = false
-}
-
-struct HoverIconButton: View {
-    let systemName: String
-    var size: CGFloat = 26
-    var iconSize: CGFloat = 12
-    var active: Bool = false
-    var tint: Color = .primary
-    var filled: Bool = false
-    var help: String = ""
-    let action: () -> Void
-
-    @StateObject private var hover = HoverState()
-
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: systemName)
-                .font(.system(size: iconSize, weight: .semibold))
-                .foregroundStyle(active ? BrandArt.accent : tint)
-                .frame(width: size, height: size)
-                .background(
-                    Circle().fill(
-                        active ? BrandArt.accent.opacity(hover.on ? 0.20 : 0.14)
-                        : filled ? Color.primary.opacity(hover.on ? 0.16 : 0.10)
-                        : Color.primary.opacity(hover.on ? 0.09 : 0)
-                    )
-                )
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .onHover { hover.on = $0 }
-        .help(help)
-    }
-}
-
-struct PillButtonStyle: ButtonStyle {
-    enum Kind { case accent, neutral, subtle, destructive }
-    var kind: Kind = .neutral
-    var horizontalPadding: CGFloat = 10
-    var verticalPadding: CGFloat = 5
-    var expand: Bool = false
-
-    func makeBody(configuration: Configuration) -> some View {
-        PillButtonBody(configuration: configuration, kind: kind, hPad: horizontalPadding, vPad: verticalPadding, expand: expand)
-    }
-
-    private struct PillButtonBody: View {
-        let configuration: Configuration
-        let kind: Kind
-        let hPad: CGFloat
-        let vPad: CGFloat
-        let expand: Bool
-        @StateObject private var hover = HoverState()
-
-        var body: some View {
-            let fg: Color = {
-                switch kind {
-                case .accent, .destructive: return .white
-                case .neutral: return .primary
-                case .subtle: return .secondary
-                }
-            }()
-            let bg: Color = {
-                switch kind {
-                case .accent: return BrandArt.accent.opacity(hover.on ? 0.92 : 1.0)
-                case .destructive: return Color.red.opacity(hover.on ? 0.90 : 0.98)
-                case .neutral: return Color.primary.opacity(hover.on ? 0.13 : 0.085)
-                case .subtle: return Color.primary.opacity(hover.on ? 0.08 : 0.0)
-                }
-            }()
-            configuration.label
-                .font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(fg)
-                .frame(maxWidth: expand ? .infinity : nil)
-                .padding(.horizontal, hPad)
-                .padding(.vertical, vPad)
-                .background(Capsule().fill(bg))
-                .opacity(configuration.isPressed ? 0.78 : 1.0)
-                .contentShape(Capsule())
-                .onHover { hover.on = $0 }
-        }
+        .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous).strokeBorder(.primary.opacity(0.10), lineWidth: 0.5))
+        .shadow(color: .black.opacity(size > 100 ? 0.20 : 0.12), radius: size > 100 ? 12 : 4, y: size > 100 ? 5 : 2)
     }
 }
 
 struct StatusDot: View {
     let ok: Bool
     var size: CGFloat = 7
-    var body: some View {
-        Circle()
-            .fill(ok ? Color.green : Color.orange)
-            .frame(width: size, height: size)
-    }
+    var body: some View { Circle().fill(ok ? Color.green : Color.orange).frame(width: size, height: size) }
 }
 
 struct QRImage: View {
@@ -415,15 +233,12 @@ struct QRImage: View {
     }
 
     var body: some View {
-        if let ns = image {
-            Image(nsImage: ns).interpolation(.none).resizable().scaledToFit()
-        } else {
-            Color.gray.opacity(0.15)
-        }
+        if let ns = image { Image(nsImage: ns).interpolation(.none).resizable().scaledToFit() }
+        else { Color.gray.opacity(0.15) }
     }
 }
 
-// MARK: - Popover & Companion Components
+// MARK: - Menu Bar Popover (Native macOS 26 Liquid Glass, Fixed Height)
 
 struct MenuContent: View {
     @ObservedObject var core: RelayCore
@@ -431,205 +246,175 @@ struct MenuContent: View {
     var streamGranted: Bool = AudioStreamer.hasPermission()
     @Environment(\.openWindow) private var openWindow
 
-    private var qrExpanded: Bool { ui.showQR || core.devices.isEmpty }
-
-    private var missingPerms: [(title: String, detail: String, actionLabel: String, action: () -> Void)] {
-        var items: [(String, String, String, () -> Void)] = []
-        if !core.automationOK {
-            items.append((
-                "Music Automation",
-                core.automationDenied
-                    ? "Enable Sonoris under Privacy & Security → Automation."
-                    : "Open Music.app to verify playback control.",
-                core.automationDenied ? "Open Settings" : "Verify",
-                {
-                    if core.automationDenied { openPrivacyPane("Privacy_Automation") }
-                    else {
-                        let m = core.music
-                        m.ensureRunning()
-                        Task { core.automationOK = await Task.detached { m.probeAutomation() }.value }
-                    }
-                }
-            ))
-        }
-        if !core.accessibilityOK {
-            items.append((
-                "Accessibility",
-                "Needed to play or queue Apple Music catalog tracks.",
-                "Grant",
-                { _ = core.music.isAccessibilityTrusted(prompt: true) }
-            ))
-        }
-        if !(streamGranted || core.isDemoMode) {
-            items.append((
-                "Audio Restreaming",
-                "Needed to stream Mac audio to iPhone. Relaunch after enabling.",
-                "Grant",
-                { _ = AudioStreamer.requestPermission() }
-            ))
-        }
-        return items
+    private var missingCount: Int {
+        var n = 0
+        if !core.automationOK { n += 1 }
+        if !core.accessibilityOK { n += 1 }
+        if !(streamGranted || core.isDemoMode) { n += 1 }
+        return n
     }
 
-    private var statusLine: String {
-        let net = activeTransportLabel(core)
+    private var statusText: String {
+        let net = activeNetLabel(core)
         if core.clientCount > 0 { return "\(core.clientCount) live · \(net)" }
-        if !core.devices.isEmpty { return "Ready · \(core.devices.count) paired · \(net)" }
-        return "Ready to pair · \(net)"
+        if !core.devices.isEmpty { return "\(core.devices.count) paired · \(net)" }
+        return "Ready · \(net)"
     }
 
-    private func openMainWindow() {
+    private func openMain(tab: Int = 0) {
+        ui.tab = tab
         openWindow(id: "main")
         NSApp.activate(ignoringOtherApps: true)
-        if let w = NSApp.keyWindow, w.className.contains("MenuBar") || w.level == .statusBar {
+        if let w = NSApp.keyWindow, w.level == .statusBar || w.className.contains("MenuBar") {
             w.close()
         }
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(spacing: 12) {
             // Header
-            HStack(spacing: 9) {
-                AppIconView(size: 26, radius: 7)
+            HStack(spacing: 8) {
+                AppIconView(size: 26)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("Sonoris")
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(.primary)
-                    HStack(spacing: 5) {
+                    Text("Sonoris").font(.system(size: 13.5, weight: .semibold))
+                    HStack(spacing: 4) {
                         StatusDot(ok: core.musicRunning && !core.automationDenied, size: 6)
-                        Text(statusLine)
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                        Text(statusText).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }
                 Spacer(minLength: 4)
-                HStack(spacing: 2) {
-                    HoverIconButton(systemName: "qrcode", size: 26, iconSize: 13, active: qrExpanded, help: "Show or hide pairing QR") {
-                        withAnimation(.snappy(duration: 0.2)) { ui.showQR.toggle() }
-                    }
-                    HoverIconButton(systemName: "macwindow", size: 26, iconSize: 12.5, help: "Open Sonoris window") {
-                        openMainWindow()
-                    }
+                Picker("", selection: $ui.popoverTab) {
+                    Text("Remote").tag(0)
+                    Text("Pair").tag(1)
                 }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .controlSize(.small)
+                .frame(width: 116)
             }
-            .padding(.horizontal, 2)
 
-            // Now Playing Card
-            nowPlayingCard
+            Divider()
 
-            // Quick Pair Card
-            quickPairCard
-
-            // Conditional Missing Permissions Alert
-            if !missingPerms.isEmpty {
-                missingPermissionsCard
+            if ui.popoverTab == 0 {
+                remotePane
+            } else {
+                pairPane
             }
+
+            Spacer(minLength: 0)
+
+            Divider()
 
             // Footer
-            Divider().opacity(0.6)
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 Toggle("Launch at login", isOn: Binding(get: { ui.loginItem }, set: ui.toggleLogin))
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
                     .toggleStyle(.switch)
                     .controlSize(.mini)
                 Spacer()
-                Button("Setup…") { openMainWindow() }
-                    .buttonStyle(PillButtonStyle(kind: .subtle, horizontalPadding: 8, verticalPadding: 4))
+                Button("Setup…") { openMain(tab: 0) }
+                    .buttonStyle(.glass)
+                    .controlSize(.small)
                 Button("Quit") { NSApplication.shared.terminate(nil) }
-                    .buttonStyle(PillButtonStyle(kind: .neutral, horizontalPadding: 9, verticalPadding: 4))
+                    .buttonStyle(.glass)
+                    .controlSize(.small)
                     .keyboardShortcut("q")
             }
         }
-        .padding(12)
-        .frame(width: 318)
+        .padding(14)
+        .frame(width: 320, height: 344)
+        .onAppear {
+            if !ui.popoverInit {
+                ui.popoverInit = true
+                ui.popoverTab = core.devices.isEmpty ? 1 : 0
+            }
+        }
     }
 
-    private var nowPlayingCard: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            HStack(spacing: 10) {
-                ArtworkView(image: core.currentArtwork, size: 50, cornerRadius: 10)
-
-                VStack(alignment: .leading, spacing: 2) {
+    private var remotePane: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                ArtworkView(image: core.currentArtwork, size: 58, radius: 12)
+                VStack(alignment: .leading, spacing: 3) {
                     if let t = core.snapshot.track {
-                        Text(t.name)
-                            .font(.system(size: 13, weight: .semibold))
-                            .lineLimit(1)
-                        Text(t.artist)
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                        Text(t.name).font(.system(size: 14, weight: .semibold)).lineLimit(1)
+                        Text(t.artist).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
                         Button {
                             Task { await core.applyEQ(enabled: !core.eq.enabled) }
                         } label: {
-                            HStack(spacing: 3) {
-                                Image(systemName: "waveform")
-                                    .font(.system(size: 8.5, weight: .semibold))
-                                Text(core.eq.enabled ? core.eq.profileName : "EQ Off")
-                                    .font(.system(size: 9.5, weight: .semibold))
-                                    .lineLimit(1)
-                            }
-                            .foregroundStyle(core.eq.enabled ? BrandArt.accent : .secondary)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(
-                                Capsule().fill(core.eq.enabled ? BrandArt.accent.opacity(0.14) : Color.primary.opacity(0.07))
-                            )
+                            Label(core.eq.enabled ? core.eq.profileName : "EQ Off", systemImage: "waveform")
+                                .font(.system(size: 10.5, weight: .medium))
                         }
-                        .buttonStyle(.plain)
-                        .padding(.top, 1)
-                        .help("Toggle Equalizer")
+                        .buttonStyle(.glass)
+                        .controlSize(.mini)
+                        .tint(core.eq.enabled ? BrandArt.accent : nil)
                     } else {
                         Text(core.musicRunning ? "Nothing playing" : "Music not running")
-                            .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                        Text("Play from Music or your phone")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.tertiary)
-                            .lineLimit(1)
+                            .font(.system(size: 13.5, weight: .semibold)).foregroundStyle(.secondary)
+                        Text("Start playback on Mac or iPhone")
+                            .font(.system(size: 11)).foregroundStyle(.tertiary).lineLimit(1)
                     }
                 }
-
-                Spacer(minLength: 2)
-
-                HStack(spacing: 2) {
-                    HoverIconButton(systemName: "backward.fill", size: 24, iconSize: 11, help: "Previous") {
-                        Task { await core.control("previous", value: nil) }
-                    }
-                    HoverIconButton(
-                        systemName: core.snapshot.state == .playing ? "pause.fill" : "play.fill",
-                        size: 30, iconSize: 12.5, filled: true,
-                        help: core.snapshot.state == .playing ? "Pause" : "Play"
-                    ) {
-                        Task { await core.control("playpause", value: nil) }
-                    }
-                    HoverIconButton(systemName: "forward.fill", size: 24, iconSize: 11, help: "Next") {
-                        Task { await core.control("next", value: nil) }
-                    }
-                }
+                Spacer(minLength: 0)
             }
 
             // Progress bar
             if let t = core.snapshot.track, t.duration > 0 {
                 let frac = max(0, min(1, core.snapshot.position / t.duration))
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(Color.primary.opacity(0.11))
-                        Capsule().fill(BrandArt.accent).frame(width: max(3, geo.size.width * frac))
+                VStack(spacing: 3) {
+                    ProgressView(value: frac)
+                        .progressViewStyle(.linear)
+                        .tint(BrandArt.accent)
+                    HStack {
+                        Text(formatTime(core.snapshot.position))
+                        Spacer()
+                        Text("-\(formatTime(max(0, t.duration - core.snapshot.position)))")
                     }
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.tertiary)
                 }
-                .frame(height: 2.5)
             }
 
-            // Compact live Mac volume row
-            HStack(spacing: 6) {
-                HoverIconButton(
-                    systemName: volumeSymbol(core.snapshot.volume, muted: core.snapshot.mute),
-                    size: 20, iconSize: 10.5, tint: .secondary, help: "Mute or unmute"
-                ) {
-                    Task { await core.control("mute", value: core.snapshot.mute ? 0 : 1) }
+            // Native Liquid Glass transport controls
+            GlassEffectContainer(spacing: 12) {
+                HStack(spacing: 12) {
+                    Spacer()
+                    Button { Task { await core.control("previous", value: nil) } } label: {
+                        Image(systemName: "backward.fill").frame(width: 24, height: 18)
+                    }
+                    .buttonStyle(.glass)
+                    .help("Previous")
+
+                    Button { Task { await core.control("playpause", value: nil) } } label: {
+                        Image(systemName: core.snapshot.state == .playing ? "pause.fill" : "play.fill")
+                            .font(.system(size: 14, weight: .semibold))
+                            .frame(width: 34, height: 22)
+                    }
+                    .buttonStyle(.glassProminent)
+                    .tint(BrandArt.accent)
+                    .help(core.snapshot.state == .playing ? "Pause" : "Play")
+
+                    Button { Task { await core.control("next", value: nil) } } label: {
+                        Image(systemName: "forward.fill").frame(width: 24, height: 18)
+                    }
+                    .buttonStyle(.glass)
+                    .help("Next")
+                    Spacer()
                 }
+            }
+
+            // Volume
+            HStack(spacing: 8) {
+                Button {
+                    Task { await core.control("mute", value: core.snapshot.mute ? 0 : 1) }
+                } label: {
+                    Image(systemName: volumeSymbol(core.snapshot.volume, muted: core.snapshot.mute))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 18)
+                }
+                .buttonStyle(.plain)
                 Slider(
                     value: Binding(
                         get: { Double(core.snapshot.mute ? 0 : core.snapshot.volume) },
@@ -637,160 +422,113 @@ struct MenuContent: View {
                     ),
                     in: 0...100
                 )
-                .controlSize(.mini)
+                .controlSize(.small)
                 .tint(BrandArt.accent)
                 Image(systemName: "speaker.wave.3.fill")
-                    .font(.system(size: 9.5))
+                    .font(.system(size: 10))
                     .foregroundStyle(.tertiary)
             }
-        }
-        .padding(11)
-        .background {
-            ZStack {
-                Color.primary.opacity(0.048)
-                if let amb = BrandArt.blurredAmbient(from: core.currentArtwork) {
-                    GeometryReader { geo in
-                        Image(nsImage: amb)
-                            .resizable()
-                            .scaledToFill()
-                            .frame(width: geo.size.width, height: geo.size.height)
-                            .opacity(0.28)
+
+            // Compact pairing / permission strip
+            HStack(spacing: 8) {
+                if missingCount > 0 {
+                    Button { openMain(tab: 0) } label: {
+                        Label("\(missingCount) permission\(missingCount == 1 ? "" : "s") needed", systemImage: "exclamationmark.triangle.fill")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.orange)
                     }
+                    .buttonStyle(.glass)
+                    .controlSize(.small)
+                } else {
+                    Text("PIN")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                    Text(formatPIN(core.pairingCode))
+                        .font(.system(size: 13.5, weight: .bold, design: .monospaced))
                 }
+                Spacer()
+                Button { ui.copy(core.activeURL, label: "URL") } label: {
+                    Label(ui.copiedMsg == "URL" ? "Copied" : "Copy Link", systemImage: ui.copiedMsg == "URL" ? "checkmark" : "link")
+                        .font(.system(size: 11))
+                }
+                .buttonStyle(.glass)
+                .controlSize(.small)
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.09), lineWidth: 0.5)
-        )
     }
 
-    private var quickPairCard: some View {
-        InsetCard(radius: 13, padding: 10) {
-            VStack(alignment: .leading, spacing: qrExpanded ? 10 : 0) {
-                HStack(spacing: 7) {
-                    Text(activeTransportLabel(core))
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2.5)
-                        .background(Capsule().fill(Color.primary.opacity(0.08)))
+    private var pairPane: some View {
+        VStack(spacing: 10) {
+            QRImage(string: core.activeURL)
+                .frame(width: 132, height: 132)
+                .padding(7)
+                .background(.white, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .shadow(color: .black.opacity(0.08), radius: 4, y: 1)
 
-                    Text(formatPIN(core.pairingCode))
-                        .font(.system(size: 15.5, weight: .bold, design: .monospaced))
-                        .tracking(0.4)
-                        .foregroundStyle(.primary)
+            HStack(spacing: 8) {
+                Text(formatPIN(core.pairingCode))
+                    .font(.system(size: 19, weight: .bold, design: .monospaced))
+                    .tracking(0.6)
+                Button { core.rotatePairingCode() } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .buttonStyle(.glass)
+                .controlSize(.small)
+                .help("New PIN")
+            }
 
-                    Spacer(minLength: 2)
+            Text(displayURL(core.activeURL))
+                .font(.system(size: 10.5, design: .monospaced))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 3)
+                .background(.quaternary.opacity(0.5), in: Capsule())
 
-                    HoverIconButton(systemName: "arrow.clockwise", size: 24, iconSize: 11, tint: .secondary, help: "Generate new PIN") {
-                        core.rotatePairingCode()
-                    }
-                    HoverIconButton(
-                        systemName: ui.copiedMsg == "URL" ? "checkmark" : "link",
-                        size: 24, iconSize: 11,
-                        tint: ui.copiedMsg == "URL" ? .green : .secondary,
-                        help: "Copy pairing link"
-                    ) {
+            GlassEffectContainer(spacing: 8) {
+                HStack(spacing: 8) {
+                    Button(ui.copiedMsg == "URL" ? "Copied" : "Copy Link") {
                         ui.copy(core.activeURL, label: "URL")
                     }
-                    HoverIconButton(
-                        systemName: qrExpanded ? "chevron.up" : "chevron.down",
-                        size: 24, iconSize: 10.5, tint: .secondary,
-                        help: qrExpanded ? "Hide QR code" : "Show QR code"
-                    ) {
-                        withAnimation(.snappy(duration: 0.2)) { ui.showQR.toggle() }
+                    .buttonStyle(.glassProminent)
+                    .tint(BrandArt.accent)
+                    .controlSize(.small)
+
+                    Button(ui.copiedMsg == "Key" ? "Copied" : "Copy Key") {
+                        ui.copy(core.accessKey, label: "Key")
                     }
-                }
+                    .buttonStyle(.glass)
+                    .controlSize(.small)
 
-                if qrExpanded {
-                    VStack(spacing: 8) {
-                        QRImage(string: core.activeURL)
-                            .frame(width: 132, height: 132)
-                            .padding(8)
-                            .background(Color.white, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            .shadow(color: .black.opacity(0.08), radius: 4, y: 1)
-
-                        Text(displayURL(core.activeURL))
-                            .font(.system(size: 10.5, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                            .frame(maxWidth: .infinity)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-
-                        HStack(spacing: 6) {
-                            Button(ui.copiedMsg == "URL" ? "Copied Link" : "Copy Link") {
-                                ui.copy(core.activeURL, label: "URL")
-                            }
-                            .buttonStyle(PillButtonStyle(kind: .accent, expand: true))
-
-                            Button(ui.copiedMsg == "Key" ? "Copied Key" : "Copy Key") {
-                                ui.copy(core.accessKey, label: "Key")
-                            }
-                            .buttonStyle(PillButtonStyle(kind: .neutral))
-
-                            HoverIconButton(systemName: "safari", size: 26, iconSize: 12.5, filled: true, help: "Open in browser") {
-                                if let u = URL(string: core.activeURL) { NSWorkspace.shared.open(u) }
-                            }
-                        }
+                    Button {
+                        if let u = URL(string: core.activeURL) { NSWorkspace.shared.open(u) }
+                    } label: {
+                        Image(systemName: "safari")
                     }
-                    .frame(maxWidth: .infinity)
+                    .buttonStyle(.glass)
+                    .controlSize(.small)
+                    .help("Open in browser")
                 }
             }
         }
-    }
-
-    private var missingPermissionsCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ForEach(Array(missingPerms.enumerated()), id: \.offset) { idx, item in
-                if idx > 0 { Divider().opacity(0.45) }
-                HStack(alignment: .center, spacing: 8) {
-                    StatusDot(ok: false, size: 7)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(item.title)
-                            .font(.system(size: 12, weight: .semibold))
-                        Text(item.detail)
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    Spacer(minLength: 4)
-                    Button(item.actionLabel, action: item.action)
-                        .buttonStyle(PillButtonStyle(kind: .neutral, horizontalPadding: 9, verticalPadding: 4))
-                }
-            }
-        }
-        .padding(10)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color.orange.opacity(0.10))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(Color.orange.opacity(0.28), lineWidth: 0.5)
-        )
+        .frame(maxWidth: .infinity)
     }
 }
+
+// MARK: - Main Companion Window (Setup, Devices, Now Playing)
 
 struct PermissionsCard: View {
     @ObservedObject var core: RelayCore
     var streamGranted: Bool = AudioStreamer.hasPermission()
 
     var body: some View {
-        InsetCard(radius: 13, padding: 12) {
-            VStack(alignment: .leading, spacing: 9) {
-                Text("Permissions")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(.secondary)
-
-                row(
-                    title: "Music Automation",
+        GroupBox {
+            VStack(alignment: .leading, spacing: 10) {
+                permRow(
+                    "Music Automation",
                     ok: core.automationOK,
-                    missingDetail: core.automationDenied ? "Enable Sonoris in Privacy & Security → Automation." : "Open Music.app to verify playback control.",
+                    detail: core.automationDenied ? "Enable Sonoris in Privacy & Security → Automation." : "Open Music.app to verify playback control.",
                     actionLabel: core.automationDenied ? "Open Settings" : "Verify"
                 ) {
                     if core.automationDenied { openPrivacyPane("Privacy_Automation") }
@@ -800,55 +538,48 @@ struct PermissionsCard: View {
                         Task { core.automationOK = await Task.detached { m.probeAutomation() }.value }
                     }
                 }
-                Divider().opacity(0.5)
-                row(
-                    title: "Accessibility",
+                Divider()
+                permRow(
+                    "Accessibility",
                     ok: core.accessibilityOK,
-                    missingDetail: "Needed to play or queue Apple Music catalog songs.",
+                    detail: "Required to play or queue Apple Music catalog songs.",
                     actionLabel: "Grant"
                 ) {
                     _ = core.music.isAccessibilityTrusted(prompt: true)
                 }
-                Divider().opacity(0.5)
-                row(
-                    title: "Audio Restreaming",
+                Divider()
+                permRow(
+                    "Audio Restreaming",
                     ok: streamGranted || core.isDemoMode,
-                    missingDetail: "Stream 48 kHz audio to iPhone. Relaunch after granting.",
+                    detail: "Stream 48 kHz audio to iPhone. Relaunch after granting.",
                     actionLabel: "Grant"
                 ) {
                     _ = AudioStreamer.requestPermission()
                 }
             }
+            .padding(4)
+        } label: {
+            Text("Permissions").font(.subheadline).fontWeight(.semibold).foregroundStyle(.secondary)
         }
     }
 
-    private func row(title: String, ok: Bool, missingDetail: String, actionLabel: String, action: @escaping () -> Void) -> some View {
-        HStack(alignment: .center, spacing: 10) {
-            VStack(alignment: .leading, spacing: 1.5) {
+    private func permRow(_ title: String, ok: Bool, detail: String, actionLabel: String, action: @escaping () -> Void) -> some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.system(size: 12.5, weight: .medium))
                 if !ok {
-                    Text(missingDetail)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    Text(detail).font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
             Spacer(minLength: 6)
             if ok {
-                HStack(spacing: 4) {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.green)
-                    Text("Granted")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.green)
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(Capsule().fill(Color.green.opacity(0.12)))
+                Label("Granted", systemImage: "checkmark.circle.fill")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.green)
             } else {
                 Button(actionLabel, action: action)
-                    .buttonStyle(PillButtonStyle(kind: .neutral, horizontalPadding: 10, verticalPadding: 4))
+                    .buttonStyle(.glass)
+                    .controlSize(.small)
             }
         }
     }
@@ -861,15 +592,12 @@ struct MainWindow: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // Unified header bar
             HStack(spacing: 12) {
-                AppIconView(size: 36, radius: 9)
+                AppIconView(size: 36)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Sonoris")
-                        .font(.system(size: 18, weight: .bold))
+                    Text("Sonoris").font(.system(size: 18, weight: .bold))
                     Text("\(core.libraryCount) songs · \(core.devices.count) paired · \(core.clientCount) live")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 11.5)).foregroundStyle(.secondary)
                 }
                 Spacer()
                 Picker("", selection: $ui.tab) {
@@ -884,7 +612,7 @@ struct MainWindow: View {
             .padding(.horizontal, 20)
             .padding(.vertical, 14)
 
-            Divider().opacity(0.6)
+            Divider()
 
             Group {
                 if ui.tab == 0 { setupView }
@@ -900,22 +628,22 @@ struct MainWindow: View {
     private var setupView: some View {
         VStack(spacing: 14) {
             HStack(alignment: .top, spacing: 16) {
-                // Left QR Pairing Column
-                InsetCard(radius: 14, padding: 16) {
+                GroupBox {
                     VStack(spacing: 12) {
                         QRImage(string: core.activeURL)
-                            .frame(width: 156, height: 156)
-                            .padding(10)
-                            .background(Color.white, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            .shadow(color: .black.opacity(0.08), radius: 5, y: 2)
+                            .frame(width: 152, height: 152)
+                            .padding(8)
+                            .background(.white, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .shadow(color: .black.opacity(0.08), radius: 4, y: 1)
 
                         HStack(spacing: 6) {
                             Text(formatPIN(core.pairingCode))
                                 .font(.system(size: 20, weight: .bold, design: .monospaced))
                                 .tracking(0.6)
-                            HoverIconButton(systemName: "arrow.clockwise", size: 24, iconSize: 11.5, tint: .secondary, help: "Generate new PIN") {
-                                core.rotatePairingCode()
-                            }
+                            Button { core.rotatePairingCode() } label: { Image(systemName: "arrow.clockwise") }
+                                .buttonStyle(.glass)
+                                .controlSize(.small)
+                                .help("Generate new PIN")
                         }
 
                         VStack(alignment: .leading, spacing: 5) {
@@ -924,19 +652,16 @@ struct MainWindow: View {
                             stepRow("3", "Enter the PIN once")
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.top, 2)
                     }
+                    .padding(6)
                 }
                 .frame(width: 224)
 
-                // Right Connection + Permissions Column
                 VStack(spacing: 12) {
-                    InsetCard(radius: 13, padding: 12) {
+                    GroupBox {
                         VStack(alignment: .leading, spacing: 10) {
                             HStack {
-                                Text("Connection")
-                                    .font(.system(size: 12.5, weight: .semibold))
-                                    .foregroundStyle(.secondary)
+                                Text("Network").font(.system(size: 12.5, weight: .medium))
                                 Spacer()
                                 Picker("", selection: $core.selectedKind) {
                                     Text("Auto (Best)").tag("auto")
@@ -946,41 +671,49 @@ struct MainWindow: View {
                                 }
                                 .labelsHidden()
                                 .controlSize(.small)
-                                .frame(width: 228)
+                                .frame(width: 230)
                             }
 
                             Text(displayURL(core.activeURL))
                                 .font(.system(size: 11.5, design: .monospaced))
-                                .foregroundStyle(.primary)
                                 .textSelection(.enabled)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 6)
-                                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
 
-                            HStack(spacing: 8) {
-                                Button(ui.copiedMsg == "URL" ? "Copied Link" : "Copy Link") {
-                                    ui.copy(core.activeURL, label: "URL")
-                                }
-                                .buttonStyle(PillButtonStyle(kind: .accent, horizontalPadding: 13, verticalPadding: 6))
+                            GlassEffectContainer(spacing: 8) {
+                                HStack(spacing: 8) {
+                                    Button(ui.copiedMsg == "URL" ? "Copied Link" : "Copy Link") {
+                                        ui.copy(core.activeURL, label: "URL")
+                                    }
+                                    .buttonStyle(.glassProminent)
+                                    .tint(BrandArt.accent)
+                                    .controlSize(.small)
 
-                                Button(ui.copiedMsg == "Key" ? "Copied Key" : "Copy Key") {
-                                    ui.copy(core.accessKey, label: "Key")
-                                }
-                                .buttonStyle(PillButtonStyle(kind: .neutral, horizontalPadding: 12, verticalPadding: 6))
+                                    Button(ui.copiedMsg == "Key" ? "Copied Key" : "Copy Key") {
+                                        ui.copy(core.accessKey, label: "Key")
+                                    }
+                                    .buttonStyle(.glass)
+                                    .controlSize(.small)
 
-                                Button("Open Remote") {
-                                    if let u = URL(string: core.activeURL) { NSWorkspace.shared.open(u) }
+                                    Button("Open Remote") {
+                                        if let u = URL(string: core.activeURL) { NSWorkspace.shared.open(u) }
+                                    }
+                                    .buttonStyle(.glass)
+                                    .controlSize(.small)
                                 }
-                                .buttonStyle(PillButtonStyle(kind: .neutral, horizontalPadding: 12, verticalPadding: 6))
                             }
 
                             Text("Bonjour (.local) survives DHCP changes. Tailscale works away from home.")
                                 .font(.system(size: 10.5))
                                 .foregroundStyle(.tertiary)
                         }
+                        .padding(4)
+                    } label: {
+                        Text("Connection").font(.subheadline).fontWeight(.semibold).foregroundStyle(.secondary)
                     }
 
                     PermissionsCard(core: core, streamGranted: streamGranted)
@@ -989,8 +722,7 @@ struct MainWindow: View {
             }
 
             Spacer(minLength: 0)
-
-            Divider().opacity(0.5)
+            Divider()
             HStack {
                 Toggle("Launch at login", isOn: Binding(get: { ui.loginItem }, set: ui.toggleLogin))
                     .font(.system(size: 12))
@@ -998,7 +730,8 @@ struct MainWindow: View {
                     .controlSize(.mini)
                 Spacer()
                 Button("Privacy Settings…") { openPrivacyPane("Privacy_Automation") }
-                    .buttonStyle(PillButtonStyle(kind: .neutral, horizontalPadding: 11, verticalPadding: 5))
+                    .buttonStyle(.glass)
+                    .controlSize(.small)
             }
         }
     }
@@ -1010,39 +743,34 @@ struct MainWindow: View {
                 .foregroundStyle(BrandArt.accent)
                 .frame(width: 16, height: 16)
                 .background(Circle().fill(BrandArt.accent.opacity(0.14)))
-            Text(text)
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            Text(text).font(.system(size: 11)).foregroundStyle(.secondary)
         }
     }
 
     private var devicesView: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("Paired Devices")
-                    .font(.system(size: 15, weight: .semibold))
+                Text("Paired Devices").font(.system(size: 15, weight: .semibold))
                 Spacer()
                 Button(ui.confirmRotateKey ? "Confirm Rotate?" : "Rotate Access Key") {
                     ui.armRotateKey { core.rotateAccessKey() }
                 }
-                .buttonStyle(PillButtonStyle(kind: ui.confirmRotateKey ? .destructive : .neutral, horizontalPadding: 12, verticalPadding: 5))
+                .buttonStyle(.glassProminent)
+                .tint(ui.confirmRotateKey ? .red : nil)
+                .controlSize(.small)
             }
 
             if core.devices.isEmpty {
-                InsetCard(radius: 14, padding: 24) {
+                GroupBox {
                     VStack(spacing: 10) {
                         Image(systemName: "iphone.radiowaves.left.and.right")
-                            .font(.system(size: 30))
-                            .foregroundStyle(.tertiary)
-                        Text("No devices paired yet")
-                            .font(.system(size: 14, weight: .semibold))
-                        Text("Scan the QR code in Setup using iPhone Safari to connect.")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
+                            .font(.system(size: 28)).foregroundStyle(.tertiary)
+                        Text("No devices paired yet").font(.system(size: 14, weight: .semibold))
+                        Text("Scan the QR code in Setup using iPhone Safari.").font(.system(size: 12)).foregroundStyle(.secondary)
                         Button("Go to Setup") { ui.tab = 0 }
-                            .buttonStyle(PillButtonStyle(kind: .accent, horizontalPadding: 14, verticalPadding: 6))
-                            .padding(.top, 4)
+                            .buttonStyle(.glassProminent)
+                            .tint(BrandArt.accent)
+                            .controlSize(.small)
                     }
                     .frame(maxWidth: .infinity, minHeight: 230)
                 }
@@ -1050,14 +778,13 @@ struct MainWindow: View {
                 ScrollView {
                     VStack(spacing: 8) {
                         ForEach(core.devices) { dev in
-                            InsetCard(radius: 12, padding: 11) {
+                            GroupBox {
                                 HStack(spacing: 12) {
                                     ZStack(alignment: .bottomTrailing) {
-                                        Image(systemName: deviceSymbol(platform: dev.platform))
+                                        Image(systemName: deviceSymbol(dev.platform))
                                             .font(.system(size: 15, weight: .medium))
-                                            .foregroundStyle(.primary)
                                             .frame(width: 34, height: 34)
-                                            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.primary.opacity(0.07)))
+                                            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.quaternary))
                                         Circle()
                                             .fill(dev.online ? Color.green : Color.secondary.opacity(0.45))
                                             .frame(width: 8, height: 8)
@@ -1071,56 +798,50 @@ struct MainWindow: View {
                                                 TextField("Device name", text: $ui.editingName)
                                                     .textFieldStyle(.roundedBorder)
                                                     .frame(width: 190)
-                                                    .onSubmit {
-                                                        core.renameDevice(id: dev.id, name: ui.editingName)
-                                                        ui.editingID = nil
-                                                    }
-                                                Button("Save") {
-                                                    core.renameDevice(id: dev.id, name: ui.editingName)
-                                                    ui.editingID = nil
-                                                }
-                                                .buttonStyle(PillButtonStyle(kind: .accent, horizontalPadding: 10, verticalPadding: 4))
+                                                    .onSubmit { core.renameDevice(id: dev.id, name: ui.editingName); ui.editingID = nil }
+                                                Button("Save") { core.renameDevice(id: dev.id, name: ui.editingName); ui.editingID = nil }
+                                                    .buttonStyle(.glassProminent).tint(BrandArt.accent).controlSize(.small)
                                                 Button("Cancel") { ui.editingID = nil }
-                                                    .buttonStyle(PillButtonStyle(kind: .neutral, horizontalPadding: 9, verticalPadding: 4))
+                                                    .buttonStyle(.glass).controlSize(.small)
                                             }
                                         } else {
                                             HStack(spacing: 6) {
                                                 Text(dev.name).font(.system(size: 13, weight: .semibold))
                                                 if dev.pwa {
-                                                    Text("PWA")
-                                                        .font(.system(size: 9.5, weight: .semibold))
-                                                        .foregroundStyle(BrandArt.accent)
-                                                        .padding(.horizontal, 6)
-                                                        .padding(.vertical, 1.5)
+                                                    Text("PWA").font(.system(size: 9.5, weight: .semibold)).foregroundStyle(BrandArt.accent)
+                                                        .padding(.horizontal, 6).padding(.vertical, 1.5)
                                                         .background(Capsule().fill(BrandArt.accent.opacity(0.14)))
                                                 }
                                                 if dev.online {
-                                                    Text("Live")
-                                                        .font(.system(size: 9.5, weight: .semibold))
-                                                        .foregroundStyle(.green)
-                                                        .padding(.horizontal, 6)
-                                                        .padding(.vertical, 1.5)
+                                                    Text("Live").font(.system(size: 9.5, weight: .semibold)).foregroundStyle(.green)
+                                                        .padding(.horizontal, 6).padding(.vertical, 1.5)
                                                         .background(Capsule().fill(Color.green.opacity(0.13)))
                                                 }
                                             }
                                         }
                                         Text("\(dev.platform) · \(dev.browser) · \(dev.transport) (\(dev.ip))")
-                                            .font(.system(size: 11))
-                                            .foregroundStyle(.secondary)
+                                            .font(.system(size: 11)).foregroundStyle(.secondary)
                                     }
 
                                     Spacer()
 
                                     if ui.editingID != dev.id {
-                                        HoverIconButton(systemName: "pencil", size: 28, iconSize: 12, tint: .secondary, help: "Rename device") {
-                                            ui.editingID = dev.id
-                                            ui.editingName = dev.name
-                                        }
-                                        HoverIconButton(systemName: "trash", size: 28, iconSize: 12, tint: .red.opacity(0.85), help: "Remove device") {
-                                            core.removeDevice(id: dev.id)
+                                        GlassEffectContainer(spacing: 6) {
+                                            HStack(spacing: 6) {
+                                                Button { ui.editingID = dev.id; ui.editingName = dev.name } label: {
+                                                    Image(systemName: "pencil")
+                                                }
+                                                .buttonStyle(.glass).controlSize(.small).help("Rename device")
+
+                                                Button { core.removeDevice(id: dev.id) } label: {
+                                                    Image(systemName: "trash").foregroundStyle(.red)
+                                                }
+                                                .buttonStyle(.glass).controlSize(.small).help("Remove device")
+                                            }
                                         }
                                     }
                                 }
+                                .padding(2)
                             }
                         }
                     }
@@ -1130,126 +851,89 @@ struct MainWindow: View {
     }
 
     private var nowPlayingView: some View {
-        HStack(spacing: 28) {
-            ArtworkView(image: core.currentArtwork, size: 196, cornerRadius: 18)
+        GroupBox {
+            HStack(spacing: 28) {
+                ArtworkView(image: core.currentArtwork, size: 196, radius: 18)
 
-            VStack(alignment: .leading, spacing: 10) {
-                if let t = core.snapshot.track {
-                    Text(t.name)
-                        .font(.system(size: 24, weight: .bold))
-                        .lineLimit(2)
-                    Text("\(t.artist) · \(t.album)")
-                        .font(.system(size: 15))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                VStack(alignment: .leading, spacing: 10) {
+                    if let t = core.snapshot.track {
+                        Text(t.name).font(.system(size: 24, weight: .bold)).lineLimit(2)
+                        Text("\(t.artist) · \(t.album)").font(.system(size: 15)).foregroundStyle(.secondary).lineLimit(1)
 
-                    Button {
-                        Task { await core.applyEQ(enabled: !core.eq.enabled) }
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "waveform")
-                                .font(.system(size: 10.5, weight: .semibold))
-                            Text(core.eq.enabled ? "\(core.eq.profileName)\(core.eqAutoEnabled ? " · Auto" : "")" : "Equalizer Off")
+                        Button { Task { await core.applyEQ(enabled: !core.eq.enabled) } } label: {
+                            Label(core.eq.enabled ? "\(core.eq.profileName)\(core.eqAutoEnabled ? " · Auto" : "")" : "Equalizer Off", systemImage: "waveform")
                                 .font(.system(size: 11.5, weight: .semibold))
                         }
-                        .foregroundStyle(core.eq.enabled ? BrandArt.accent : .secondary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(Capsule().fill(core.eq.enabled ? BrandArt.accent.opacity(0.14) : Color.primary.opacity(0.08)))
-                    }
-                    .buttonStyle(.plain)
+                        .buttonStyle(.glass)
+                        .tint(core.eq.enabled ? BrandArt.accent : nil)
+                        .controlSize(.small)
 
-                    // Progress bar + times
-                    if t.duration > 0 {
-                        let frac = max(0, min(1, core.snapshot.position / t.duration))
-                        VStack(spacing: 4) {
-                            GeometryReader { geo in
-                                ZStack(alignment: .leading) {
-                                    Capsule().fill(Color.primary.opacity(0.12))
-                                    Capsule().fill(BrandArt.accent).frame(width: max(4, geo.size.width * frac))
+                        if t.duration > 0 {
+                            let frac = max(0, min(1, core.snapshot.position / t.duration))
+                            VStack(spacing: 4) {
+                                ProgressView(value: frac).progressViewStyle(.linear).tint(BrandArt.accent)
+                                HStack {
+                                    Text(formatTime(core.snapshot.position))
+                                    Spacer()
+                                    Text("-\(formatTime(max(0, t.duration - core.snapshot.position)))")
                                 }
+                                .font(.system(size: 10.5, design: .monospaced))
+                                .foregroundStyle(.tertiary)
                             }
-                            .frame(height: 4)
-                            HStack {
-                                Text(formatTime(core.snapshot.position))
-                                Spacer()
-                                Text("-\(formatTime(max(0, t.duration - core.snapshot.position)))")
-                            }
-                            .font(.system(size: 10.5, design: .monospaced))
-                            .foregroundStyle(.tertiary)
+                            .padding(.top, 4)
                         }
-                        .padding(.top, 4)
+                    } else {
+                        Text(core.musicRunning ? "Nothing playing" : "Music not running")
+                            .font(.system(size: 20, weight: .semibold)).foregroundStyle(.secondary)
+                        Text("Start playback from Music.app or your paired iPhone.")
+                            .font(.system(size: 13)).foregroundStyle(.tertiary)
                     }
-                } else {
-                    Text(core.musicRunning ? "Nothing playing" : "Music not running")
-                        .font(.system(size: 20, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                    Text("Start playback from Music.app or your paired iPhone.")
-                        .font(.system(size: 13))
-                        .foregroundStyle(.tertiary)
-                }
 
-                HStack(spacing: 12) {
-                    HoverIconButton(systemName: "backward.fill", size: 36, iconSize: 15, filled: true, help: "Previous") {
-                        Task { await core.control("previous", value: nil) }
-                    }
-                    HoverIconButton(
-                        systemName: core.snapshot.state == .playing ? "pause.fill" : "play.fill",
-                        size: 46, iconSize: 18, tint: BrandArt.accent, filled: true,
-                        help: core.snapshot.state == .playing ? "Pause" : "Play"
-                    ) {
-                        Task { await core.control("playpause", value: nil) }
-                    }
-                    HoverIconButton(systemName: "forward.fill", size: 36, iconSize: 15, filled: true, help: "Next") {
-                        Task { await core.control("next", value: nil) }
-                    }
-                }
-                .padding(.top, 4)
+                    GlassEffectContainer(spacing: 12) {
+                        HStack(spacing: 12) {
+                            Button { Task { await core.control("previous", value: nil) } } label: {
+                                Image(systemName: "backward.fill").frame(width: 28, height: 22)
+                            }
+                            .buttonStyle(.glass)
 
-                HStack(spacing: 8) {
-                    HoverIconButton(
-                        systemName: volumeSymbol(core.snapshot.volume, muted: core.snapshot.mute),
-                        size: 24, iconSize: 12, tint: .secondary, help: "Mute or unmute"
-                    ) {
-                        Task { await core.control("mute", value: core.snapshot.mute ? 0 : 1) }
+                            Button { Task { await core.control("playpause", value: nil) } } label: {
+                                Image(systemName: core.snapshot.state == .playing ? "pause.fill" : "play.fill")
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .frame(width: 40, height: 28)
+                            }
+                            .buttonStyle(.glassProminent)
+                            .tint(BrandArt.accent)
+
+                            Button { Task { await core.control("next", value: nil) } } label: {
+                                Image(systemName: "forward.fill").frame(width: 28, height: 22)
+                            }
+                            .buttonStyle(.glass)
+                        }
                     }
-                    Slider(
-                        value: Binding(
-                            get: { Double(core.snapshot.mute ? 0 : core.snapshot.volume) },
-                            set: { v in Task { await core.control("volume", value: v) } }
-                        ),
-                        in: 0...100
-                    )
-                    .controlSize(.small)
-                    .tint(BrandArt.accent)
-                    Image(systemName: "speaker.wave.3.fill")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.tertiary)
-                }
-                .padding(.top, 2)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .padding(28)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background {
-            ZStack {
-                Color.primary.opacity(0.04)
-                if let amb = BrandArt.blurredAmbient(from: core.currentArtwork) {
-                    GeometryReader { geo in
-                        Image(nsImage: amb)
-                            .resizable()
-                            .scaledToFill()
-                            .frame(width: geo.size.width, height: geo.size.height)
-                            .opacity(0.28)
+                    .padding(.top, 4)
+
+                    HStack(spacing: 8) {
+                        Button { Task { await core.control("mute", value: core.snapshot.mute ? 0 : 1) } } label: {
+                            Image(systemName: volumeSymbol(core.snapshot.volume, muted: core.snapshot.mute))
+                                .font(.system(size: 12)).foregroundStyle(.secondary).frame(width: 20)
+                        }
+                        .buttonStyle(.plain)
+                        Slider(
+                            value: Binding(
+                                get: { Double(core.snapshot.mute ? 0 : core.snapshot.volume) },
+                                set: { v in Task { await core.control("volume", value: v) } }
+                            ),
+                            in: 0...100
+                        )
+                        .controlSize(.small)
+                        .tint(BrandArt.accent)
+                        Image(systemName: "speaker.wave.3.fill").font(.system(size: 11)).foregroundStyle(.tertiary)
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .padding(24)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.09), lineWidth: 0.5)
-        )
     }
 }

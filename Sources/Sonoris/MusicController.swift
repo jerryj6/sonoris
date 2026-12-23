@@ -586,10 +586,23 @@ final class MusicController: @unchecked Sendable {
                 }
             }
         }
+        func normDevName(_ s: String) -> String {
+            s.trimmingCharacters(in: .whitespacesAndNewlines)
+             .replacingOccurrences(of: "\u{2019}", with: "'")
+             .replacingOccurrences(of: "\u{2018}", with: "'")
+             .lowercased()
+        }
         let extAP = apList.contains { $0.selected && $0.kind.lowercased() != "computer" }
         var out = sysDevices.map { AirPlayDeviceInfo(name: $0.name, kind: $0.kind, selected: !extAP && $0.isDefault, available: true, volume: 100, source: "system") }
-        let sysNames = Set(out.map { $0.name.lowercased() })
-        for ap in apList where !(!sysDevices.isEmpty && ap.kind.lowercased() == "computer") && !(sysNames.contains(ap.name.lowercased()) && ap.kind.lowercased() == "computer") {
+        var sysIdx: [String: Int] = [:]
+        for (i, d) in out.enumerated() { sysIdx[normDevName(d.name)] = i }
+        for ap in apList {
+            if !sysDevices.isEmpty && ap.kind.lowercased() == "computer" { continue }
+            let key = normDevName(ap.name)
+            if let existing = sysIdx[key] {
+                if extAP && ap.selected { out[existing].selected = true }
+                continue
+            }
             out.append(ap)
         }
         return out

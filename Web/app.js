@@ -46,10 +46,10 @@ const IC = {
 const THUMB = `<span class="thumb">${IC.note}</span>`;
 const MOREBTN = `<button type="button" class="more" aria-label="More">${IC.dots}</button>`;
 const CATS = [
-  { id: 'playlists', label: 'Playlists' },
-  { id: 'artists', label: 'Artists' },
-  { id: 'albums', label: 'Albums' },
-  { id: 'songs', label: 'Songs' },
+  { id: 'playlists', label: 'Playlists', ic: 'i-queue' },
+  { id: 'artists', label: 'Artists', ic: 'i-person' },
+  { id: 'albums', label: 'Albums', ic: 'i-lib' },
+  { id: 'songs', label: 'Songs', ic: 'i-note' },
 ];
 
 let toastT = null;
@@ -197,9 +197,6 @@ const LiquidGL = (() => {
         if(tm<=0.)return vec4(0.);
         vec3 offC=mix(vec3(.78,.78,.81),vec3(.30,.30,.34),dark);
         vec3 tc=mix(offC,accent,val);float ta=tm*mix(mix(.56,.74,dark),1.,val);
-        float iOn=1.-smoothstep(.4,1.1,rr(q-vec2(-16.,0.),vec2(.7,4.2),.7));
-        float iOff=1.-smoothstep(.4,1.0,abs(length(q-vec2(16.,0.))-3.6)-.5);
-        tc=mix(tc,vec3(1.),iOn*smoothstep(.55,.9,val)*.78+iOff*smoothstep(.45,.1,val)*mix(.65,.48,dark));
         float rim=tm*(1.-smoothstep(0.,1.2,abs(td)));tc=mix(tc,vec3(1.),rim*mix(.28,.16,dark));
         return vec4(tc,ta);}
       vec4 abSc(vec2 q,vec2 off){
@@ -246,27 +243,29 @@ const LiquidGL = (() => {
         vec4 trk=track(p);vec4 fgc=texture2D(fg,uv);fgc.rgb/=max(fgc.a,1e-5);
         float sh=exp(-max(rr(l-vec2(0.,-1.8),hs,rad),0.)*.30)*(1.-smoothstep(0.,1.,-d));
         vec4 under=overC(vec4(0.,0.,0.,sh*mix(mix(.12,.24,press),mix(.24,.40,press),dark)),trk);
-        vec4 pill=vec4(vec3(1.),mix(.98,.20,dark)*(1.-smoothstep(-.7,.7,d)));
-        vec4 b=overC(fgc,overC(pill,under));
+        float cv=1.-smoothstep(-.7,.7,d);
+        vec4 pill=vec4(vec3(1.),mix(.98,.20,dark)*cv);
+        vec4 surf=overC(pill,under);
+        vec4 fgOut=fgc;
         if(d<1.2&&press>.01){float ins=max(-d,0.);vec2 n=nrm(l,hs,rad);
-          float inR=glassProf(ins,5.8,1./9.5);float outR=glassProf(ins,-3.0,1./4.2);
-          vec2 off=(n*glassProf(ins,2.2,1./8.5)*press)/size;
+          float inR=glassProf(ins,3.8,1./9.5);float outR=glassProf(ins,-2.2,1./4.2);
+          vec2 off=(n*glassProf(ins,1.6,1./8.5)*press)/size;
           vec2 uvIn=uv-(n*inR*press+l*.045*press)/size;
           vec4 fgRef=abTex(fg,uvIn,off);
           vec4 trIn=track(p-n*inR*press-l*.045*press);
           vec4 trOut=track(p-n*outR*press);
           vec4 trRef=mix(trIn,trOut,smoothstep(3.2,0.,ins)*press*.45);
           vec3 gt=mix(vec3(.99,.995,1.),vec3(.88,.93,1.),dark);
-          vec4 glass=vec4(mix(gt,trRef.rgb,trRef.a),mix(.12,.58,trRef.a));
-          glass=overC(fgRef,glass);
+          vec4 gSurf=vec4(mix(gt,trRef.rgb,trRef.a),mix(.12,.58,trRef.a));
           float rs=ringSh(l,hs,rad,vec2(0.,-1.2),1.3,1.7)*press;
-          glass.rgb=mix(glass.rgb,vec3(0.),rs*mix(.12,.25,dark));
+          gSurf.rgb=mix(gSurf.rgb,vec3(0.),rs*mix(.12,.25,dark));
           float kf=kfLobe(ins,n,4.8,.16,.60,normalize(vec2(-.7,.7)))*press;
           float rim=1.-smoothstep(.2,1.5,ins);
-          glass.rgb=colorBias(glass.rgb,kf*.44)+vec3(rim*.18);
-          glass.a=clamp(glass.a+rim*.38+kf*.28+rs*.14,0.,1.);
-          float cv=1.-smoothstep(-.7,.7,d);
-          b=mix(b,overC(glass,under),cv*press);}
+          gSurf.rgb=colorBias(gSurf.rgb,kf*.44)+vec3(rim*.18);
+          gSurf.a=clamp(gSurf.a+rim*.38+kf*.28+rs*.14,0.,1.);
+          surf=mix(surf,overC(gSurf,under),cv*press);
+          fgOut=mix(fgc,fgRef,cv);}
+        vec4 b=overC(fgOut,surf);
         gl_FragColor=vec4(clamp(b.rgb,0.,1.)*clamp(b.a,0.,1.),clamp(b.a,0.,1.));}`,
 
     tabbar: COMMON + `uniform sampler2D fg;uniform vec2 size,box;uniform float thumbX,thumbW,press,dark,vel;uniform vec3 art;
@@ -292,10 +291,11 @@ const LiquidGL = (() => {
         vec4 under=overC(vec4(0.,0.,0.,sh*mix(mix(.09,.24,press),mix(.22,.42,press),dark)),bar);
         float pillCv=1.-smoothstep(-.7,.7,d);
         vec4 restPill=vec4(vec3(1.),pillCv*mix(.92,.17,dark));
-        vec4 b=overC(fgc,overC(restPill,under));
+        vec4 surf=overC(restPill,under);
+        vec4 fgOut=fgc;
         if(d<1.2&&press>.01){float ins=max(-d,0.);vec2 n=nrm(l,hs,rad);
-          float inR=glassProf(ins,6.8,1./10.5);float outR=glassProf(ins,-3.5,1./4.5);
-          vec2 off=(n*glassProf(ins,2.4,1./9.5)*press)/size;
+          float inR=glassProf(ins,4.0,1./10.5);float outR=glassProf(ins,-2.4,1./4.5);
+          vec2 off=(n*glassProf(ins,1.6,1./9.5)*press)/size;
           vec2 uvIn=uv-(n*inR*press+l*.055*press)/size;
           vec4 fgRef=abTex(fg,uvIn,off);
           vec4 oIn=outerRim(p-n*inR*press-l*.055*press);
@@ -304,15 +304,16 @@ const LiquidGL = (() => {
           vec3 gt=mix(vec3(.98,.99,1.),vec3(.88,.93,1.),dark);
           float bleed=smoothstep(7.,0.,ins)*press*.22;
           vec3 baseG=mix(gt,lumaBoost(art,.22),bleed);
-          vec4 glass=overC(oRef,vec4(baseG,mix(.12,.38,oRef.a)));
-          glass=overC(fgRef,glass);
+          vec4 gSurf=overC(oRef,vec4(baseG,mix(.12,.38,oRef.a)));
           float rs=ringSh(l,hs,rad,vec2(0.,-1.4),1.4,1.9)*press;
-          glass.rgb=mix(glass.rgb,vec3(0.),rs*mix(.14,.28,dark));
+          gSurf.rgb=mix(gSurf.rgb,vec3(0.),rs*mix(.14,.28,dark));
           float kf=kfLobe(ins,n,5.2,.15,.58,normalize(vec2(-.7,.7)))*press;
           float rim=1.-smoothstep(.2,1.6,ins);
-          glass.rgb=colorBias(glass.rgb,kf*.48)+vec3(rim*.20);
-          glass.a=clamp(glass.a+rim*.42+kf*.32+rs*.16,0.,1.);
-          b=mix(b,overC(glass,under),pillCv*press);}
+          gSurf.rgb=colorBias(gSurf.rgb,kf*.48)+vec3(rim*.20);
+          gSurf.a=clamp(gSurf.a+rim*.42+kf*.32+rs*.16,0.,1.);
+          surf=mix(surf,overC(gSurf,under),pillCv*press);
+          fgOut=mix(fgc,fgRef,pillCv);}
+        vec4 b=overC(fgOut,surf);
         gl_FragColor=vec4(clamp(b.rgb,0.,1.)*clamp(b.a,0.,1.),clamp(b.a,0.,1.));}`,
 
     orb: COMMON + `uniform sampler2D fg;uniform vec2 size;uniform float radius,press,dark;uniform vec3 art;
@@ -888,7 +889,7 @@ const S = { s: { connected: false, state: 'stopped', pos: 0, vol: 50, mute: fals
 const lib = { tracks: {}, library: [], playlists: [], ver: '', loaded: false };
 let libIdx = { all: [], lib: [], albumsAll: [], albumsLib: [], artistsAll: [], artistsLib: [], recent: [], byNameArtist: new Map(), byName: new Map() };
 let libScope = localStorage.getItem('sonoris_lib_scope') || 'library';
-let quickMixKeys = [], eqState = null, eqCatFilter = 'All';
+let eqState = null, eqCatFilter = 'All';
 let lastCat = [], lastAlbums = [], lastArtists = [];
 
 const splitK = k => { const i = (k || '').indexOf('|'); return i > 0 ? [k.slice(0, i), k.slice(i + 1)] : ['library', k || '']; };
@@ -1518,13 +1519,14 @@ $('#detailscroll').addEventListener('scroll', () => $('#detailnavtitle').classLi
 /* ============ Home Layout Editor ============ */
 const DEF_HOME = [
   { id: 'categories', label: 'Categories', visible: true },
+  { id: 'playlists', label: 'Playlists', visible: true },
   { id: 'recent', label: 'Recently added', visible: true },
+  { id: 'artists', label: 'Artists', visible: true },
   { id: 'favorites', label: 'Favorites', visible: true },
-  { id: 'quickmix', label: 'Quick mix', visible: true },
 ];
 let homeLayout = (() => {
   try {
-    const sv = JSON.parse(localStorage.getItem('sonoris_home_layout') || 'null');
+    const sv = JSON.parse(localStorage.getItem('sonoris_home_layout_v2') || 'null');
     if (Array.isArray(sv) && sv.length) {
       const m = new Map(sv.map(x => [x.id, x]));
       return DEF_HOME.map(d => m.has(d.id) ? { ...d, visible: !!m.get(d.id).visible } : d)
@@ -1533,7 +1535,7 @@ let homeLayout = (() => {
   } catch {}
   return DEF_HOME.map(x => ({ ...x }));
 })();
-const saveHome = () => { localStorage.setItem('sonoris_home_layout', JSON.stringify(homeLayout.map(x => ({ id: x.id, visible: x.visible })))); renderHome(); renderHomeEd(); };
+const saveHome = () => { localStorage.setItem('sonoris_home_layout_v2', JSON.stringify(homeLayout.map(x => ({ id: x.id, visible: x.visible })))); renderHome(); renderHomeEd(); };
 const renderHomeEd = () => {
   $('#homeeditor').innerHTML = homeLayout.map((s, i) => `<div class="he-row" data-idx="${i}"><div class="he-move"><button type="button" data-dir="-1" ${i === 0 ? 'disabled' : ''}>↑</button><button type="button" data-dir="1" ${i === homeLayout.length - 1 ? 'disabled' : ''}>↓</button></div><span class="he-name">${esc(s.label)}</span><label class="ui-switch"><input type="checkbox" ${s.visible ? 'checked' : ''} data-sec="${esc(s.id)}"><span class="ui-switch-track"><span class="ui-switch-thumb"></span></span><canvas class="liquid-gl ui-switch-gl" aria-hidden="true"></canvas></label></div>`).join('');
   $$('#homeeditor .ui-switch').forEach(mountSwitch);
@@ -1612,42 +1614,40 @@ const albCell = (a, i, cls = 'album-cell') => {
   const [pl, id] = splitK(a.keys[0]);
   return `<div class="${cls}" data-i="${i}"><img loading="lazy" src="${artURL(pl, id, 300)}" alt=""><div class="at">${esc(a.al)}</div><div class="aa">${esc(a.aa)}</div></div>`;
 };
-const plArt = p => {
-  if (p.ca) return `<img loading="lazy" src="${artURL(p.i, '__playlist__', 96)}" alt="">`;
+const plArt = (p, sz = 96) => {
+  if (p.ca) return `<img loading="lazy" src="${artURL(p.i, '__playlist__', sz)}" alt="">`;
   const mKeys = [], seen = new Set();
   for (const id of p.t) {
     const m = lib.tracks[id]; if (!m) continue;
     const s = normStr(m.al) || id; if (seen.has(s)) continue; seen.add(s); mKeys.push(`${p.i}|${id}`); if (mKeys.length === 4) break;
   }
-  if (mKeys.length >= 4) return `<span class="mosaic">${mKeys.map(mk => { const [pl, id] = splitK(mk); return `<img loading="lazy" src="${artURL(pl, id, 96)}" alt="">`; }).join('')}</span>`;
-  return p.t[0] ? `<img loading="lazy" src="${artURL(p.i, p.t[0], 96)}" alt="">` : THUMB;
+  if (mKeys.length >= 4) return `<span class="mosaic">${mKeys.map(mk => { const [pl, id] = splitK(mk); return `<img loading="lazy" src="${artURL(pl, id, Math.min(sz, 160))}" alt="">`; }).join('')}</span>`;
+  return p.t[0] ? `<img loading="lazy" src="${artURL(p.i, p.t[0], sz)}" alt="">` : THUMB;
 };
 
-let favKeys = [], qmKeys = [];
+let favKeys = [];
 function renderHome() {
   const has = Object.keys(lib.tracks).length > 0;
   $('#lib-empty').hidden = !(lib.loaded && !has); if (!lib.loaded && !has) return;
-  if (!quickMixKeys.length || !quickMixKeys.some(k => meta(k))) quickMixKeys = libIdx.all.slice().sort(() => 0.5 - Math.random()).slice(0, 6);
-  qmKeys = quickMixKeys.filter(k => meta(k));
   const favPl = lib.playlists.find(p => p.n.toLowerCase().includes('favorite'));
   favKeys = favPl ? favPl.t.slice(0, 12).map(id => `${favPl.i}|${id}`) : [];
-  const catCnt = { playlists: lib.playlists.length, artists: libIdx.artistsLib.length, albums: libIdx.albumsLib.length, songs: libIdx.lib.length };
   let html = '';
   for (const s of homeLayout) {
     if (!s.visible) continue;
-    if (s.id === 'categories') html += `<div class="catstrip">${CATS.map(c => `<button type="button" class="catpill" data-c="${c.id}"><b>${catCnt[c.id] ?? 0}</b><span>${c.label}</span></button>`).join('')}</div>`;
+    if (s.id === 'categories') html += `<div class="catstrip">${CATS.map(c => `<button type="button" class="catpill" data-c="${c.id}">${svgIcon(c.ic, 18)}<span>${c.label}</span></button>`).join('')}</div>`;
+    else if (s.id === 'playlists' && lib.playlists.length) html += `<div class="sechead">Playlists</div><div class="h-strip" id="lib-playlists">${lib.playlists.slice(0, 12).map((p, i) => `<div class="h-card" data-pl="${i}">${plArt(p, 300)}<div class="at">${esc(cleanPl(p.n))}</div><div class="aa">${plural(p.t.length, 'song')}</div></div>`).join('')}</div>`;
     else if (s.id === 'recent' && libIdx.recent.length) html += `<div class="sechead">Recently added</div><div class="album-grid" id="lib-recent">${libIdx.recent.map((a, i) => albCell(a, i)).join('')}</div>`;
+    else if (s.id === 'artists' && libIdx.artistsLib.length) html += `<div class="sechead">Artists</div><div class="h-strip" id="lib-artists">${libIdx.artistsLib.slice(0, 16).map((a, i) => { const [pl, id] = splitK(a.keys[0]); return `<div class="h-card is-artist" data-art="${i}"><img loading="lazy" src="${artURL(pl, id, 300)}" alt=""><div class="at">${esc(a.n)}</div></div>`; }).join('')}</div>`;
     else if (s.id === 'favorites' && favKeys.length) html += `<div class="sechead">Favorites <button type="button" class="glass-pill-btn sm" id="playallfav">Play</button></div><div class="h-strip" id="lib-favstrip">${favKeys.map(k => { const [pl, id] = splitK(k), m = lib.tracks[id]; return m ? `<div class="h-card" data-key="${esc(k)}"><img loading="lazy" src="${artURL(pl, id, 300)}" alt=""><div class="at">${esc(m.n)}</div><div class="aa">${esc(m.a)}</div></div>` : ''; }).join('')}</div>`;
-    else if (s.id === 'quickmix' && qmKeys.length) html += `<div class="sechead">Quick mix <button type="button" class="glass-pill-btn sm" id="playqm">Shuffle</button></div><div class="rows flat-list" id="lib-qm">${qmKeys.slice(0, 5).map(songRow).join('')}</div>`;
   }
   $('#libsections').innerHTML = html; markPlayingRows(true);
 }
 on($('#libsections'), 'click', '.catpill', (_, r) => openCategory(r.dataset.c));
+on($('#libsections'), 'click', '#lib-playlists .h-card', (_, c) => openPlaylist(lib.playlists[+c.dataset.pl]));
 on($('#libsections'), 'click', '#lib-recent .album-cell', (_, c) => openAlbum(libIdx.recent[+c.dataset.i]));
+on($('#libsections'), 'click', '#lib-artists .h-card', (_, c) => openArtist(libIdx.artistsLib[+c.dataset.art]));
 on($('#libsections'), 'click', '#lib-favstrip .h-card', (_, c) => playKey(c.dataset.key, favKeys, 'Favorites'));
 on($('#libsections'), 'click', '#playallfav', () => favKeys.length && playKey(favKeys[0], favKeys, 'Favorites'));
-on($('#libsections'), 'click', '#lib-qm .row', (e, r) => !e.target.closest('.more') && playKey(r.dataset.key, qmKeys, 'Quick mix'));
-on($('#libsections'), 'click', '#playqm', () => { if (!qmKeys.length) return; const s = qmKeys.slice().sort(() => Math.random() - .5); playKey(s[0], s, 'Quick mix'); });
 
 const scopeHTML = lab => `<div class="scope-wrap"><span class="secsub">${esc(lab)}</span><div class="seg scope-seg" role="radiogroup" aria-label="Library scope"><canvas class="liquid-gl seg-gl" aria-hidden="true"></canvas><div class="seg-thumb"></div><button type="button" role="radio" aria-checked="false" data-scope="library">Library</button><button type="button" role="radio" aria-checked="false" data-scope="all">All songs</button></div></div>`;
 let songObs = null, catSongs = [];

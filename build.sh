@@ -22,6 +22,19 @@ python3 tools/inline_web.py Web "$WEB_OUT"
 echo "→ generating icons"
 swift tools/make_icons.swift "$WEB_OUT" "$APP_DIR/AppIcon.iconset" assets
 iconutil -c icns "$APP_DIR/AppIcon.iconset" -o "$APP/Contents/Resources/AppIcon.icns"
+if xcrun --find actool >/dev/null 2>&1; then
+  echo "→ compiling Assets.car (macOS 26 Liquid Glass icon)"
+  xcrun actool assets/AppIcon.icon \
+    --compile "$APP/Contents/Resources" \
+    --platform macosx \
+    --target-device mac \
+    --minimum-deployment-target 26.0 \
+    --app-icon AppIcon \
+    --include-all-app-icons \
+    --enable-on-demand-resources NO \
+    --development-region en \
+    --output-partial-info-plist "$APP_DIR/icon-partial.plist"
+fi
 
 echo "→ signing"
 IDENTITY=$(security find-identity -v -p codesigning | grep -o '"[^"]*"' | head -1 | tr -d '"' || true)
