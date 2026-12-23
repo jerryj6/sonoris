@@ -6,7 +6,7 @@
   <p>
     <img src="https://img.shields.io/github/v/release/jerryj6/sonoris?style=flat-square&color=E83B4A&label=Release" alt="Release">
     <img src="https://img.shields.io/github/actions/workflow/status/jerryj6/sonoris/ci.yml?style=flat-square&label=CI" alt="CI">
-    <img src="https://img.shields.io/badge/macOS-15%2B-111114?style=flat-square" alt="macOS 15+">
+    <img src="https://img.shields.io/badge/macOS-26%2B-111114?style=flat-square" alt="macOS 26+">
     <img src="https://img.shields.io/badge/Swift-6-F05138?style=flat-square" alt="Swift 6">
     <img src="https://img.shields.io/badge/License-MIT-0F7A51?style=flat-square" alt="License: MIT">
   </p>
@@ -25,9 +25,13 @@
 ## Screenshots
 
 <p align="center">
-  <img src="docs/screenshots/nowplaying.png" width="195" alt="Now screen with player controls and live draggable Up next queue">
-  <img src="docs/screenshots/library.png" width="195" alt="Library with inline search, category strip, and album grid">
-  <img src="docs/screenshots/eq.png" width="195" alt="Equalizer in light mode with Smart Auto-EQ and 10-band faders">
+  <img src="docs/screenshots/nowplaying.png" width="195" alt="Now Playing in light mode with player controls and live Up next queue">
+  <img src="docs/screenshots/nowplaying-dark.png" width="195" alt="Now Playing in dark mode with Liquid Glass controls">
+  <img src="docs/screenshots/lyrics.png" width="195" alt="Time-synced Apple Music lyrics with animated ambient backdrop">
+</p>
+<p align="center">
+  <img src="docs/screenshots/library.png" width="195" alt="Library with inline search, category strip, playlists, and album grid">
+  <img src="docs/screenshots/eq.png" width="195" alt="Equalizer with Smart Auto-EQ, output tuning, and 10-band curve">
   <img src="docs/screenshots/settings.png" width="195" alt="Settings with theme, accent color picker, and playback outputs">
 </p>
 
@@ -37,11 +41,12 @@ Sonoris runs in your macOS menu bar and serves a web remote on port `7777` over 
 
 | Area | Features |
 | --- | --- |
-| **Now & queue** | Player controls, draggable Up next queue, swipe left to remove, swipe right to play next, and tap artwork to focus the cover. |
-| **Library & search** | Inline search across your library and Apple Music catalog, custom playlist covers, Favorites, album and artist views, and `Library` vs `All + playlists` scope. |
+| **Now & queue** | Player controls, single authoritative Mac Up next queue, drag-to-reorder, swipe actions, and tap artwork to focus the cover. |
+| **Live lyrics** | Syllable- and line-synced lyrics with instrumental interlude dots, tap-to-seek, static fallback, and side-by-side desktop mode. |
+| **Library & search** | Inline search across Apple Music catalog and your library, custom playlist covers, Favorites, album and artist views, and `Library` vs `All + playlists` scope. |
 | **Equalizer** | Master switch, 42 ten-band EQ profiles, Smart Auto-EQ per track, and output tuning for AirPods, Mac speakers, and iPhone speaker. |
-| **Outputs & streaming** | Switch between Mac speakers, AirPlay, and Bluetooth, or stream audio from your Mac to your phone. |
-| **Mac host** | Menu bar setup window, QR code, 6-digit pairing PIN, connected device list, and launch at login. |
+| **Outputs & streaming** | Switch between Mac speakers, AirPlay, and Bluetooth, or stream 24-bit lossless FLAC audio from your Mac to your phone. |
+| **Mac host** | Native macOS 26 Liquid Glass menu bar popover and setup window that syncs live with your PWA theme and accent color. |
 
 ## Permissions
 
@@ -84,19 +89,19 @@ See [`docs/DEPLOY.md`](docs/DEPLOY.md) for signing, Tailscale HTTPS, and release
 ```mermaid
 flowchart LR
   subgraph client ["Phone / iPad / Desktop"]
-    ui["Web remote (Now, Library, EQ, Settings)"]
-    audio["Web Audio ADPCM player"]
+    ui["Web remote (Now, Lyrics, Library, EQ, Settings)"]
+    audio["24-bit Lossless FLAC fMP4 player"]
   end
   subgraph mac ["Sonoris macOS host (:7777)"]
     srv["Server (FlyingFox HTTP + WS)"]
     core["RelayCore (state + Auto-EQ)"]
     mc["MusicController (ITLibrary + CoreAudio + AX)"]
-    sc["AudioStreamer (ScreenCaptureKit)"]
+    sc["AudioStreamer (ScreenCaptureKit + FLAC)"]
   end
   music["Apple Music"]
   ui -->|"WS cmd / HTTP gzip"| srv
   srv -->|"state deltas"| ui
-  sc -->|"972 B / 20 ms"| audio
+  sc -->|"24-bit FLAC fMP4"| audio
   srv <--> core
   core <--> mc
   mc <--> music
@@ -109,7 +114,8 @@ flowchart LR
 | `SonorisApp` | Menu bar app, setup window, and device controls | [`Sources/Sonoris/SonorisApp.swift`](Sources/Sonoris/SonorisApp.swift) |
 | `RelayCore` | Playback state, queue, discovery, artwork cache, and demo data | [`Sources/Sonoris/RelayCore.swift`](Sources/Sonoris/RelayCore.swift) |
 | `MusicController` | `ITLibrary` indexing, CoreAudio volume/outputs, AX actions, and EQ writes | [`Sources/Sonoris/MusicController.swift`](Sources/Sonoris/MusicController.swift) |
-| `AudioStreamer` | `ScreenCaptureKit` capture to 384 kbps IMA-ADPCM and 24-bit WAV | [`Sources/Sonoris/AudioStreamer.swift`](Sources/Sonoris/AudioStreamer.swift) |
+| `AudioStreamer` | `ScreenCaptureKit` capture to 24-bit Lossless FLAC fMP4 and 24-bit WAV | [`Sources/Sonoris/AudioStreamer.swift`](Sources/Sonoris/AudioStreamer.swift) |
+| `LyricsService` | Parallel syllable/line lyrics fetch, prefetch queue, and AX fallback | [`Sources/Sonoris/LyricsService.swift`](Sources/Sonoris/LyricsService.swift) |
 | `Server` | HTTP and WebSocket server with shared command dispatch and gzip caching | [`Sources/Sonoris/Server.swift`](Sources/Sonoris/Server.swift) |
 | `Web` | Remote UI (`index.html`, `app.css`, `app.js`, `sw.js`) | [`Web/`](Web/) |
 | `tools` | Icon generator and web asset inliner | [`tools/`](tools/) |
@@ -120,7 +126,7 @@ flowchart LR
 
 ## Audio streaming
 
-Choose **This phone** under Playback output to route Mac audio to your phone over `/ws-audio`. The server captures audio with `ScreenCaptureKit`, mutes your Mac speakers, and sends 48 kHz stereo IMA-ADPCM (`384 kbps`, `972 B` per 20 ms packet). The browser plays packets through a `MediaStreamAudioDestinationNode` so audio continues on the iOS Lock Screen. Uncompressed 48 kHz / 24-bit WAV is available at `/stream`.
+Choose **This phone** under Playback output to route Mac audio to your phone over `/ws-audio-lossless`. The server captures audio with `ScreenCaptureKit` at your Mac's native sample rate (`48`–`192 kHz`), mutes your Mac speakers, and encodes bit-exact 24-bit Lossless FLAC inside fragmented MP4 (`fMP4`) via Apple `AudioToolbox`. iOS Safari plays it through `ManagedMediaSource` so audio continues seamlessly on the Lock Screen. Uncompressed 24-bit WAV is available as a fallback at `/stream`.
 
 ## API
 
@@ -142,12 +148,13 @@ All routes except `POST /api/pair` require `?key=<token>` or `X-Sonoris-Key` and
 | `POST /api/catalog` | Run a catalog action (`play`, `next`, `later`, `add`) |
 | `GET, POST /api/airplay` | List or switch Mac, AirPlay, and Bluetooth outputs |
 | `GET, POST /api/stream` | Stream counters and Screen Recording permission check |
-| `GET /api/perf` | AppleScript timing and audio packet counters |
+| `GET /api/lyrics` | Time-synced syllable/line lyrics (or static fallback) for the current track |
+| `GET /api/perf` | AppleScript timing and audio stream telemetry |
 | `GET /api/devices` | List paired devices (`rename` and `remove` via POST) |
 | `GET /art?pl=&id=&w=` | Cached JPEG artwork (`max-age=31536000, immutable`) |
-| `WS /ws` | Live state deltas, commands, and `hello.libVer` |
-| `WS /ws-audio` | Binary 48 kHz stereo IMA-ADPCM (`384 kbps`) stream |
-| `GET /stream` | Live 48 kHz / 24-bit WAV stream |
+| `WS /ws` | Live state deltas, commands, theme sync, and `hello.libVer` |
+| `WS /ws-audio-lossless` | Binary 24-bit bit-exact Lossless FLAC fMP4 stream |
+| `GET /stream` | Live 24-bit uncompressed WAV fallback stream |
 
 ## License
 

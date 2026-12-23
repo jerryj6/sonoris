@@ -36,7 +36,7 @@ const api = async (path, opts = {}) => {
 const IC = {
   note: svgIcon('i-note'), chev: svgIcon('i-chev', 17), check: svgIcon('i-check', 17),
   dots: svgIcon('i-dots', 18), eqbars: '<span class="eqbars"><i></i><i></i><i></i></span>',
-  grip: '<svg viewBox="0 0 24 24" width="18" height="18"><path d="M6 9h12M6 15h12" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
+  grip: '<svg viewBox="0 0 24 24" width="18" height="18"><path d="M5 7.5h14M5 12h14M5 16.5h14" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></svg>',
   cloud: '<svg class="cloudic" viewBox="0 0 24 24" width="16" height="16"><path d="M6.7 18.5a4.2 4.2 0 01-.5-8.4 5.6 5.6 0 0111-1 3.8 3.8 0 01-.9 9.4z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>',
   heart: f => `<svg viewBox="0 0 24 24" width="18" height="18"><use href="#i-heart" fill="${f ? 'currentColor' : 'none'}"/></svg>`,
   speaker: m => m
@@ -138,7 +138,7 @@ const LiquidGL = (() => {
         gl_FragColor=vec4(clamp(b.rgb,0.,1.)*clamp(b.a,0.,1.),clamp(b.a,0.,1.));}`,
 
     eqdeck: COMMON + `uniform vec2 size;uniform float xs[10],vals[10],press[10],vel[10];uniform float dark;uniform vec3 accent;
-      const float HALF_R=77.5;
+      const float HALF_R=59.5;
       vec4 scGrid(vec2 q){
         float g0=1.-smoothstep(.35,1.0,abs(q.y));
         float g6=1.-smoothstep(.3,1.0,min(abs(q.y-HALF_R*.5),abs(q.y+HALF_R*.5)));
@@ -235,8 +235,8 @@ const LiquidGL = (() => {
       void main(){vec2 p=(uv-.5)*size;float tx=mix(-10.,10.,val);vec2 l=p-vec2(tx,0.);
         vec2 hs=mix(vec2(18.,12.),vec2(22.,16.),press);float st=min(abs(vel)*3.,3.8)*press;hs+=vec2(st,-st*.24);float rad=min(hs.x,hs.y);
         float d=rr(l,hs,rad);vec4 b=sc(p);
-        float sh=exp(-max(rr(l-vec2(0.,-1.8),hs,rad),0.)*.30)*(1.-smoothstep(0.,1.,-d));
-        b=overC(b,vec4(0.,0.,0.,sh*mix(.22,.38,dark)));
+        float sh=exp(-max(rr(l-vec2(0.,-1.4),hs,rad),0.)*.34)*(1.-smoothstep(0.,1.,-d));
+        b=overC(b,vec4(0.,0.,0.,sh*mix(.12,.26,dark)));
         if(d<1.2){float ins=max(-d,0.);vec2 n=nrm(l,hs,rad);
           float inR=glassProf(ins,6.5,1./10.5);float outR=glassProf(ins,-3.5,1./4.5);
           vec2 off=n*glassProf(ins,4.6,1./9.5)*press;
@@ -375,8 +375,8 @@ const LiquidGL = (() => {
     if (glArmed) return; glArmed = true;
     for (const w of widgets) { if (sizeCanvas(w)) { w.onResize?.(); kick(w); } else if (isVis(w)) kick(w); }
   };
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => requestAnimationFrame(armGL), { once: true });
-  else requestAnimationFrame(armGL);
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', armGL, { once: true });
+  else armGL();
 
   // Second-order damped spring solver (SwiftUI interactive spring feel)
   function stepSpring(st, target, stiffness = 420, damping = 28, dt = 1 / 60) {
@@ -627,7 +627,8 @@ function mountSlider(shell, input, opts = {}) {
       LiquidGL.render(this.canvas, 'slider', {
         size: [this.width, this.height], pos: Math.max(0, Math.min(1, this.stVal.v)), zero: opts.bipolar ? 0.5 : 0,
         press: Math.max(0, Math.min(1.15, this.stPr.v)), dark: isDark() ? 1 : 0, ticks: opts.ticks || 0,
-        vel: Math.max(-1.5, Math.min(1.5, this.stVal.vel * 0.25)), pad: 29.5, accent: accentNorm,
+        vel: Math.max(-1.5, Math.min(1.5, this.stVal.vel * 0.25)), pad: 29.5,
+        accent: opts.neutral ? (isDark() ? [0.92, 0.92, 0.96] : [0.16, 0.16, 0.19]) : accentNorm,
       });
       return m1 || m2;
     },
@@ -772,7 +773,7 @@ function mountSeg(segEl, onSelect) {
       if (!tex) return;
       if (fgCanvas.width !== pw || fgCanvas.height !== ph) { fgCanvas.width = pw; fgCanvas.height = ph; }
       const c = fgCanvas.getContext('2d'); c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, this.width, this.height);
-      const dark = isDark(), subC = dark ? 'rgba(245,245,247,.66)' : 'rgba(17,17,20,.64)', lblC = dark ? '#f5f5f7' : '#111114';
+      const dark = isDark(), subC = dark ? 'rgba(245,245,247,.74)' : 'rgba(17,17,20,.64)', lblC = dark ? '#f5f5f7' : '#111114';
       c.textAlign = 'center'; c.textBaseline = 'middle';
       btns().forEach(b => {
         const on = b.classList.contains('on');
@@ -1540,10 +1541,9 @@ function setFocusMode(on, animate = true) {
     art.style.transform = `translate3d(${dx}px, ${dy}px, 0) scale(${s})`;
   }
   if (info && bInfo && aInfo) {
-    const dy = bInfo.top - aInfo.top;
     info.style.transition = 'none';
-    info.style.transform = `translate3d(0, ${dy}px, 0)`;
-    info.style.opacity = '0.65';
+    info.style.opacity = '0';
+    info.style.transform = `translate3d(0, ${on ? 10 : -8}px, 0)`;
   }
   if (tr && bTr && aTr) {
     const dy = bTr.top - aTr.top;
@@ -1552,15 +1552,15 @@ function setFocusMode(on, animate = true) {
   }
   if (qEl) {
     qEl.style.opacity = '0';
-    qEl.style.transform = on ? 'translateX(-50%) translate3d(0, 18px, 0)' : 'translate3d(0, 28px, 0)';
+    qEl.style.transform = on ? 'translateX(-50%) translate3d(0, 18px, 0)' : 'translate3d(0, 72px, 0)';
   }
   void sh.offsetWidth;
   requestAnimationFrame(() => {
-    if (art) { art.style.transition = `transform .34s ${spring}`; art.style.transform = ''; }
-    if (info) { info.style.transition = `transform .32s ${spring}, opacity .24s ease`; info.style.transform = ''; info.style.opacity = ''; }
-    if (tr) { tr.style.transition = `transform .34s ${spring}`; tr.style.transform = ''; }
+    if (art) { art.style.transition = `transform .30s ${spring}`; art.style.transform = ''; }
+    if (info) { info.style.transition = `transform .22s ease 105ms, opacity .20s ease 105ms`; info.style.transform = ''; info.style.opacity = ''; }
+    if (tr) { tr.style.transition = `transform .30s ${spring}`; tr.style.transform = ''; }
     if (qEl) {
-      qEl.style.transition = `transform .30s ${spring}, opacity .22s ease`;
+      qEl.style.transition = `transform .28s ${spring} ${on ? '60ms' : '110ms'}, opacity .20s ease ${on ? '60ms' : '110ms'}`;
       qEl.style.transform = on ? 'translateX(-50%)' : '';
       qEl.style.opacity = '1';
     }
@@ -1568,7 +1568,7 @@ function setFocusMode(on, animate = true) {
     flipRAF = setTimeout(() => {
       [art, info, tr, qEl].forEach(el => { if (el) { el.style.transition = ''; el.style.transform = ''; el.style.transformOrigin = ''; el.style.opacity = ''; } });
       LiquidGL.resizeAll();
-    }, 360);
+    }, 420);
   });
 }
 $('#npartwrap').onclick = () => { if (!heroSwiped && matchMedia('(max-width: 859px)').matches) setFocusMode(!$('#nowshell').classList.contains('focus')); };
@@ -2080,15 +2080,16 @@ function switchTab(name, anim = 'tab') {
   else if (name === 'library') {
     re && (nav.detail || nav.cat) ? (nav.detail = nav.cat = null, showView($('#view-library'), 'pop')) : re ? $('#libscroll').scrollTo({ top: 0, behavior: 'smooth' }) : nav.detail ? showView($('#view-detail'), tr) : nav.cat ? (showView($('#view-libcat'), tr), renderCat(nav.cat)) : showView($('#view-library'), tr);
   } else if (name === 'eq') {
+    if (eqState?.profiles?.length) renderEQ();
+    else loadEQ();
     showView($('#view-eq'), tr);
     if (re) $('#view-eq .scroll').scrollTo({ top: 0, behavior: 'smooth' });
-    else if (eqState?.profiles?.length) renderEQ();
-    else tabDeferT = setTimeout(loadEQ, 160);
   } else {
+    renderSettings();
     showView($('#view-settings'), tr);
     if (re) $('#view-settings .scroll').scrollTo({ top: 0, behavior: 'smooth' });
     else {
-      tabDeferT = setTimeout(() => { renderSettings(); loadDevices(); loadAirPlay(); lazyPing(); }, 165);
+      loadDevices(); loadAirPlay(); lazyPing();
     }
   }
   syncMiniBar(); syncSidebar();
@@ -2358,12 +2359,16 @@ function heroSetup(title, sub, cap, artKey, onSub = null, mosaic = null) {
   if (onSub) { subEl.hidden = false; subEl.disabled = false; subEl.textContent = sub; subEl.onclick = onSub; $('#detailcap').textContent = cap; }
   else { subEl.hidden = true; subEl.disabled = true; subEl.onclick = null; $('#detailcap').textContent = sub ? `${sub} · ${cap}` : cap; }
 }
-function renderDetailTracks(keys, numbered) {
+function renderDetailTracks(keys, numbered, albumArtist = '') {
   detailKeys = keys;
+  const aaNorm = normStr(albumArtist);
   $('#detailbody').innerHTML = `<div class="rows flat-list ${numbered ? 'numbered' : ''}">${keys.map((k, i) => {
     const [pl, id] = splitK(k), m = lib.tracks[id];
     const left = numbered ? `<div class="num">${m?.tn || i + 1}${IC.eqbars}</div>` : `<span class="art-slot"><img loading="lazy" src="${artURL(pl, id, 96)}" alt="">${IC.eqbars}</span>`;
-    return `<div class="${numbered ? 'row noart' : 'row'}" data-key="${esc(k)}" data-tid="${esc(id)}">${left}<div class="rmeta"><div class="rt">${esc(m?.n || 'Track')}</div><div class="rs">${numbered && m ? `${esc(m.a)}${m.dn > 1 ? ' · Disc ' + m.dn : ''}` : esc(m ? `${m.a} · ${m.al}` : '')}</div></div><div class="rend">${fmtT(m?.d || 0)}</div>${MOREBTN}</div>`;
+    const subTxt = numbered && m
+      ? (aaNorm && normStr(m.a) === aaNorm ? (m.dn > 1 ? `Disc ${m.dn}` : '') : `${m.a}${m.dn > 1 ? ' · Disc ' + m.dn : ''}`)
+      : (m ? `${m.a} · ${m.al}` : '');
+    return `<div class="${numbered ? 'row noart' : 'row'}" data-key="${esc(k)}" data-tid="${esc(id)}">${left}<div class="rmeta"><div class="rt">${esc(m?.n || 'Track')}</div>${subTxt ? `<div class="rs">${esc(subTxt)}</div>` : ''}</div><div class="rend">${fmtT(m?.d || 0)}</div>${MOREBTN}</div>`;
   }).join('')}</div>`;
   markPlayingRows(true);
 }
@@ -2374,7 +2379,7 @@ function openAlbum(a, nested = false, anim = 'push') {
   heroSetup(a.al, a.aa, `${a.y ? a.y + ' · ' : ''}${plural(keys.length, 'song')} · ${keys.length === 1 ? fmtT(meta(keys[0])?.d || 0) : fmtDur(keys.reduce((s, k) => s + (meta(k)?.d || 0), 0))}`, keys[0], ar ? () => openArtist(ar, true) : null);
   detailCtx = null; $('#detailplay').onclick = () => keys.length && playKey(keys[0], keys, a.al);
   $('#detailshuffle').onclick = () => { if (!keys.length) return; const s = keys.slice().sort(() => Math.random() - .5); playKey(s[0], s, a.al); };
-  renderDetailTracks(keys, true); openDetail('album', a, nested, prevTitle, anim);
+  renderDetailTracks(keys, true, a.aa || ''); openDetail('album', a, nested, prevTitle, anim);
 }
 function openPlaylist(p, anim = 'push') {
   const prevTitle = $('#detailtitle').textContent;
@@ -2501,7 +2506,7 @@ function renderEQGraph(bands) {
   }
   const rect = svg.getBoundingClientRect();
   const W = Math.max(320, Math.round(rect.width || svg.clientWidth || 360));
-  const H = Math.max(120, Math.round(rect.height || svg.clientHeight || (W > 500 ? 156 : 124)));
+  const H = Math.max(100, Math.round(rect.height || svg.clientHeight || (W > 500 ? 132 : 104)));
   const wide = W > 500, py = wide ? 22 : 18, botPad = wide ? 26 : 24;
   const usable = H - py - botPad, mid = py + usable / 2;
   const yOf = db => py + ((12 - db) / 24) * usable;
@@ -2515,8 +2520,8 @@ function renderEQGraph(bands) {
   const gx1 = wide ? 34 : 22, gx2 = W - (wide ? 14 : 8);
   const grid = [6, 0, -6].map(g => `<line x1="${gx1}" y1="${yOf(g).toFixed(1)}" x2="${gx2}" y2="${yOf(g).toFixed(1)}" stroke="currentColor" stroke-opacity="${g === 0 ? '.18' : '.07'}" ${g === 0 ? 'stroke-dasharray="3 4"' : ''}/>`).join('');
   const labSz = wide ? 9.5 : 7, fSz = wide ? 10 : 7.2, rDot = wide ? 4 : 3.2;
-  const labs = [['+12', yOf(12) + 3], ['0', mid + 3], ['-12', yOf(-12) + 1]].map(([t, y]) => `<text x="${wide ? 10 : 5}" y="${y.toFixed(1)}" text-anchor="start" font-size="${labSz}" fill="currentColor" opacity=".46">${t}</text>`).join('');
-  const flabs = BANDS.map((b, i) => `<text x="${pts[i][0].toFixed(1)}" y="${H - (wide ? 7 : 5)}" text-anchor="middle" font-size="${fSz}" fill="currentColor" opacity=".48">${b}</text>`).join('');
+  const labs = [['+12', yOf(12) + 3], ['0', mid + 3], ['-12', yOf(-12) + 1]].map(([t, y]) => `<text x="${wide ? 10 : 5}" y="${y.toFixed(1)}" text-anchor="start" font-size="${labSz}" fill="currentColor" opacity=".64">${t}</text>`).join('');
+  const flabs = BANDS.map((b, i) => `<text x="${pts[i][0].toFixed(1)}" y="${H - (wide ? 7 : 5)}" text-anchor="middle" font-size="${fSz}" fill="currentColor" opacity=".64">${b}</text>`).join('');
   svg.innerHTML = `<defs><linearGradient id="eqa" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="var(--accent)" stop-opacity=".22"/><stop offset="50%" stop-color="var(--accent)" stop-opacity=".02"/><stop offset="100%" stop-color="var(--accent)" stop-opacity=".18"/></linearGradient></defs>${grid}${labs}${flabs}<path d="${d} L${pts[9][0].toFixed(1)} ${mid.toFixed(1)} L${pts[0][0].toFixed(1)} ${mid.toFixed(1)}Z" fill="url(#eqa)"/><path d="${d}" fill="none" stroke="var(--accent)" stroke-width="${wide ? 2.4 : 2.2}" stroke-linecap="round"/>${pts.map(([x, y]) => `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${rDot}" fill="var(--accent)" stroke="var(--surface)" stroke-width="1.6"/>`).join('')}`;
 }
 const fmtDB = v => `${v > 0 ? '+' : ''}${(+v || 0).toFixed(1)}`;
@@ -3264,7 +3269,8 @@ function hydrateBootSnapshot() {
 }
 
 function boot() {
-  $('#auth').hidden = true; $('#app').hidden = false; activeViewEl = $('#view-now'); applyAppearance(); syncMiniBar();
+  $('#auth').hidden = true; $('#app').hidden = false; activeViewEl = $('#view-now'); applyAppearance(); renderSettings(); syncMiniBar();
+  setTimeout(() => { if (!eqState?.profiles?.length) loadEQ(); }, 180);
   // Frame-1 instant hydration from localStorage + single-frame WS init (zero startup HTTP waterfall)
   hydrateBootSnapshot();
   requestAnimationFrame(() => { positionTabLens(TABS.indexOf(activeTab), false); LiquidGL.resizeAll(); });
@@ -3278,7 +3284,7 @@ if (IS_PWA()) document.documentElement.classList.add('is-pwa');
 buildChrome(); applyAppearance();
 seekGL = mountSlider($('#npseek-shell'), $('#npseek'));
 lyrSeekGL = mountSlider($('#lyrseek-shell'), $('#lyrseek'));
-volGL = mountSlider($('#npvol-shell'), $('#npvol'));
+volGL = mountSlider($('#npvol-shell'), $('#npvol'), { neutral: true });
 preampGL = mountSlider($('#eqpreamp-shell'), $('#eqpreamp'), { bipolar: true });
 crossfadeGL = mountSlider($('#crossfade-shell'), $('#crossfadesec'), { ticks: 11 });
 mountOrb($('#nppp'));
