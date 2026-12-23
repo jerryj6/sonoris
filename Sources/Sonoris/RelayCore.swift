@@ -641,6 +641,8 @@ final class RelayCore: ObservableObject {
         guard let res = await Task.detached(operation: { self.music.fetchLibrary() }).value else { return }
         tracks = res.tracks; libOrder = res.library; playlists = res.playlists
         libraryCount = res.library.count; playlistCount = res.playlists.count
+        negArtKeys.removeAll()
+        if currentArtwork == nil, snapshot.track != nil { prefetchArtwork() }
         let payload: [String: Any] = [
             "tracks": (try? JSONSerialization.jsonObject(with: JSONEncoder().encode(tracks))) ?? [:],
             "library": libOrder,
@@ -962,14 +964,26 @@ final class RelayCore: ObservableObject {
                 }
             }
             if raw == nil { raw = music.itLibraryArtwork(trackID: trackID) }
-            if raw == nil, let m = tracks[trackID], let url = await Self.fetchArtURL(artist: m.a, album: m.al, track: m.n, w: w),
-               let (d, _) = try? await URLSession.shared.data(from: url), !d.isEmpty { raw = d }
+            if raw == nil {
+                if let m = tracks[trackID],
+                   let url = await Self.fetchArtURL(artist: m.a, album: m.al, track: m.n, w: w),
+                   let (d, _) = try? await URLSession.shared.data(from: url), !d.isEmpty {
+                    raw = d
+                } else if let t = snapshot.track, t.id == trackID,
+                          let url = await Self.fetchArtURL(artist: t.artist, album: t.album, track: t.name, w: w),
+                          let (d, _) = try? await URLSession.shared.data(from: url), !d.isEmpty {
+                    raw = d
+                }
+            }
             if raw == nil, let artStr = catalogMeta["cat|\(trackID)"]?.art,
                let url = URL(string: artStr.replacingOccurrences(of: "300x300bb", with: "\(min(w, 600))x\(min(w, 600))bb")),
                let (d, _) = try? await URLSession.shared.data(from: url), !d.isEmpty { raw = d }
             if raw == nil { raw = await Task.detached { self.music.artwork(forTrackID: trackID, inPlaylist: playlist)?.0 }.value }
         }
-        guard let bytes = raw, let jpg = Self.jpegThumbnail(from: bytes, maxDim: w) else { negArtKeys.insert(cacheKey); return nil }
+        guard let bytes = raw, let jpg = Self.jpegThumbnail(from: bytes, maxDim: w) else {
+            if !tracks.isEmpty || isDemoMode { negArtKeys.insert(cacheKey) }
+            return nil
+        }
         artCache.setObject(jpg as NSData, forKey: nsKey)
         try? jpg.write(to: file, options: .atomic)
         return jpg
@@ -1038,6 +1052,7 @@ final class RelayCore: ObservableObject {
             PlaylistMeta(i: "DEMOPL02", n: "Pop Essentials", t: ["1538003843","1615585008","1146195714","697195462","1440870375"], s: false, ca: false)
         ]
         libraryCount = libOrder.count; playlistCount = playlists.count; libVer = "demo-v2"
+        musicRunning = true; automationOK = true; accessibilityOK = true
         let payload: [String: Any] = ["tracks": (try? JSONSerialization.jsonObject(with: JSONEncoder().encode(tracks))) ?? [:], "library": libOrder, "playlists": (try? JSONSerialization.jsonObject(with: JSONEncoder().encode(playlists))) ?? [], "ver": libVer]
         if let raw = try? JSONSerialization.data(withJSONObject: payload) { cachedLibRaw = raw; cachedLibGzip = Gzip.compress(raw) }
         snapshot = PlayerSnapshot(connected: true, state: .playing, position: 68, volume: 72, mute: false, shuffle: false, repeat: .off,

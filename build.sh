@@ -16,12 +16,12 @@ mkdir -p "$APP/Contents/MacOS" "$WEB_OUT"
 cp ".build/release/Sonoris" "$APP/Contents/MacOS/Sonoris"
 cp Info.plist "$APP/Contents/Info.plist"
 
+echo "→ inlining web assets"
+python3 tools/inline_web.py Web "$WEB_OUT"
+
 echo "→ generating icons"
 swift tools/make_icons.swift "$WEB_OUT" "$APP_DIR/AppIcon.iconset" assets
 iconutil -c icns "$APP_DIR/AppIcon.iconset" -o "$APP/Contents/Resources/AppIcon.icns"
-
-echo "→ inlining web assets"
-python3 tools/inline_web.py Web "$WEB_OUT"
 
 echo "→ signing"
 IDENTITY=$(security find-identity -v -p codesigning | grep -o '"[^"]*"' | head -1 | tr -d '"' || true)
