@@ -2604,6 +2604,54 @@ $('#unpairbtn').onclick = () => {
 };
 $('#installrow details')?.addEventListener('toggle', e => { if (e.target.open) setTimeout(() => e.target.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 60); });
 
+let diagTimer = 0, lastDiagJSON = '';
+async function pollDiagnostics() {
+  const det = $('#diagdetails');
+  if (!det?.open || activeTab !== 'settings') { clearInterval(diagTimer); diagTimer = 0; return; }
+  const t0 = performance.now();
+  try {
+    const [perf, dbg] = await Promise.all([api('/api/perf'), api('/api/stream-debug')]);
+    const rtt = Math.round(performance.now() - t0);
+    const cs = window.__sonorisStreamStats;
+    const ss = dbg.stats || perf.audioStream || {};
+    const fp = perf.appleScript?.['as.fastPoll'];
+    const mode = streamOn ? (cs?.mode === 'ws-pcm-lossless' ? 'Lossless PCM' : 'FLAC fMP4') : (ss.active ? 'Server active' : 'Idle (Mac)');
+    const lead = streamOn ? `${cs?.leadMs ?? 0} ms${cs?.targetMs ? ' / ' + cs.targetMs : ''}` : '—';
+    const rx = streamOn ? `${cs?.fragsRx ?? 0} pkts` : `${ss.packetsSent ?? 0} sent`;
+    const und = cs?.underruns ?? 0, drp = ss.packetsDropped ?? 0;
+    const cards = [
+      ['Stream', mode, streamOn ? 'ok' : ''],
+      ['Buffer Lead', lead, (cs?.leadMs ?? 0) > 80 ? 'ok' : ''],
+      ['Packets', rx, ''],
+      ['Underruns / Drops', `${und} / ${drp}`, (und > 0 || drp > 0) ? 'warn' : 'ok'],
+      ['API RTT', `${rtt} ms`, rtt < 100 ? 'ok' : 'warn'],
+      ['Mac Poll Avg', fp ? `${fp.avgMs.toFixed(1)} ms` : '—', ''],
+      ['Capture Gap Max', `${ss.scMaxGapMs ?? 0} ms`, (ss.scMaxGapMs ?? 0) > 45 ? 'warn' : ''],
+      ['Queue / WS', `${S.q?.ids?.length || 0} tracks · ${ws?.readyState === 1 ? 'Live' : 'Off'}`, ws?.readyState === 1 ? 'ok' : 'warn'],
+    ];
+    $('#diaggrid').innerHTML = cards.map(([k, v, cls]) => `<div class="diag-stat"><div class="diag-k">${esc(k)}</div><div class="diag-v ${cls}">${esc(v)}</div></div>`).join('');
+    const evs = (dbg.events || []).slice(-8).reverse();
+    $('#diaglog').textContent = evs.length
+      ? evs.map(e => `${new Date(e.ts).toTimeString().slice(0, 8)} [${e.src}] ${e.ev}${e.leadMs != null ? ` lead=${e.leadMs}ms` : ''}${e.underruns != null ? ` und=${e.underruns}` : ''}${e.fragsRx != null ? ` rx=${e.fragsRx}` : ''}`).join('\n')
+      : 'No stream events yet.';
+    lastDiagJSON = JSON.stringify({ rttMs: rtt, clientStream: cs, serverStats: ss, appleScript: perf.appleScript, recentEvents: evs }, null, 2);
+  } catch (e) {
+    $('#diaglog').textContent = `Telemetry error: ${e.message || e}`;
+  }
+}
+$('#diagdetails')?.addEventListener('toggle', e => {
+  clearInterval(diagTimer); diagTimer = 0;
+  if (e.target.open) {
+    pollDiagnostics();
+    diagTimer = setInterval(pollDiagnostics, 1000);
+    setTimeout(() => e.target.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 60);
+  }
+});
+$('#diagcopy')?.addEventListener('click', () => {
+  if (!lastDiagJSON) return;
+  navigator.clipboard?.writeText(lastDiagJSON).then(() => toast('Diagnostics copied')).catch(() => toast('Copy failed'));
+});
+
 const syncAutoMixUI = () => {
   const m = S.s.autoMix || 'off', sec = +S.s.crossfadeSec || 6;
   const qm = $('#qautomix');
@@ -3198,22 +3246,33 @@ function startPCMStream() {
   ctx.resume().catch(() => {});
   logStreamEvent('pcm_start', { sr: ctx.sampleRate, ios: IS_IOS(), pwa: IS_PWA() });
 
-  let nextAt = 0, pcmBufL = new Float32Array(2880), pcmBufR = new Float32Array(2880), pcmFill = 0, pcmSR = 48000;
+  let nextAt = 0, pcmBufL = new Float32Array(3840), pcmBufR = new Float32Array(3840), pcmFill = 0, pcmSR = 48000, targetLead = 0.32, needsFadeIn = false;
   const flushPCM = () => {
     if (pcmFill < 1) return;
     const frames = pcmFill; pcmFill = 0;
     const buf = ctx.createBuffer(2, frames, pcmSR);
-    buf.getChannelData(0).set(pcmBufL.subarray(0, frames));
-    buf.getChannelData(1).set(pcmBufR.subarray(0, frames));
+    const chL = buf.getChannelData(0), chR = buf.getChannelData(1);
+    chL.set(pcmBufL.subarray(0, frames));
+    chR.set(pcmBufR.subarray(0, frames));
     const now = ctx.currentTime;
-    if (nextAt < now + 0.02) {
-      if (stStats.playing) stStats.underruns++;
-      nextAt = now + 0.18;
-    } else if (nextAt - now > 0.55) {
-      nextAt = now + 0.18;
+    if (nextAt < now + 0.025) {
+      if (stStats.playing) {
+        stStats.underruns++;
+        targetLead = Math.min(0.55, targetLead + 0.06);
+        needsFadeIn = true;
+      }
+      nextAt = now + targetLead;
+    } else if (nextAt - now > 1.25) {
+      nextAt = now + targetLead;
+      needsFadeIn = true;
+    }
+    if (needsFadeIn) {
+      needsFadeIn = false;
+      const ramp = Math.min(96, frames);
+      for (let i = 0; i < ramp; i++) { const g = i / ramp; chL[i] *= g; chR[i] *= g; }
     }
     const lead = nextAt - now;
-    const rate = lead > 0.24 ? 1.004 : (lead < 0.13 ? 0.996 : 1.0);
+    const rate = lead > targetLead + 0.09 ? 1.004 : (lead < targetLead - 0.07 ? 0.996 : 1.0);
     const src = ctx.createBufferSource();
     src.buffer = buf;
     src.playbackRate.value = rate;
@@ -3221,6 +3280,7 @@ function startPCMStream() {
     src.start(nextAt);
     nextAt += (frames / pcmSR) / rate;
     stStats.leadMs = Math.round(Math.max(0, (nextAt - now) * 1000));
+    stStats.targetMs = Math.round(targetLead * 1000);
     stStats.currentTime = +now.toFixed(2);
     if (!stStats.playing) { stStats.playing = true; logStreamEvent('pcm_playing', { leadMs: stStats.leadMs }); }
   };
@@ -3244,7 +3304,7 @@ function startPCMStream() {
       pcmBufL[pcmFill] = s16[i * 2] * inv;
       pcmBufR[pcmFill] = s16[i * 2 + 1] * inv;
       pcmFill++;
-      if (pcmFill >= 2880) flushPCM();
+      if (pcmFill >= 3840) flushPCM();
     }
   };
   ws.onclose = ev => {

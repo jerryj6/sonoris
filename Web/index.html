@@ -275,6 +275,21 @@
             <div class="set-row"><div><div class="set-lab">Unpair this browser</div><div class="set-sub">Removes the saved token from this device</div></div><button type="button" class="pill-btn sm destructive" id="unpairbtn">Unpair</button></div>
             <div class="set-row set-row-col" id="installrow"><details class="install-guide"><summary><span>Install on iPhone</span><svg class="install-chev" width="16" height="16"><use href="#i-chev"/></svg></summary><ol><li>Open this page in Safari on your iPhone.</li><li>Tap Share, then Add to Home Screen.</li><li>Open Sonoris from your Home Screen and pair once.</li></ol></details></div>
           </div>
+          <div class="sechead">Diagnostics</div>
+          <div class="flat-list settings-list">
+            <div class="set-row set-row-col">
+              <details class="install-guide" id="diagdetails">
+                <summary><span>Live stream &amp; sync telemetry</span><svg class="install-chev" width="16" height="16"><use href="#i-chev"/></svg></summary>
+                <div class="diag-body">
+                  <div class="diag-grid" id="diaggrid"></div>
+                  <pre class="diag-log" id="diaglog">Waiting for telemetry…</pre>
+                  <div class="diag-actions">
+                    <button type="button" class="pill-btn sm" id="diagcopy">Copy JSON</button>
+                  </div>
+                </div>
+              </details>
+            </div>
+          </div>
         </div>
       </section>
     </main>
