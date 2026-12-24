@@ -644,7 +644,7 @@ final class RelayCore: ObservableObject {
         var nextDelay: TimeInterval = snap.state == .playing ? 2.0 : (clientCount > 0 ? 4.5 : (musicRunning ? 15.0 : 30.0))
         if let q = queue, q.active {
             if Date().timeIntervalSince(lastHandoff) >= 3.0 { reconcileQueue(snap, q: q) }
-            if q.isNativePlaylist, snap.state == .playing, let t = snap.track, t.id != lastSyncedNativePlTrackID {
+            if q.isNativePlaylist, snap.state == .playing, let t = snap.track, (t.id != lastSyncedNativePlTrackID || snap.shuffle != snapshot.shuffle) {
                 lastSyncedNativePlTrackID = t.id
                 syncNativeQueueFromMac(currentTrack: t)
             }
@@ -652,7 +652,7 @@ final class RelayCore: ObservableObject {
                 let rem = t.duration - snap.position
                 if rem > 0 && rem < 3.5 { nextDelay = 0.45 }
             }
-        } else if snap.state == .playing, let t = snap.track, t.id != lastSyncedNativePlTrackID {
+        } else if snap.state == .playing, let t = snap.track, (t.id != lastSyncedNativePlTrackID || snap.shuffle != snapshot.shuffle) {
             // Single authoritative queue: prefer Music.app's real live Continue Playing order (including shuffle & AutoPlay)
             lastSyncedNativePlTrackID = t.id
             syncNativeQueueFromMac(currentTrack: t)
@@ -899,12 +899,16 @@ final class RelayCore: ObservableObject {
         if let t = s.track {
             d["tr"] = ["id":t.id,"pl":t.playlistID,"n":t.name,"a":t.artist,"al":t.album,"aa":t.albumArtist,"g":t.genre,"d":t.duration,"tn":t.trackNumber,"dn":t.discNumber,"fav":t.favorited]
         } else { d["tr"] = NSNull() }
-        if includeQueue, let q = queue {
-            var catDict: [String: Any] = [:]
-            for k in q.ids where k.hasPrefix("cat|") {
-                if let c = catalogMeta[k] { catDict[k] = ["id":c.id,"n":c.n,"a":c.a,"al":c.al,"d":c.d,"art":c.art,"url":c.url] }
+        if includeQueue {
+            if let q = queue {
+                var catDict: [String: Any] = [:]
+                for k in q.ids where k.hasPrefix("cat|") {
+                    if let c = catalogMeta[k] { catDict[k] = ["id":c.id,"n":c.n,"a":c.a,"al":c.al,"d":c.d,"art":c.art,"url":c.url] }
+                }
+                d["q"] = ["label": q.label, "ids": q.ids, "index": q.index, "active": q.active, "cat": catDict]
+            } else {
+                d["q"] = NSNull()
             }
-            d["q"] = ["label": q.label, "ids": q.ids, "index": q.index, "active": q.active, "cat": catDict]
         }
         return (try? JSONSerialization.data(withJSONObject: d)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
     }
@@ -979,8 +983,10 @@ final class RelayCore: ObservableObject {
                 if !isDemoMode {
                     Task.detached { [music] in try? music.playPlaylist(id: pid, shuffled: true) }
                     Task { [weak self] in
-                        try? await Task.sleep(nanoseconds: 450_000_000)
-                        if let t = self?.snapshot.track { self?.syncNativeQueueFromMac(currentTrack: t) }
+                        for delayNs: UInt64 in [450_000_000, 1_150_000_000] {
+                            try? await Task.sleep(nanoseconds: delayNs)
+                            if let self, let t = self.snapshot.track { self.syncNativeQueueFromMac(currentTrack: t) }
+                        }
                     }
                 }
                 pushState(force: true, includeQueue: true)
@@ -1135,8 +1141,10 @@ final class RelayCore: ObservableObject {
             if !isDemoMode {
                 Task.detached { [music] in try? music.setShuffle(s) }
                 Task { [weak self] in
-                    try? await Task.sleep(nanoseconds: 350_000_000)
-                    if let t = self?.snapshot.track { self?.syncNativeQueueFromMac(currentTrack: t) }
+                    for delayNs: UInt64 in [350_000_000, 950_000_000] {
+                        try? await Task.sleep(nanoseconds: delayNs)
+                        if let self, let t = self.snapshot.track { self.syncNativeQueueFromMac(currentTrack: t) }
+                    }
                 }
             }
         case "repeat":
