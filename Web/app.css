@@ -644,14 +644,19 @@ dialog.lg-dialog::backdrop { background: var(--scrim); -webkit-backdrop-filter: 
 .install-chev { color: var(--sub2); transition: transform .2s; } .install-guide[open] .install-chev { transform: rotate(90deg); }
 .install-guide ol { margin: 8px 0 2px 18px; font-size: 13.5px; color: var(--sub); line-height: 1.5; display: flex; flex-direction: column; gap: 4px; }
 .diag-body { margin-top: 8px; display: flex; flex-direction: column; gap: 10px; }
+.diag-chart-wrap { background: var(--pill); border-radius: 14px; padding: 10px 10px 6px; }
+.diag-chart-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; font-weight: 600; color: var(--sub); margin-bottom: 6px; }
+.diag-legend { display: inline-flex; align-items: center; gap: 6px; font-size: 10.5px; }
+.diag-legend i { display: inline-block; width: 7px; height: 7px; border-radius: 9999px; margin-right: -2px; }
+#diagchart { width: 100%; height: 112px; display: block; color: var(--label); }
 .diag-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .diag-stat { background: var(--pill); border-radius: 12px; padding: 8px 10px; }
 .diag-k { font-size: 10.5px; font-weight: 600; color: var(--sub); text-transform: uppercase; letter-spacing: .03em; }
-.diag-v { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 13px; font-weight: 650; color: var(--label); margin-top: 2px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.diag-v { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12.5px; font-weight: 650; color: var(--label); margin-top: 2px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .diag-v.warn { color: var(--destructive); }
 .diag-v.ok { color: #10b981; }
 .diag-log { margin: 0; padding: 9px 10px; border-radius: 12px; background: var(--pill); color: var(--sub); font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 10.5px; line-height: 1.45; max-height: 140px; overflow-y: auto; white-space: pre-wrap; word-break: break-all; user-select: text; -webkit-user-select: text; }
-.diag-actions { display: flex; justify-content: flex-end; }
+.diag-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .accent-controls { display: flex; flex-direction: column; gap: 10px; margin-top: 4px; }
 .swatches { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; align-items: center; padding: 4px 2px; }
 .swatch { width: 28px; height: 28px; border-radius: 9999px; border: 0; transition: transform .14s; }

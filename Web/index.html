@@ -281,10 +281,18 @@
               <details class="install-guide" id="diagdetails">
                 <summary><span>Live stream &amp; sync telemetry</span><svg class="install-chev" width="16" height="16"><use href="#i-chev"/></svg></summary>
                 <div class="diag-body">
+                  <div class="diag-chart-wrap">
+                    <div class="diag-chart-head">
+                      <span>60s live telemetry</span>
+                      <span class="diag-legend"><i style="background:var(--accent)"></i>Lead <i style="background:#10b981"></i>RTT <i style="background:#f59e0b"></i>Pkt/s</span>
+                    </div>
+                    <svg id="diagchart" viewBox="0 0 320 112" aria-label="Live stream telemetry graph"></svg>
+                  </div>
                   <div class="diag-grid" id="diaggrid"></div>
                   <pre class="diag-log" id="diaglog">Waiting for telemetry…</pre>
                   <div class="diag-actions">
-                    <button type="button" class="pill-btn sm" id="diagcopy">Copy JSON</button>
+                    <button type="button" class="pill-btn sm" id="diagreset">Reset</button>
+                    <button type="button" class="pill-btn sm tinted" id="diagcopy">Copy JSON</button>
                   </div>
                 </div>
               </details>

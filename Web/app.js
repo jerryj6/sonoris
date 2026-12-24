@@ -2604,7 +2604,37 @@ $('#unpairbtn').onclick = () => {
 };
 $('#installrow details')?.addEventListener('toggle', e => { if (e.target.open) setTimeout(() => e.target.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 60); });
 
-let diagTimer = 0, lastDiagJSON = '';
+let diagTimer = 0, lastDiagJSON = '', diagHist = [], diagPrevRx = 0, diagPrevUnd = 0, diagPrevAt = 0;
+function renderDiagChart() {
+  const svg = $('#diagchart'); if (!svg) return;
+  const W = 320, H = 112, padL = 28, padR = 8, padT = 10, padB = 18;
+  const plotW = W - padL - padR, plotH = H - padT - padB;
+  const n = diagHist.length;
+  const maxMs = Math.max(400, ...diagHist.map(p => Math.max(p.lead, p.rtt, p.tgt || 0)));
+  const maxPps = Math.max(60, ...diagHist.map(p => p.pps));
+  const xOf = i => padL + (n <= 1 ? plotW : (i / (n - 1)) * plotW);
+  const yMs = v => padT + (1 - Math.max(0, Math.min(1, v / maxMs))) * plotH;
+  const yPps = v => padT + (1 - Math.max(0, Math.min(1, v / maxPps))) * plotH;
+  const grid = [0, 0.5, 1].map(f => {
+    const y = (padT + f * plotH).toFixed(1), val = Math.round((1 - f) * maxMs);
+    return `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="currentColor" stroke-opacity=".10"/><text x="${padL - 4}" y="${(+y + 3).toFixed(1)}" text-anchor="end" font-size="8" fill="currentColor" opacity=".55">${val}</text>`;
+  }).join('');
+  if (!n) {
+    svg.innerHTML = `${grid}<text x="${W / 2}" y="${H / 2}" text-anchor="middle" font-size="10" fill="currentColor" opacity=".45">Collecting samples…</text>`;
+    return;
+  }
+  const pathOf = fn => diagHist.map((p, i) => `${i === 0 ? 'M' : 'L'}${xOf(i).toFixed(1)} ${fn(p).toFixed(1)}`).join(' ');
+  const leadPath = pathOf(p => yMs(p.lead));
+  const leadArea = `${leadPath} L${xOf(n - 1).toFixed(1)} ${(padT + plotH).toFixed(1)} L${xOf(0).toFixed(1)} ${(padT + plotH).toFixed(1)}Z`;
+  const rttPath = pathOf(p => yMs(p.rtt));
+  const ppsPath = pathOf(p => yPps(p.pps));
+  const tgt = diagHist[n - 1]?.tgt || 0;
+  const tgtLine = tgt > 0 ? `<line x1="${padL}" y1="${yMs(tgt).toFixed(1)}" x2="${W - padR}" y2="${yMs(tgt).toFixed(1)}" stroke="var(--accent)" stroke-opacity=".42" stroke-dasharray="3 3"/>` : '';
+  const undTicks = diagHist.map((p, i) => p.undDelta > 0 ? `<line x1="${xOf(i).toFixed(1)}" y1="${padT}" x2="${xOf(i).toFixed(1)}" y2="${padT + plotH}" stroke="var(--destructive)" stroke-width="1.5" stroke-opacity=".75"/>` : '').join('');
+  const axis = `<text x="${padL}" y="${H - 4}" font-size="8" fill="currentColor" opacity=".5">-${n}s</text><text x="${W - padR}" y="${H - 4}" text-anchor="end" font-size="8" fill="currentColor" opacity=".5">now (${Math.round(maxMs)}ms scale)</text>`;
+  svg.innerHTML = `<defs><linearGradient id="dglead" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="var(--accent)" stop-opacity=".28"/><stop offset="100%" stop-color="var(--accent)" stop-opacity=".02"/></linearGradient></defs>${grid}${tgtLine}${undTicks}<path d="${leadArea}" fill="url(#dglead)"/><path d="${ppsPath}" fill="none" stroke="#f59e0b" stroke-width="1.4" stroke-opacity=".85" stroke-linejoin="round"/><path d="${rttPath}" fill="none" stroke="#10b981" stroke-width="1.6" stroke-linejoin="round"/><path d="${leadPath}" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linejoin="round"/>${axis}`;
+}
+
 async function pollDiagnostics() {
   const det = $('#diagdetails');
   if (!det?.open || activeTab !== 'settings') { clearInterval(diagTimer); diagTimer = 0; return; }
@@ -2615,26 +2645,44 @@ async function pollDiagnostics() {
     const cs = window.__sonorisStreamStats;
     const ss = dbg.stats || perf.audioStream || {};
     const fp = perf.appleScript?.['as.fastPoll'];
-    const mode = streamOn ? (cs?.mode === 'ws-pcm-lossless' ? 'Lossless PCM' : 'FLAC fMP4') : (ss.active ? 'Server active' : 'Idle (Mac)');
-    const lead = streamOn ? `${cs?.leadMs ?? 0} ms${cs?.targetMs ? ' / ' + cs.targetMs : ''}` : '—';
-    const rx = streamOn ? `${cs?.fragsRx ?? 0} pkts` : `${ss.packetsSent ?? 0} sent`;
+    const now = performance.now();
+    const curRx = streamOn ? (cs?.fragsRx ?? 0) : (ss.packetsSent ?? 0);
+    const dtS = diagPrevAt ? Math.max(0.2, (now - diagPrevAt) / 1000) : 1;
+    const pps = diagPrevAt ? Math.max(0, Math.round((curRx - diagPrevRx) / dtS)) : 0;
     const und = cs?.underruns ?? 0, drp = ss.packetsDropped ?? 0;
+    const undDelta = diagPrevAt ? Math.max(0, und - diagPrevUnd) : 0;
+    diagPrevRx = curRx; diagPrevUnd = und; diagPrevAt = now;
+
+    diagHist.push({ ts: Date.now(), lead: streamOn ? (cs?.leadMs ?? 0) : 0, tgt: streamOn ? (cs?.targetMs ?? 320) : 0, rtt, pps, undDelta });
+    if (diagHist.length > 60) diagHist.shift();
+    renderDiagChart();
+
+    const avgRtt = Math.round(diagHist.reduce((s, p) => s + p.rtt, 0) / diagHist.length);
+    const mode = streamOn ? (cs?.mode === 'ws-pcm-lossless' ? 'Lossless PCM' : 'FLAC fMP4') : (ss.active ? 'Server active' : 'Idle (Mac)');
+    const fmt = streamOn ? `${Math.round((ss.activeSampleRate || 48000) / 1000)} kHz · ${cs?.bitrateKbps || 1536} kbps` : `${Math.round((ss.activeSampleRate || 48000) / 1000)} kHz native`;
+    const lead = streamOn ? `${cs?.leadMs ?? 0} / ${cs?.targetMs ?? 320} ms` : '—';
+    const mb = ((cs?.bytesRx ?? 0) / 1048576).toFixed(2);
+    const rx = streamOn ? `${curRx} (${mb} MB)` : `${ss.packetsSent ?? 0} sent`;
     const cards = [
       ['Stream', mode, streamOn ? 'ok' : ''],
-      ['Buffer Lead', lead, (cs?.leadMs ?? 0) > 80 ? 'ok' : ''],
-      ['Packets', rx, ''],
+      ['Format', fmt, ''],
+      ['Buffer Lead / Tgt', lead, (cs?.leadMs ?? 0) > 100 ? 'ok' : ''],
+      ['Packet Rate', streamOn ? `${pps} pkt/s` : '—', pps >= 40 ? 'ok' : ''],
+      ['Packets Rx', rx, ''],
       ['Underruns / Drops', `${und} / ${drp}`, (und > 0 || drp > 0) ? 'warn' : 'ok'],
-      ['API RTT', `${rtt} ms`, rtt < 100 ? 'ok' : 'warn'],
-      ['Mac Poll Avg', fp ? `${fp.avgMs.toFixed(1)} ms` : '—', ''],
-      ['Capture Gap Max', `${ss.scMaxGapMs ?? 0} ms`, (ss.scMaxGapMs ?? 0) > 45 ? 'warn' : ''],
-      ['Queue / WS', `${S.q?.ids?.length || 0} tracks · ${ws?.readyState === 1 ? 'Live' : 'Off'}`, ws?.readyState === 1 ? 'ok' : 'warn'],
+      ['API RTT (avg)', `${rtt} ms (${avgRtt})`, rtt < 100 ? 'ok' : 'warn'],
+      ['Mac Poll (avg/last)', fp ? `${fp.avgMs.toFixed(0)} / ${fp.lastMs.toFixed(0)} ms` : '—', ''],
+      ['Capture Gap Max', `${ss.scMaxGapMs ?? 0} ms (${ss.scGapsOver45ms ?? 0})`, (ss.scMaxGapMs ?? 0) > 45 ? 'warn' : ''],
+      ['Queue / Shuffle', `${S.q?.ids?.length || 0} · ${S.s.shuffle ? 'Shuffled' : 'Order'}`, ''],
+      ['WebSocket / Clients', `${ws?.readyState === 1 ? 'Live' : 'Off'} · ${ss.clients ?? 0} audio`, ws?.readyState === 1 ? 'ok' : 'warn'],
+      ['Build / Cache', 'v1.6.5 · sw-v15', ''],
     ];
     $('#diaggrid').innerHTML = cards.map(([k, v, cls]) => `<div class="diag-stat"><div class="diag-k">${esc(k)}</div><div class="diag-v ${cls}">${esc(v)}</div></div>`).join('');
-    const evs = (dbg.events || []).slice(-8).reverse();
+    const evs = (dbg.events || []).slice(-10).reverse();
     $('#diaglog').textContent = evs.length
       ? evs.map(e => `${new Date(e.ts).toTimeString().slice(0, 8)} [${e.src}] ${e.ev}${e.leadMs != null ? ` lead=${e.leadMs}ms` : ''}${e.underruns != null ? ` und=${e.underruns}` : ''}${e.fragsRx != null ? ` rx=${e.fragsRx}` : ''}`).join('\n')
       : 'No stream events yet.';
-    lastDiagJSON = JSON.stringify({ rttMs: rtt, clientStream: cs, serverStats: ss, appleScript: perf.appleScript, recentEvents: evs }, null, 2);
+    lastDiagJSON = JSON.stringify({ rttMs: rtt, avgRttMs: avgRtt, pps, history: diagHist, clientStream: cs, serverStats: ss, appleScript: perf.appleScript, recentEvents: evs }, null, 2);
   } catch (e) {
     $('#diaglog').textContent = `Telemetry error: ${e.message || e}`;
   }
@@ -2647,6 +2695,7 @@ $('#diagdetails')?.addEventListener('toggle', e => {
     setTimeout(() => e.target.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 60);
   }
 });
+$('#diagreset')?.addEventListener('click', () => { diagHist = []; diagPrevAt = 0; renderDiagChart(); toast('Telemetry graph cleared'); });
 $('#diagcopy')?.addEventListener('click', () => {
   if (!lastDiagJSON) return;
   navigator.clipboard?.writeText(lastDiagJSON).then(() => toast('Diagnostics copied')).catch(() => toast('Copy failed'));
