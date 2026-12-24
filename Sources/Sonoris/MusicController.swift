@@ -550,40 +550,55 @@ final class MusicController: @unchecked Sendable {
     func readNativeContinuePlayingQueue() -> [(title: String, artist: String)]? {
         guard isRunning(), isAccessibilityTrusted(prompt: false), let pid = musicPID() else { return nil }
         let axApp = AXUIElementCreateApplication(pid)
-        func findQueueScroll(_ el: AXUIElement, _ d: Int) -> AXUIElement? {
-            if d > 9 { return nil }
+        func findQueueContainer(_ el: AXUIElement, _ d: Int) -> AXUIElement? {
+            if d > 10 { return nil }
             let role = (ax(el, kAXRoleAttribute) as? String) ?? ""
+            let id = (ax(el, kAXIdentifierAttribute) as? String) ?? ""
             let desc = (ax(el, kAXDescriptionAttribute) as? String) ?? ""
             let title = (ax(el, kAXTitleAttribute) as? String) ?? ""
-            if (desc.localizedCaseInsensitiveContains("Continue Playing") || desc.localizedCaseInsensitiveContains("Playing Next") || title.localizedCaseInsensitiveContains("Continue Playing")) {
-                if role == "AXScrollArea" || role == "AXTable" || role == "AXOutline" { return el }
-                for c in (ax(el, kAXChildrenAttribute) as? [AXUIElement] ?? []).prefix(12) {
-                    let r = (ax(c, kAXRoleAttribute) as? String) ?? ""
-                    if r == "AXScrollArea" || r == "AXTable" || r == "AXOutline" { return c }
+            if id == "outline" || id == "trackTable" { return nil }
+            let isQueueNamed = desc.localizedCaseInsensitiveContains("Continue Playing")
+                || desc.localizedCaseInsensitiveContains("Playing Next")
+                || title.localizedCaseInsensitiveContains("Continue Playing")
+                || id.localizedCaseInsensitiveContains("queue")
+            if isQueueNamed {
+                if role == "AXTable" || role == "AXOutline" || role == "AXList" { return el }
+                if role == "AXScrollArea" {
+                    for c in (ax(el, kAXChildrenAttribute) as? [AXUIElement] ?? []).prefix(8) {
+                        let r = (ax(c, kAXRoleAttribute) as? String) ?? ""
+                        if r == "AXTable" || r == "AXOutline" || r == "AXList" { return c }
+                    }
+                    return el
                 }
             }
-            for c in (ax(el, kAXChildrenAttribute) as? [AXUIElement] ?? []).prefix(24) {
-                if let hit = findQueueScroll(c, d + 1) { return hit }
+            for c in (ax(el, kAXChildrenAttribute) as? [AXUIElement] ?? []).prefix(28) {
+                if let hit = findQueueContainer(c, d + 1) { return hit }
             }
             return nil
         }
         func extractTexts(_ el: AXUIElement, _ d: Int, _ out: inout [String]) {
-            if d > 5 || out.count >= 3 { return }
+            if d > 6 || out.count >= 3 { return }
             let role = (ax(el, kAXRoleAttribute) as? String) ?? ""
             if role == "AXStaticText" || role == "AXTextField" {
                 if let v = (ax(el, kAXValueAttribute) as? String) ?? (ax(el, kAXTitleAttribute) as? String) {
                     let s = v.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !s.isEmpty && s != "Clear" && !s.hasPrefix("From ") { out.append(s) }
+                    if !s.isEmpty && s != "Clear" && s != "Continue Playing" && !s.hasPrefix("From ") { out.append(s) }
                 }
                 return
             }
-            for c in (ax(el, kAXChildrenAttribute) as? [AXUIElement] ?? []).prefix(10) { extractTexts(c, d + 1, &out) }
+            for c in (ax(el, kAXChildrenAttribute) as? [AXUIElement] ?? []).prefix(12) { extractTexts(c, d + 1, &out) }
         }
         for w in (ax(axApp, kAXWindowsAttribute) as? [AXUIElement] ?? []) {
-            guard let sc = findQueueScroll(w, 0) else { continue }
-            let kids = (ax(sc, kAXChildrenAttribute) as? [AXUIElement]) ?? []
+            guard let cont = findQueueContainer(w, 0) else { continue }
+            var rawKids = (ax(cont, kAXRowsAttribute) as? [AXUIElement]) ?? (ax(cont, kAXChildrenAttribute) as? [AXUIElement]) ?? []
+            if rawKids.count == 1, let only = rawKids.first {
+                let r = (ax(only, kAXRoleAttribute) as? String) ?? ""
+                if r == "AXTable" || r == "AXOutline" || r == "AXList" || r == "AXGroup" {
+                    rawKids = (ax(only, kAXRowsAttribute) as? [AXUIElement]) ?? (ax(only, kAXChildrenAttribute) as? [AXUIElement]) ?? rawKids
+                }
+            }
             var rows: [(String, String)] = []
-            for child in kids.prefix(80) {
+            for child in rawKids.prefix(80) {
                 var txts: [String] = []
                 extractTexts(child, 0, &txts)
                 if let t = txts.first, !t.isEmpty {

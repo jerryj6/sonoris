@@ -237,6 +237,20 @@ final class RelayCore: ObservableObject {
         startBonjour()
         artCache.countLimit = 180
 
+        AudioStreamer.shared.onClientCountChanged = { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if self.eqOutputTarget == .auto {
+                    if let t = self.snapshot.track, self.eqAutoEnabled {
+                        await self.runSmartAutoEQ(for: t)
+                    } else {
+                        await self.applyEQ(profileID: self.eq.preset)
+                    }
+                    let eqMsg = "{\"t\":\"eq\",\"eq\":\(self.eqJSON(includeProfiles: false))}"
+                    await self.hub.broadcast(eqMsg)
+                }
+            }
+        }
         if isDemoMode {
             loadDemoLibrary()
             Task { await server.start(core: self) }
@@ -630,6 +644,10 @@ final class RelayCore: ObservableObject {
         var nextDelay: TimeInterval = snap.state == .playing ? 2.0 : (clientCount > 0 ? 4.5 : (musicRunning ? 15.0 : 30.0))
         if let q = queue, q.active {
             if Date().timeIntervalSince(lastHandoff) >= 3.0 { reconcileQueue(snap, q: q) }
+            if q.isNativePlaylist, snap.state == .playing, let t = snap.track, t.id != lastSyncedNativePlTrackID {
+                lastSyncedNativePlTrackID = t.id
+                syncNativeQueueFromMac(currentTrack: t)
+            }
             if !q.isNativePlaylist && snap.state == .playing, let t = snap.track, snap.repeat != .one {
                 let rem = t.duration - snap.position
                 if rem > 0 && rem < 3.5 { nextDelay = 0.45 }
@@ -981,9 +999,15 @@ final class RelayCore: ObservableObject {
         optState = .playing; stateGrace = Date().addingTimeInterval(2.0)
         optPos = 0; seekGrace = Date().addingTimeInterval(1.5)
         snapshot.state = .playing; snapshot.position = 0
-        if let tr = trackFromKey(key) { snapshot.track = tr; optTrack = tr; trackGrace = Date().addingTimeInterval(4.5); prefetchLyrics(for: tr) }
+        if let tr = trackFromKey(key) { snapshot.track = tr; optTrack = tr; trackGrace = Date().addingTimeInterval(2.2); prefetchLyrics(for: tr) }
         if !fadeActiveTrackID.isEmpty { fadeActiveTrackID = ""; Task.detached { [music] in try? music.setMusicSoundVolume(100) } }
         fireHandoff(key: key)
+        if !isDemoMode && (isRealPl || finalIDs.count <= 1) {
+            Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 450_000_000)
+                if let t = self?.snapshot.track { self?.syncNativeQueueFromMac(currentTrack: t) }
+            }
+        }
         pushState(force: true, includeQueue: true)
     }
 
@@ -1108,7 +1132,13 @@ final class RelayCore: ObservableObject {
             if !isDemoMode { Task.detached { [music] in try? music.setMute(m) } }
         case "shuffle":
             let s = (value ?? 0) != 0; snapshot.shuffle = s; pushState(force: true)
-            if !isDemoMode { Task.detached { [music] in try? music.setShuffle(s) } }
+            if !isDemoMode {
+                Task.detached { [music] in try? music.setShuffle(s) }
+                Task { [weak self] in
+                    try? await Task.sleep(nanoseconds: 350_000_000)
+                    if let t = self?.snapshot.track { self?.syncNativeQueueFromMac(currentTrack: t) }
+                }
+            }
         case "repeat":
             let r: RepeatMode = value == 2 ? .all : (value == 1 ? .one : .off); snapshot.repeat = r; pushState(force: true)
             if !isDemoMode { Task.detached { [music] in try? music.setRepeat(r) } }

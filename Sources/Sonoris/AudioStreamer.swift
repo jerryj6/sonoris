@@ -44,7 +44,9 @@ final class AudioStreamer: NSObject, @unchecked Sendable, SCStreamOutput, SCStre
     private let guardQueue = DispatchQueue(label: "sonoris.muteguard", qos: .userInitiated)
     private var wavClients: [UUID: AsyncStream<Data>.Continuation] = [:]
     private var adpcmClients: [UUID: AsyncStream<Data>.Continuation] = [:]
+    private var pcmClients: [UUID: AsyncStream<Data>.Continuation] = [:]
     private var losslessClients: [UUID: AsyncStream<Data>.Continuation] = [:]
+    var onClientCountChanged: (@Sendable (Int) -> Void)?
     private var losslessEncoder = LosslessFMP4Encoder(sampleRate: 48_000)
     private var activeSampleRate: Int = 48_000
     private var stream: SCStream?
@@ -92,7 +94,12 @@ final class AudioStreamer: NSObject, @unchecked Sendable, SCStreamOutput, SCStre
         return d
     }
 
-    var activeClientCount: Int { lock.lock(); defer { lock.unlock() }; return wavClients.count + adpcmClients.count + losslessClients.count }
+    var activeClientCount: Int { lock.lock(); defer { lock.unlock() }; return wavClients.count + adpcmClients.count + pcmClients.count + losslessClients.count }
+
+    private func notifyClientCount() {
+        let count = activeClientCount
+        onClientCountChanged?(count)
+    }
 
     func logDebugEvent(_ source: String, _ event: String, extra: [String: Any] = [:]) {
         var row: [String: Any] = ["ts": Int64(Date().timeIntervalSince1970 * 1000), "src": source, "ev": event]
@@ -134,9 +141,9 @@ final class AudioStreamer: NSObject, @unchecked Sendable, SCStreamOutput, SCStre
     func stats() -> [String: Any] {
         lock.lock(); defer { lock.unlock() }
         return [
-            "active": isCapturing, "wavClients": wavClients.count, "wsClients": adpcmClients.count,
-            "losslessClients": losslessClients.count, "losslessSupported": losslessEncoder != nil,
-            "clients": wavClients.count + adpcmClients.count + losslessClients.count,
+            "active": isCapturing, "wavClients": wavClients.count, "wsClients": adpcmClients.count + pcmClients.count,
+            "losslessClients": losslessClients.count, "pcmClients": pcmClients.count, "losslessSupported": losslessEncoder != nil,
+            "clients": wavClients.count + adpcmClients.count + pcmClients.count + losslessClients.count,
             "packetsSent": packetsSent, "losslessFragsSent": losslessFragsSent,
             "packetsDropped": packetsDropped, "lastPacketIntervalMs": (lastIntervalMs * 10).rounded() / 10,
             "scGapsOver45ms": scGapsOver45ms, "scMaxGapMs": (scMaxGapMs * 10).rounded() / 10,
@@ -184,6 +191,18 @@ final class AudioStreamer: NSObject, @unchecked Sendable, SCStreamOutput, SCStre
         return 48_000
     }
 
+    func subscribePCM(demoMode: Bool) -> (id: UUID, stream: AsyncStream<Data>) {
+        let id = UUID()
+        let s = AsyncStream<Data>(bufferingPolicy: .bufferingNewest(96)) { c in
+            lock.lock(); pcmClients[id] = c; let start = !isCapturing; lock.unlock()
+            c.onTermination = { [weak self] _ in self?.unsubscribe(id) }
+            logDebugEvent("server", "sub_lossless_pcm", extra: ["demo": demoMode, "sr": 48_000])
+            notifyClientCount()
+            if start { Task { await self.startCapture(demoMode: demoMode) } }
+        }
+        return (id, s)
+    }
+
     /// Subscribes to 24-bit Stereo Bit-Exact Lossless FLAC-in-fMP4 stream at the Mac's native sample rate.
     /// Frame 0 is the raw `ftyp+moov` (`fLaC`+`dfLa`) init segment; subsequent frames are lossless `moof+mdat` fragments.
     func subscribeLossless(demoMode: Bool) -> (id: UUID, stream: AsyncStream<Data>) {
@@ -201,6 +220,7 @@ final class AudioStreamer: NSObject, @unchecked Sendable, SCStreamOutput, SCStre
             lock.unlock()
             c.onTermination = { [weak self] _ in self?.unsubscribe(id) }
             logDebugEvent("server", "sub_lossless_flac", extra: ["demo": demoMode, "sr": activeSampleRate, "initBytes": losslessEncoder?.initSegment.count ?? 0])
+            notifyClientCount()
             if start { Task { await self.startCapture(demoMode: demoMode) } }
         }
         return (id, s)
@@ -208,9 +228,10 @@ final class AudioStreamer: NSObject, @unchecked Sendable, SCStreamOutput, SCStre
 
     func unsubscribe(_ id: UUID) {
         lock.lock()
-        wavClients.removeValue(forKey: id); adpcmClients.removeValue(forKey: id); losslessClients.removeValue(forKey: id)
-        let empty = wavClients.isEmpty && adpcmClients.isEmpty && losslessClients.isEmpty
+        wavClients.removeValue(forKey: id); adpcmClients.removeValue(forKey: id); pcmClients.removeValue(forKey: id); losslessClients.removeValue(forKey: id)
+        let empty = wavClients.isEmpty && adpcmClients.isEmpty && pcmClients.isEmpty && losslessClients.isEmpty
         lock.unlock()
+        notifyClientCount()
         if empty { Task { await stopCapture() } }
     }
 
@@ -314,6 +335,27 @@ final class AudioStreamer: NSObject, @unchecked Sendable, SCStreamOutput, SCStre
         for c in targets { if case .dropped = c.yield(pkt) { lock.lock(); packetsDropped += 1; lock.unlock() } }
     }
 
+    private func emitPCM16(_ stereo: ArraySlice<Int16>) {
+        lock.lock()
+        let targets = Array(pcmClients.values)
+        guard !targets.isEmpty else { lock.unlock(); return }
+        let sNum = seq; seq &+= 1
+        let now = CFAbsoluteTimeGetCurrent()
+        if lastPacketAt > 0 { lastIntervalMs = (now - lastPacketAt) * 1000 }
+        lastPacketAt = now; packetsSent += 1
+        lock.unlock()
+        var pkt = Data(count: 8 + stereo.count * 2)
+        pkt.withUnsafeMutableBytes { raw in
+            raw.storeBytes(of: sNum.littleEndian, toByteOffset: 0, as: UInt32.self)
+            raw.storeBytes(of: UInt32(48_000).littleEndian, toByteOffset: 4, as: UInt32.self)
+            let base = stereo.startIndex
+            for i in 0..<stereo.count {
+                raw.storeBytes(of: stereo[base + i].littleEndian, toByteOffset: 8 + i * 2, as: Int16.self)
+            }
+        }
+        for c in targets { if case .dropped = c.yield(pkt) { lock.lock(); packetsDropped += 1; lock.unlock() } }
+    }
+
     private func pushPCM16(_ samples: [Int16]) {
         lock.lock()
         pcmAccum.append(contentsOf: samples)
@@ -329,8 +371,12 @@ final class AudioStreamer: NSObject, @unchecked Sendable, SCStreamOutput, SCStre
             }
             pcmAccum.removeFirst(fullCount)
         }
+        let hasADPCM = !adpcmClients.isEmpty, hasPCM = !pcmClients.isEmpty
         lock.unlock()
-        for ch in chunks { emitADPCM(ch[...]) }
+        for ch in chunks {
+            if hasPCM { emitPCM16(ch[...]) }
+            if hasADPCM { emitADPCM(ch[...]) }
+        }
     }
 
     private func startCapture(demoMode: Bool) async {
@@ -397,7 +443,7 @@ final class AudioStreamer: NSObject, @unchecked Sendable, SCStreamOutput, SCStre
             guard let self else { return }
             self.lock.lock()
             let active = self.isCapturing, idle = CFAbsoluteTimeGetCurrent() - self.lastAudioAt
-            let needWS = !self.adpcmClients.isEmpty, needWAV = !self.wavClients.isEmpty, needLossless = !self.losslessClients.isEmpty
+            let needWS = !self.adpcmClients.isEmpty, needPCM = !self.pcmClients.isEmpty, needWAV = !self.wavClients.isEmpty, needLossless = !self.losslessClients.isEmpty
             let enc = self.losslessEncoder
             if !demo && idle <= 0.12 { wasIdle = false; self.lock.unlock(); return }
             let enteringIdle = !demo && !wasIdle
@@ -426,6 +472,7 @@ final class AudioStreamer: NSObject, @unchecked Sendable, SCStreamOutput, SCStre
                     self.emitADPCM(silence16[...])
                 }
             }
+            if needPCM { self.emitPCM16(silence16[...]) }
             if needWAV { self.broadcastWAV(silence24) }
         }
         lock.lock()
@@ -437,7 +484,7 @@ final class AudioStreamer: NSObject, @unchecked Sendable, SCStreamOutput, SCStre
 
     func stopCapture(force: Bool = false) async {
         lock.lock()
-        if !force && (!wavClients.isEmpty || !adpcmClients.isEmpty || !losslessClients.isEmpty) { lock.unlock(); return }
+        if !force && (!wavClients.isEmpty || !adpcmClients.isEmpty || !pcmClients.isEmpty || !losslessClients.isEmpty) { lock.unlock(); return }
         let sc = stream; stream = nil
         let dt = demoTimer; demoTimer = nil
         let kt = keepaliveTimer; keepaliveTimer = nil
@@ -485,7 +532,7 @@ final class AudioStreamer: NSObject, @unchecked Sendable, SCStreamOutput, SCStre
         let logGap = lastSCAt > 0 && (nowSC - lastSCAt) * 1000 > 65
         let gapVal = lastSCAt > 0 ? ((nowSC - lastSCAt) * 10000).rounded() / 10 : 0
         lastSCAt = nowSC; lastAudioAt = nowSC; scSampleRate = asbd.mSampleRate
-        let needWAV = !wavClients.isEmpty, needWS = !adpcmClients.isEmpty, needLossless = !losslessClients.isEmpty
+        let needWAV = !wavClients.isEmpty, needWS = !adpcmClients.isEmpty || !pcmClients.isEmpty, needLossless = !losslessClients.isEmpty
         let enc = losslessEncoder
         lock.unlock()
         if logGap { logDebugEvent("server", "sc_gap", extra: ["gapMs": gapVal, "frames": frames, "sr": asbd.mSampleRate]) }

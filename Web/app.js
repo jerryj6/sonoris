@@ -1181,9 +1181,12 @@ let posAnchorPos = 0, posAnchorAt = performance.now();
 let activeRows = [];
 const currentPosMs = () => {
   const base = posAnchorPos + (S.s.state === 'playing' && !scrubbing ? Math.max(0, (performance.now() - posAnchorAt) / 1000) : 0);
-  // Sync visual playhead & live lyrics to the exact audio coming out of the phone when streaming
-  const streamLag = (streamOn && window.__sonorisStreamStats?.leadMs > 0) ? Math.min(2.0, window.__sonorisStreamStats.leadMs / 1000) : 0;
-  return Math.max(0, Math.min((S.tr?.d || 9999), base - streamLag)) * 1000;
+  if (streamOn) {
+    const streamLag = window.__sonorisStreamStats?.leadMs > 0 ? Math.min(2.0, window.__sonorisStreamStats.leadMs / 1000) : 0.12;
+    return Math.max(0, Math.min((S.tr?.d || 9999), base - streamLag)) * 1000;
+  }
+  const leadComp = (S.s.state === 'playing' && !scrubbing) ? 0.22 : 0;
+  return Math.max(0, Math.min((S.tr?.d || 9999), base + leadComp)) * 1000;
 };
 
 function onState(m) {
@@ -1426,24 +1429,10 @@ const toggleShuffle = () => { S.s.shuffle = !S.s.shuffle; renderPlayer(); contro
 const toggleRepeat = () => { S.s.repeat = { off: 'all', all: 'one', one: 'off' }[S.s.repeat] ?? 'off'; renderPlayer(); control('repeat', { off: 0, one: 1, all: 2 }[S.s.repeat]); };
 function skipTrack(dir) {
   if (dir < 0 && S.s.pos > 3.5) {
-    S.s.pos = 0; seekLock = Date.now() + 1200; renderSeek();
+    S.s.pos = 0; posAnchorPos = 0; posAnchorAt = performance.now(); seekLock = Date.now() + 900; renderSeek(true);
     return control('previous');
   }
-  if (S.q?.active && S.q.ids?.length > 1) {
-    const nextIdx = dir > 0
-      ? (S.q.index + 1 < S.q.ids.length ? S.q.index + 1 : (S.s.repeat === 'all' ? 0 : -1))
-      : (S.q.index > 0 ? S.q.index - 1 : -1);
-    if (nextIdx >= 0) {
-      const k = S.q.ids[nextIdx], m = meta(k);
-      if (m) {
-        const [pl, id] = splitK(k);
-        S.q.index = nextIdx;
-        S.tr = { id, pl, n: m.n, a: m.a || '', al: m.al || '', aa: m.aa || '', d: m.d || 0, g: m.g || '', fav: !!m.fav };
-        S.s.pos = 0; seekLock = Date.now() + 1400; trackLock = Date.now() + 3000;
-        lastTrackKey = k; onTrackChange(); renderPlayer(); renderQueue(true);
-      }
-    }
-  }
+  trackLock = 0; seekLock = Date.now() + 600;
   control(dir > 0 ? 'next' : 'previous');
 }
 
@@ -2080,20 +2069,16 @@ function switchTab(name, anim = 'tab') {
   else if (name === 'library') {
     re && (nav.detail || nav.cat) ? (nav.detail = nav.cat = null, showView($('#view-library'), 'pop')) : re ? $('#libscroll').scrollTo({ top: 0, behavior: 'smooth' }) : nav.detail ? showView($('#view-detail'), tr) : nav.cat ? (showView($('#view-libcat'), tr), renderCat(nav.cat)) : showView($('#view-library'), tr);
   } else if (name === 'eq') {
-    if (eqState?.profiles?.length) renderEQ();
-    else loadEQ();
     showView($('#view-eq'), tr);
     if (re) $('#view-eq .scroll').scrollTo({ top: 0, behavior: 'smooth' });
+    else requestAnimationFrame(() => { if (eqState?.profiles?.length) renderEQ(); else loadEQ(); });
   } else {
-    renderSettings();
     showView($('#view-settings'), tr);
     if (re) $('#view-settings .scroll').scrollTo({ top: 0, behavior: 'smooth' });
-    else {
-      loadDevices(); loadAirPlay(); lazyPing();
-    }
+    else requestAnimationFrame(() => { renderSettings(); loadDevices(); loadAirPlay(); lazyPing(); });
   }
   syncMiniBar(); syncSidebar();
-  setTimeout(() => LiquidGL.resizeUninit(), re ? 16 : 165);
+  requestAnimationFrame(() => LiquidGL.resizeUninit());
 }
 on($('#sidebar'), 'click', '.sb-item[data-nav]', (_, b) => { b.blur(); switchTab(b.dataset.nav); });
 on($('#sidebar'), 'click', '.sb-item[data-cat]', (_, b) => { b.blur(); activeTab = 'library'; nav.prev = null; $$('#tabbar button').forEach(x => x.classList.toggle('on', x.dataset.tab === 'library')); openCategory(b.dataset.cat); syncMiniBar(); });
@@ -2378,7 +2363,7 @@ function openAlbum(a, nested = false, anim = 'push') {
   const ar = libIdx.artistsAll.find(x => x.n.toLowerCase() === (a.aa || '').toLowerCase());
   heroSetup(a.al, a.aa, `${a.y ? a.y + ' · ' : ''}${plural(keys.length, 'song')} · ${keys.length === 1 ? fmtT(meta(keys[0])?.d || 0) : fmtDur(keys.reduce((s, k) => s + (meta(k)?.d || 0), 0))}`, keys[0], ar ? () => openArtist(ar, true) : null);
   detailCtx = null; $('#detailplay').onclick = () => keys.length && playKey(keys[0], keys, a.al);
-  $('#detailshuffle').onclick = () => { if (!keys.length) return; const s = keys.slice().sort(() => Math.random() - .5); playKey(s[0], s, a.al); };
+  $('#detailshuffle').onclick = () => { if (!keys.length) return; control('shuffle', 1); playKey(keys[0], keys, a.al); };
   renderDetailTracks(keys, true, a.aa || ''); openDetail('album', a, nested, prevTitle, anim);
 }
 function openPlaylist(p, anim = 'push') {
@@ -2869,6 +2854,7 @@ on($('#lyrlines'), 'click', '.lyr-line', (_, btn) => {
 /* ============ AirPlay & 24-bit Lossless Audio Stream + Telemetry ============ */
 const SELF_LABEL = () => /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) ? 'This phone' : 'This browser';
 let streamOn = false, streamAACWS = null, streamMS = null, streamMSURL = null, streamSB = null, streamLogTimer = 0, streamStatsTimer = 0;
+let streamCtx = null, streamGain = null, streamDest = null, streamPCMWS = null;
 let streamLogQ = [];
 let localVol = Math.max(0, Math.min(100, +(localStorage.getItem('sonoris_local_vol') ?? 100) || 100)), localMute = false;
 let streamMeta = { permissionOK: true, lossless: true }, apList = [];
@@ -2891,9 +2877,12 @@ function flushStreamLogs() {
 
 function applyLocalStreamVol() {
   const g = localMute ? 0 : Math.pow(Math.max(0, Math.min(100, localVol)) / 100, 1.5);
+  if (streamGain && streamCtx) {
+    try { streamGain.gain.setTargetAtTime(g, streamCtx.currentTime, 0.015); } catch {}
+  }
   const au = $('#liveaudio');
   if (au && streamOn) {
-    try { au.muted = !!localMute; au.volume = g; } catch {}
+    try { au.muted = !!localMute; if (!streamGain) au.volume = g; } catch {}
   }
 }
 const updateAirPlayBtn = () => {
@@ -2910,6 +2899,10 @@ const stopStream = () => {
   if (wasOn) { logStreamEvent('stop', window.__sonorisStreamStats || {}); flushStreamLogs(); }
   window.__sonorisStreamStats = null;
   if (streamAACWS) { streamAACWS.onclose = streamAACWS.onerror = streamAACWS.onmessage = null; try { streamAACWS.close(); } catch {} streamAACWS = null; }
+  if (streamPCMWS) { streamPCMWS.onclose = streamPCMWS.onerror = streamPCMWS.onmessage = null; try { streamPCMWS.close(); } catch {} streamPCMWS = null; }
+  if (streamGain) { try { streamGain.disconnect(); } catch {} streamGain = null; }
+  streamDest = null;
+  if (streamCtx) { try { streamCtx.close(); } catch {} streamCtx = null; }
   streamSB = null;
   if (streamMS) { try { if (streamMS.readyState === 'open') streamMS.endOfStream(); } catch {} streamMS = null; }
   if (streamMSURL) { try { URL.revokeObjectURL(streamMSURL); } catch {} streamMSURL = null; }
@@ -3174,13 +3167,100 @@ async function startLosslessStream() {
   return true;
 }
 
+function startPCMStream() {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  const au = $('#liveaudio');
+  if (!AC || !au) return false;
+  const stStats = {
+    mode: 'ws-pcm-lossless', fragsRx: 0, bytesRx: 0, stalls: 0, underruns: 0,
+    leadMs: 120, currentTime: 0, bitrateKbps: 1536, startedAt: Date.now(), playing: false, lossless: true,
+  };
+  streamOn = true; window.__sonorisStreamStats = stStats;
+  const ctx = new AC({ sampleRate: 48000 });
+  streamCtx = ctx;
+  const gain = ctx.createGain();
+  streamGain = gain;
+  const g = localMute ? 0 : Math.pow(Math.max(0, Math.min(100, localVol)) / 100, 1.5);
+  gain.gain.value = g;
+  if (typeof ctx.createMediaStreamDestination === 'function') {
+    const dest = ctx.createMediaStreamDestination();
+    streamDest = dest;
+    gain.connect(dest);
+    au.disableRemotePlayback = true;
+    au.loop = false;
+    au.muted = false;
+    au.srcObject = dest.stream;
+    au.play().catch(err => logStreamEvent('pcm_audio_play_err', { msg: String(err?.message || err) }));
+  } else {
+    gain.connect(ctx.destination);
+  }
+  ctx.resume().catch(() => {});
+  logStreamEvent('pcm_start', { sr: ctx.sampleRate, ios: IS_IOS(), pwa: IS_PWA() });
+
+  let nextAt = 0;
+  const wsURL = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws-audio-pcm?key=${encodeURIComponent(KEY)}`;
+  const ws = new WebSocket(wsURL);
+  ws.binaryType = 'arraybuffer';
+  streamPCMWS = ws;
+  ws.onopen = () => logStreamEvent('pcm_ws_open');
+  ws.onmessage = e => {
+    if (!streamOn || streamPCMWS !== ws || !(e.data instanceof ArrayBuffer) || e.data.byteLength < 12) return;
+    if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+    stStats.fragsRx++; stStats.bytesRx += e.data.byteLength;
+    const dv = new DataView(e.data);
+    const sr = dv.getUint32(4, true) || 48000;
+    const samples = (e.data.byteLength - 8) >> 1;
+    const frames = samples >> 1;
+    if (frames < 1) return;
+    const buf = ctx.createBuffer(2, frames, sr);
+    const chL = buf.getChannelData(0), chR = buf.getChannelData(1);
+    const s16 = new Int16Array(e.data, 8, samples);
+    const inv = 1 / 32768;
+    for (let i = 0; i < frames; i++) {
+      chL[i] = s16[i * 2] * inv;
+      chR[i] = s16[i * 2 + 1] * inv;
+    }
+    const now = ctx.currentTime;
+    if (nextAt < now + 0.015) {
+      if (stStats.playing) stStats.underruns++;
+      nextAt = now + 0.12;
+    } else if (nextAt - now > 0.48) {
+      nextAt = now + 0.14;
+    }
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.connect(gain);
+    src.start(nextAt);
+    nextAt += frames / sr;
+    stStats.leadMs = Math.round(Math.max(0, (nextAt - now) * 1000));
+    stStats.currentTime = +now.toFixed(2);
+    if (!stStats.playing) { stStats.playing = true; logStreamEvent('pcm_playing', { leadMs: stStats.leadMs }); }
+  };
+  ws.onclose = ev => {
+    logStreamEvent('pcm_ws_close', { code: ev.code, fragsRx: stStats.fragsRx });
+    if (streamOn && streamPCMWS === ws) { stopStream(); loadAirPlay(); toast('Audio stream closed'); }
+  };
+  ws.onerror = () => { logStreamEvent('pcm_ws_err'); try { ws.close(); } catch {} };
+
+  clearInterval(streamLogTimer); streamLogTimer = setInterval(flushStreamLogs, 2500);
+  clearInterval(streamStatsTimer); streamStatsTimer = setInterval(() => {
+    if (!streamOn || streamPCMWS !== ws) return;
+    logStreamEvent('stats', { fragsRx: stStats.fragsRx, leadMs: stStats.leadMs, underruns: stStats.underruns, cur: stStats.currentTime });
+  }, 5000);
+
+  updateAirPlayBtn(); renderPlayer(); renderAP(apList); updateMediaSession(S.tr);
+  toast('Streaming Lossless PCM to this device (Mac muted)');
+  return true;
+}
+
 async function toggleStream() {
   if (streamOn) { stopStream(); loadAirPlay(); return toast('Switched back to Mac'); }
   if (!streamMeta.permissionOK) { api('/api/stream', { method: 'POST', body: JSON.stringify({ requestPermission: true }) }).catch(() => {}); return toast('Allow Screen Recording on your Mac first'); }
   const MS = window.ManagedMediaSource || window.MediaSource;
-  if (!window.__sonorisForceWAVStream && MS && typeof MS.isTypeSupported === 'function' && MS.isTypeSupported('audio/mp4; codecs="flac"')) {
+  if (!IS_IOS() && !window.__sonorisForceWAVStream && MS && typeof MS.isTypeSupported === 'function' && MS.isTypeSupported('audio/mp4; codecs="flac"')) {
     if (await startLosslessStream()) return;
   }
+  if (startPCMStream()) return;
   // 24-bit Uncompressed Lossless WAV fallback (never lossy!)
   const au = $('#liveaudio');
   if (au) {
