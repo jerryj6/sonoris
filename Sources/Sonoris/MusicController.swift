@@ -422,7 +422,10 @@ final class MusicController: @unchecked Sendable {
                 set cp to current playlist
                 set pn to name of cp
                 set pid to persistent ID of cp
-                if pn is "Library" or pn is "Music" then return ""
+                if pn is "Library" or pn is "Music" then
+                    set pid to "library"
+                    set pn to "Library"
+                end if
                 set tids to persistent ID of tracks of cp
                 set dat to current application's NSJSONSerialization's dataWithJSONObject:{pn, pid, tids} options:0 |error|:(missing value)
                 return (current application's NSString's alloc()'s initWithData:dat encoding:(current application's NSUTF8StringEncoding)) as text

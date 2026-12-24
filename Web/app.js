@@ -377,6 +377,7 @@ const LiquidGL = (() => {
   };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', armGL, { once: true });
   else armGL();
+  setTimeout(() => { for (const k of ['slider', 'eqdeck', 'switch', 'seg', 'orb']) getProgram(k); }, 650);
 
   // Second-order damped spring solver (SwiftUI interactive spring feel)
   function stepSpring(st, target, stiffness = 420, damping = 28, dt = 1 / 60) {
@@ -3197,7 +3198,32 @@ function startPCMStream() {
   ctx.resume().catch(() => {});
   logStreamEvent('pcm_start', { sr: ctx.sampleRate, ios: IS_IOS(), pwa: IS_PWA() });
 
-  let nextAt = 0;
+  let nextAt = 0, pcmBufL = new Float32Array(2880), pcmBufR = new Float32Array(2880), pcmFill = 0, pcmSR = 48000;
+  const flushPCM = () => {
+    if (pcmFill < 1) return;
+    const frames = pcmFill; pcmFill = 0;
+    const buf = ctx.createBuffer(2, frames, pcmSR);
+    buf.getChannelData(0).set(pcmBufL.subarray(0, frames));
+    buf.getChannelData(1).set(pcmBufR.subarray(0, frames));
+    const now = ctx.currentTime;
+    if (nextAt < now + 0.02) {
+      if (stStats.playing) stStats.underruns++;
+      nextAt = now + 0.18;
+    } else if (nextAt - now > 0.55) {
+      nextAt = now + 0.18;
+    }
+    const lead = nextAt - now;
+    const rate = lead > 0.24 ? 1.004 : (lead < 0.13 ? 0.996 : 1.0);
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.playbackRate.value = rate;
+    src.connect(gain);
+    src.start(nextAt);
+    nextAt += (frames / pcmSR) / rate;
+    stStats.leadMs = Math.round(Math.max(0, (nextAt - now) * 1000));
+    stStats.currentTime = +now.toFixed(2);
+    if (!stStats.playing) { stStats.playing = true; logStreamEvent('pcm_playing', { leadMs: stStats.leadMs }); }
+  };
   const wsURL = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws-audio-pcm?key=${encodeURIComponent(KEY)}`;
   const ws = new WebSocket(wsURL);
   ws.binaryType = 'arraybuffer';
@@ -3208,33 +3234,18 @@ function startPCMStream() {
     if (ctx.state === 'suspended') ctx.resume().catch(() => {});
     stStats.fragsRx++; stStats.bytesRx += e.data.byteLength;
     const dv = new DataView(e.data);
-    const sr = dv.getUint32(4, true) || 48000;
+    pcmSR = dv.getUint32(4, true) || 48000;
     const samples = (e.data.byteLength - 8) >> 1;
     const frames = samples >> 1;
     if (frames < 1) return;
-    const buf = ctx.createBuffer(2, frames, sr);
-    const chL = buf.getChannelData(0), chR = buf.getChannelData(1);
     const s16 = new Int16Array(e.data, 8, samples);
     const inv = 1 / 32768;
     for (let i = 0; i < frames; i++) {
-      chL[i] = s16[i * 2] * inv;
-      chR[i] = s16[i * 2 + 1] * inv;
+      pcmBufL[pcmFill] = s16[i * 2] * inv;
+      pcmBufR[pcmFill] = s16[i * 2 + 1] * inv;
+      pcmFill++;
+      if (pcmFill >= 2880) flushPCM();
     }
-    const now = ctx.currentTime;
-    if (nextAt < now + 0.015) {
-      if (stStats.playing) stStats.underruns++;
-      nextAt = now + 0.12;
-    } else if (nextAt - now > 0.48) {
-      nextAt = now + 0.14;
-    }
-    const src = ctx.createBufferSource();
-    src.buffer = buf;
-    src.connect(gain);
-    src.start(nextAt);
-    nextAt += frames / sr;
-    stStats.leadMs = Math.round(Math.max(0, (nextAt - now) * 1000));
-    stStats.currentTime = +now.toFixed(2);
-    if (!stStats.playing) { stStats.playing = true; logStreamEvent('pcm_playing', { leadMs: stStats.leadMs }); }
   };
   ws.onclose = ev => {
     logStreamEvent('pcm_ws_close', { code: ev.code, fragsRx: stStats.fragsRx });
