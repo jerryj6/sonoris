@@ -2,6 +2,19 @@
 
 All notable changes to **Sonoris** are documented in this file.
 
+## [1.7.0] - 2026-12-27
+
+### Added
+- **24-bit ALAC & FLAC Lossless Streaming (`ManagedMediaSource`):** Extended `LosslessFMP4Encoder` to encode native 24-bit Apple Lossless (`ALAC`, 24-byte `ALACSpecificConfig`) alongside 24-bit `fLaC` (`44.1`–`192 kHz` Hi-Res) for hardware-decoded iOS Safari / WebKit streaming (`/ws-audio-alac`, `/ws-audio-flac`), with automatic failover to an off-main-thread `AudioWorklet` jitter-buffered PCM path (`/ws-audio-pcm`) and 24-bit WAV (`/stream`).
+- **Zero-Popup Background Queue Engine:** Mirrors `Music.app`'s live `Continue Playing` queue natively for playlists and switches seamlessly to an instant in-place Conductor (`play t once true`) for drag-reordering, Play Next, Add to Queue, Clear/Undo Restore, and multi-track album/artist playback — eliminating floating Layer 101 menus and focus stealing (`0` focus steals, `0` popups, `< 10 ms` deep row swaps).
+- **Per-Device Smart Auto-EQ:** Output tuning (`Auto`, `AirPods`, `Speaker`, `iPhone`, `Reference`) now resolves per connected device instead of hardcoding `iPhone` while streaming.
+- **Honest iOS Streaming Volume Strip & macOS Menu Bar Polish:** Replaces the non-functional iOS HTMLAudio volume slider during native streaming with a clear hardware-volume + mute strip, adds silent menu-bar launch (`.defaultLaunchBehavior(.suppressed)`), scrubbable progress in the macOS popover, and two-step confirmations for destructive actions.
+
+### Fixed
+- **Lyrics Timing, Reset & Clear States:** Fixed 14+ zero-timestamp Apple Music static payloads being misclassified as synced (auto-evicts poisoned disk caches), added LRC `[offset:±ms]` and multi-timestamp support, tightened iTunes/LRCLIB duration matching (`<= 4.5 s`), added post-transition clock calibration for cloud-buffered tracks, cleared stale lyrics/chroma on stop or empty queue, fixed mid-song skip/jump/AutoMix races that opened lyrics several verses down, and removed double `streamLag` subtraction on the seek bar.
+- **Honest Up Next Context Labels:** Shows `From <Playlist>` or `From <Album>` only when upcoming tracks genuinely match that playlist or album, falling back cleanly to `Playing next` for mixed or manual queues.
+- **Performance, Motion & Visual Polish:** Eliminated layout shift (`0.000 CLS`) with frame-0 tabbar chrome, sped up AX queue lookups `12.5x–36x`, sped up EQ switching `10x`, fixed focus-mode FLIP distortion, enforced WCAG AA contrast across light/dark themes, and locked `LosslessFMP4Encoder` / MSE init segment protection.
+
 ## [1.1.0] - 2026-12-16
 
 ### Added

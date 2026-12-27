@@ -41,12 +41,12 @@ Sonoris runs in your macOS menu bar and serves a web remote on port `7777` over 
 
 | Area | Features |
 | --- | --- |
-| **Now & queue** | Player controls, single authoritative Mac Up next queue, drag-to-reorder, swipe actions, and tap artwork to focus the cover. |
-| **Live lyrics** | Syllable- and line-synced lyrics with instrumental interlude dots, tap-to-seek, static fallback, and side-by-side desktop mode. |
+| **Now & queue** | Player controls, native Mac `Continue Playing` mirror + zero-popup in-place drag reorder, swipe actions, honest `From` / `Playing next` context, and tap artwork to focus the cover. |
+| **Live lyrics** | Syllable- and line-synced lyrics with WS-clock calibration, LRC `[offset:]` support, instrumental interlude dots, tap-to-seek, static fallback, and side-by-side desktop mode. |
 | **Library & search** | Inline search across Apple Music catalog and your library, custom playlist covers, Favorites, album and artist views, and `Library` vs `All + playlists` scope. |
-| **Equalizer** | Master switch, 42 ten-band EQ profiles, Smart Auto-EQ per track, and output tuning for AirPods, Mac speakers, and iPhone speaker. |
-| **Outputs & streaming** | Switch between Mac speakers, AirPlay, and Bluetooth, or stream 24-bit lossless FLAC audio from your Mac to your phone. |
-| **Mac host** | Native macOS 26 Liquid Glass menu bar popover and setup window that syncs live with your PWA theme and accent color. |
+| **Equalizer** | Master switch, 42 ten-band EQ profiles, Smart Auto-EQ per track, and per-device output tuning for AirPods, Mac speakers, iPhone speaker, and Reference. |
+| **Outputs & streaming** | Switch between Mac speakers, AirPlay, and Bluetooth, or stream bit-exact 24-bit Lossless ALAC / FLAC audio (`44.1`–`192 kHz`) from your Mac to your phone. |
+| **Mac host** | Silent-launch macOS 26 Liquid Glass menu bar popover (with live scrubbable progress) and setup window that syncs with your PWA theme and accent color. |
 
 ## Permissions
 
@@ -90,18 +90,18 @@ See [`docs/DEPLOY.md`](docs/DEPLOY.md) for signing, Tailscale HTTPS, and release
 flowchart LR
   subgraph client ["Phone / iPad / Desktop"]
     ui["Web remote (Now, Lyrics, Library, EQ, Settings)"]
-    audio["24-bit Lossless FLAC fMP4 player"]
+    audio["24-bit Lossless ALAC / FLAC fMP4 player"]
   end
   subgraph mac ["Sonoris macOS host (:7777)"]
     srv["Server (FlyingFox HTTP + WS)"]
-    core["RelayCore (state + Auto-EQ)"]
-    mc["MusicController (ITLibrary + CoreAudio + AX)"]
-    sc["AudioStreamer (ScreenCaptureKit + FLAC)"]
+    core["RelayCore (state, queue conductor, Auto-EQ)"]
+    mc["MusicController (ITLibrary, CoreAudio, AX)"]
+    sc["AudioStreamer (ScreenCaptureKit, ALAC / FLAC)"]
   end
   music["Apple Music"]
   ui -->|"WS cmd / HTTP gzip"| srv
   srv -->|"state deltas"| ui
-  sc -->|"24-bit FLAC fMP4"| audio
+  sc -->|"24-bit ALAC / FLAC fMP4"| audio
   srv <--> core
   core <--> mc
   mc <--> music
@@ -112,21 +112,22 @@ flowchart LR
 | --- | --- | --- |
 | `SonorisCore` | 42 EQ profiles, output-target curves, and genre matching engine | [`Sources/SonorisCore/EQProfiles.swift`](Sources/SonorisCore/EQProfiles.swift) |
 | `SonorisApp` | Menu bar app, setup window, and device controls | [`Sources/Sonoris/SonorisApp.swift`](Sources/Sonoris/SonorisApp.swift) |
-| `RelayCore` | Playback state, queue, discovery, artwork cache, and demo data | [`Sources/Sonoris/RelayCore.swift`](Sources/Sonoris/RelayCore.swift) |
-| `MusicController` | `ITLibrary` indexing, CoreAudio volume/outputs, AX actions, and EQ writes | [`Sources/Sonoris/MusicController.swift`](Sources/Sonoris/MusicController.swift) |
-| `AudioStreamer` | `ScreenCaptureKit` capture to 24-bit Lossless FLAC fMP4 and 24-bit WAV | [`Sources/Sonoris/AudioStreamer.swift`](Sources/Sonoris/AudioStreamer.swift) |
-| `LyricsService` | Parallel syllable/line lyrics fetch, prefetch queue, and AX fallback | [`Sources/Sonoris/LyricsService.swift`](Sources/Sonoris/LyricsService.swift) |
+| `RelayCore` | Playback state, native queue mirror & zero-popup conductor, discovery, artwork cache, and demo fixtures | [`Sources/Sonoris/RelayCore.swift`](Sources/Sonoris/RelayCore.swift) |
+| `MusicController` | `ITLibrary` indexing, CoreAudio volume/outputs, background AX actions, and EQ writes | [`Sources/Sonoris/MusicController.swift`](Sources/Sonoris/MusicController.swift) |
+| `AudioStreamer` | `ScreenCaptureKit` capture to 24-bit ALAC/FLAC fMP4, AudioWorklet PCM, and 24-bit WAV | [`Sources/Sonoris/AudioStreamer.swift`](Sources/Sonoris/AudioStreamer.swift) |
+| `LosslessFMP4Streamer` | Native `AudioToolbox` 24-bit ALAC and FLAC ISO BMFF fMP4 encoder | [`Sources/Sonoris/LosslessFMP4Streamer.swift`](Sources/Sonoris/LosslessFMP4Streamer.swift) |
+| `LyricsService` | Parallel syllable/line lyrics fetch, duration/offset matching, prefetch queue, and AX fallback | [`Sources/Sonoris/LyricsService.swift`](Sources/Sonoris/LyricsService.swift) |
 | `Server` | HTTP and WebSocket server with shared command dispatch and gzip caching | [`Sources/Sonoris/Server.swift`](Sources/Sonoris/Server.swift) |
 | `Web` | Remote UI (`index.html`, `app.css`, `app.js`, `sw.js`) | [`Web/`](Web/) |
-| `tools` | Icon generator and web asset inliner | [`tools/`](tools/) |
+| `tools` | Icon generator, EQ DSP verifier, and web asset inliner | [`tools/`](tools/) |
 
 ## Smart Auto-EQ
 
-`SmartEQEngine` picks one of 42 ten-band EQ profiles (`32 Hz` to `16 kHz`) when the track changes. It scores local genre tags, title and album cues, cached iTunes genre lookups, and artist defaults, then composites the curve for your active output (`AirPods`, `Speaker`, or `iPhone`) with safe zero-clipping preamp headroom. Changes write to `Music.app`'s `Manual` EQ preset silently.
+`SmartEQEngine` picks one of 42 ten-band EQ profiles (`32 Hz` to `16 kHz`) when the track changes. It scores local genre tags, title and album cues, cached iTunes genre lookups, and artist defaults, then composites the curve for each device's output target (`AirPods`, `Speaker`, `iPhone`, or `Reference`) with safe zero-clipping preamp headroom. Changes write to `Music.app`'s `Manual` EQ preset silently.
 
 ## Audio streaming
 
-Choose **This phone** under Playback output to route Mac audio to your phone over `/ws-audio-lossless`. The server captures audio with `ScreenCaptureKit` at your Mac's native sample rate (`48`–`192 kHz`), mutes your Mac speakers, and encodes bit-exact 24-bit Lossless FLAC inside fragmented MP4 (`fMP4`) via Apple `AudioToolbox`. iOS Safari plays it through `ManagedMediaSource` so audio continues seamlessly on the Lock Screen. Uncompressed 24-bit WAV is available as a fallback at `/stream`.
+Choose **This phone** under Playback output to route Mac audio to your phone. The server captures audio with `ScreenCaptureKit` at your Mac's native sample rate (`44.1`–`192 kHz`), locks your Mac speakers muted while streaming, and encodes bit-exact **24-bit ALAC** (`/ws-audio-alac`) and **24-bit FLAC** (`/ws-audio-flac`) inside fragmented MP4 (`fMP4`) via Apple `AudioToolbox`. iOS Safari plays ALAC/FLAC off the main thread through `ManagedMediaSource` for native buffering and Lock Screen continuity, with automatic lossless failover to an `AudioWorklet` PCM jitter buffer (`/ws-audio-pcm`) and 24-bit WAV (`/stream`).
 
 ## API
 
@@ -152,8 +153,10 @@ All routes except `POST /api/pair` require `?key=<token>` or `X-Sonoris-Key` and
 | `GET /api/perf` | AppleScript timing and audio stream telemetry |
 | `GET /api/devices` | List paired devices (`rename` and `remove` via POST) |
 | `GET /art?pl=&id=&w=` | Cached JPEG artwork (`max-age=31536000, immutable`) |
-| `WS /ws` | Live state deltas, commands, theme sync, and `hello.libVer` |
-| `WS /ws-audio-lossless` | Binary 24-bit bit-exact Lossless FLAC fMP4 stream |
+| `WS /ws` | Live state deltas, commands, clock ping/pong, theme sync, and `hello.libVer` |
+| `WS /ws-audio-alac` | Binary 24-bit bit-exact Apple Lossless (ALAC) fMP4 stream (`44.1`–`192 kHz`) |
+| `WS /ws-audio-flac` | Binary 24-bit bit-exact Lossless FLAC fMP4 stream (also aliased at `/ws-audio-lossless`) |
+| `WS /ws-audio-pcm` | Uncompressed lossless PCM stream for `AudioWorklet` jitter-buffer fallback |
 | `GET /stream` | Live 24-bit uncompressed WAV fallback stream |
 
 ## License
