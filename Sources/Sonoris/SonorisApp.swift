@@ -107,7 +107,7 @@ struct SonorisApp: App {
             MainWindow(core: core, ui: ui)
         }
         .windowResizability(.contentSize)
-        .defaultLaunchBehavior(.presented)
+        .defaultLaunchBehavior(.suppressed)
     }
 }
 

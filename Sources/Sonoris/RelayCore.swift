@@ -1076,12 +1076,14 @@ final class RelayCore: ObservableObject {
                     if finalIDs.count <= 40 {
                         usleep(350_000)
                         guard op.isCurrent(myGen) else { return }
-                        _ = music.clearNativeQueue()
-                        for k in orderedRest {
-                            guard op.isCurrent(myGen) else { return }
-                            let parts = k.split(separator: "|", maxSplits: 1)
-                            let (rpl, rid) = parts.count == 2 ? (String(parts[0]), String(parts[1])) : ("library", k)
-                            _ = music.insertLibraryTrackIntoNativeQueue(id: rid, inPlaylist: rpl, playNext: false)
+                        music.performBackgroundBatch {
+                            _ = music.clearNativeQueue()
+                            for k in orderedRest {
+                                guard op.isCurrent(myGen) else { return }
+                                let parts = k.split(separator: "|", maxSplits: 1)
+                                let (rpl, rid) = parts.count == 2 ? (String(parts[0]), String(parts[1])) : ("library", k)
+                                _ = music.insertLibraryTrackIntoNativeQueue(id: rid, inPlaylist: rpl, playNext: false)
+                            }
                         }
                     }
                 }.value
@@ -1109,12 +1111,14 @@ final class RelayCore: ObservableObject {
                 if !remainingAlbumTracks.isEmpty {
                     usleep(350_000)
                     guard op.isCurrent(myGen) else { return }
-                    _ = music.clearNativeQueue()
-                    for k in remainingAlbumTracks {
-                        guard op.isCurrent(myGen) else { return }
-                        let parts = k.split(separator: "|", maxSplits: 1)
-                        let (rpl, rid) = parts.count == 2 ? (String(parts[0]), String(parts[1])) : ("library", k)
-                        _ = music.insertLibraryTrackIntoNativeQueue(id: rid, inPlaylist: rpl, playNext: false)
+                    music.performBackgroundBatch {
+                        _ = music.clearNativeQueue()
+                        for k in remainingAlbumTracks {
+                            guard op.isCurrent(myGen) else { return }
+                            let parts = k.split(separator: "|", maxSplits: 1)
+                            let (rpl, rid) = parts.count == 2 ? (String(parts[0]), String(parts[1])) : ("library", k)
+                            _ = music.insertLibraryTrackIntoNativeQueue(id: rid, inPlaylist: rpl, playNext: false)
+                        }
                     }
                 }
             }.value
@@ -1283,12 +1287,14 @@ final class RelayCore: ObservableObject {
             guard let self else { return }
             await Task.detached { [music = self.music, op = self.queueOp] in
                 music.ensureRunning()
-                for k in toAppend {
-                    guard op.isCurrent(myGen) else { return }
-                    if k.hasPrefix("cat|") { continue }
-                    let parts = k.split(separator: "|", maxSplits: 1)
-                    let (pl, id) = parts.count == 2 ? (String(parts[0]), String(parts[1])) : ("library", k)
-                    _ = music.insertLibraryTrackIntoNativeQueue(id: id, inPlaylist: pl, playNext: false)
+                music.performBackgroundBatch {
+                    for k in toAppend {
+                        guard op.isCurrent(myGen) else { return }
+                        if k.hasPrefix("cat|") { continue }
+                        let parts = k.split(separator: "|", maxSplits: 1)
+                        let (pl, id) = parts.count == 2 ? (String(parts[0]), String(parts[1])) : ("library", k)
+                        _ = music.insertLibraryTrackIntoNativeQueue(id: id, inPlaylist: pl, playNext: false)
+                    }
                 }
             }.value
             guard self.queueOp.isCurrent(myGen) else { return }
