@@ -1933,7 +1933,7 @@ on($('#npqueue'), 'click', '.qrow-rm', (e, b) => {
   e.stopPropagation();
   const w = b.closest('.qrow-wrap'); if (!w || !S.q?.ids) return;
   const qi = +w.dataset.qidx, k = w.dataset.key, cid = w.dataset.cid || undefined;
-  qLock = Date.now() + 700;
+  qLock = Date.now() + 1000;
   w.classList.add('removing'); w.style.height = `${w.offsetHeight}px`; w.style.opacity = '0';
   requestAnimationFrame(() => { w.style.height = '0px'; });
   S.q.ids.splice(qi, 1); if (S.q.cids) S.q.cids.splice(qi, 1);
@@ -1963,8 +1963,9 @@ on($('#npqueue'), 'click', '.qrow', (e, r) => {
   playKey(k, S.q ? S.q.ids : [k], S.q?.label || '');
 });
 
-// Vertical live-shifting FLIP drag via grip
+// Vertical live-shifting FLIP drag via grip (single-pointer lock, iOS Safari touchmove guard, Escape cancel)
 $('#npqueue').addEventListener('pointerdown', e => {
+  if (qDrag || (e.pointerType === 'mouse' && e.button !== 0)) return;
   const grip = e.target.closest('.grip'); if (!grip) return;
   e.preventDefault(); e.stopPropagation();
   const list = $('#npqueue'), wrap = grip.closest('.qrow-wrap'); if (!wrap) return;
@@ -1972,10 +1973,15 @@ $('#npqueue').addEventListener('pointerdown', e => {
   const fromPos = wraps.indexOf(wrap);
   const fromIdx = +wrap.dataset.qidx;
   const rowH = wrap.getBoundingClientRect().height || 58;
-  const sy = e.clientY;
-  let toPos = fromPos;
-  qDrag = true; list.style.overflowY = 'hidden'; wrap.classList.add('dragging');
-  try { grip.setPointerCapture(e.pointerId); } catch {}
+  const pid = e.pointerId, sy = e.clientY;
+  let toPos = fromPos, finished = false;
+  qDrag = true; list.style.overflowY = 'hidden';
+  document.body.classList.add('q-dragging');
+  wrap.classList.add('dragging');
+  try { grip.setPointerCapture(pid); } catch {}
+
+  const blockTouch = ev => { if (ev.cancelable) ev.preventDefault(); };
+  document.addEventListener('touchmove', blockTouch, { passive: false });
 
   const applyShifts = () => {
     wraps.forEach((w, i) => {
@@ -1988,23 +1994,33 @@ $('#npqueue').addEventListener('pointerdown', e => {
     });
   };
   const mv = ev => {
+    if (ev.pointerId !== pid) return;
     const dy = ev.clientY - sy;
     wrap.querySelector('.qrow').style.setProperty('--dy', `${dy}px`);
     const next = Math.max(0, Math.min(wraps.length - 1, fromPos + Math.round(dy / rowH)));
     if (next !== toPos) { toPos = next; applyShifts(); }
   };
-  const up = () => {
-    removeEventListener('pointermove', mv); removeEventListener('pointerup', up); removeEventListener('pointercancel', up);
+  const finish = commit => {
+    if (finished) return;
+    finished = true;
+    removeEventListener('pointermove', mv);
+    removeEventListener('pointerup', onUp);
+    removeEventListener('pointercancel', onCancel);
+    removeEventListener('keydown', onKey);
+    grip.removeEventListener('lostpointercapture', onCancel);
+    document.removeEventListener('touchmove', blockTouch);
     qDrag = false; list.style.overflowY = '';
+    document.body.classList.remove('q-dragging');
     wrap.classList.remove('dragging');
     wraps.forEach(w => { const r = w.querySelector('.qrow'); r.style.removeProperty('--dy'); r.style.removeProperty('--shift'); });
-    if (toPos !== fromPos && S.q?.ids) {
+    try { if (grip.hasPointerCapture(pid)) grip.releasePointerCapture(pid); } catch {}
+    if (commit && toPos !== fromPos && S.q?.ids) {
       qSuppressClick = true; setTimeout(() => { qSuppressClick = false; }, 120);
       const dest = Math.max(0, Math.min(S.q.ids.length - 1, fromIdx + (toPos - fromPos)));
       const cid = S.q.cids?.[fromIdx];
       const [moved] = S.q.ids.splice(fromIdx, 1);
       if (moved !== undefined) {
-        qLock = Date.now() + 700;
+        qLock = Date.now() + 900;
         S.q.ids.splice(dest, 0, moved);
         if (S.q.cids) { const [mc] = S.q.cids.splice(fromIdx, 1); if (mc !== undefined) S.q.cids.splice(dest, 0, mc); }
         renderQueue(true);
@@ -2012,7 +2028,14 @@ $('#npqueue').addEventListener('pointerdown', e => {
       }
     }
   };
-  addEventListener('pointermove', mv); addEventListener('pointerup', up); addEventListener('pointercancel', up);
+  const onUp = ev => { if (ev.pointerId === pid) finish(true); };
+  const onCancel = ev => { if (ev.pointerId === undefined || ev.pointerId === pid) finish(false); };
+  const onKey = ev => { if (ev.key === 'Escape') { ev.preventDefault(); finish(false); } };
+  addEventListener('pointermove', mv);
+  addEventListener('pointerup', onUp);
+  addEventListener('pointercancel', onCancel);
+  addEventListener('keydown', onKey);
+  grip.addEventListener('lostpointercapture', onCancel);
 });
 
 // Horizontal swipe on queue rows (touch + mouse): left = remove, right = move to Play next
@@ -2042,7 +2065,7 @@ $('#npqueue').addEventListener('pointerdown', e => {
     if (ax !== 'h' || !S.q?.ids) return;
     qSuppressClick = true; setTimeout(() => { qSuppressClick = false; }, 160);
     if (d < -72) {
-      qLock = Date.now() + 700;
+      qLock = Date.now() + 1000;
       w.classList.add('removing'); w.style.height = `${w.offsetHeight}px`; w.style.opacity = '0';
       requestAnimationFrame(() => { w.style.height = '0px'; });
       S.q.ids.splice(qi, 1); if (S.q.cids) S.q.cids.splice(qi, 1);
@@ -2050,7 +2073,7 @@ $('#npqueue').addEventListener('pointerdown', e => {
       setTimeout(() => renderQueue(true), 220);
       toast('Removed from Up next');
     } else if (d > 72 && qi > S.q.index + 1) {
-      qLock = Date.now() + 700;
+      qLock = Date.now() + 900;
       const to = S.q.index + 1;
       const [m] = S.q.ids.splice(qi, 1);
       if (m !== undefined) {

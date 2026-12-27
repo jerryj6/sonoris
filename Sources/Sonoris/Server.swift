@@ -268,9 +268,27 @@ final class RelayServer: @unchecked Sendable {
             return jsonRes((try? JSONSerialization.data(withJSONObject: d)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}", req: req)
         case "/api/perf":
             let axOK = MusicController.shared.isAccessibilityTrusted(prompt: false)
-            let perm: [String: Any] = ["accessibilityOK": axOK, "automationOK": await core.automationOK, "musicRunning": await core.musicRunning]
+            let perm: [String: Any] = [
+                "accessibilityOK": axOK,
+                "automationOK": await core.automationOK,
+                "musicRunning": await core.musicRunning,
+                "dacpPaired": DACPClient.shared.isPaired,
+                "dacpConnected": DACPClient.shared.isConnected
+            ]
             let d: [String: Any] = ["appleScript": PerfMetrics.shared.snapshotDict(), "audioStream": AudioStreamer.shared.stats(), "permissions": perm]
             return jsonRes((try? JSONSerialization.data(withJSONObject: d)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}", req: req)
+        case "/api/dacp/status":
+            let pin = await core.dacpPairingPIN
+            var d: [String: Any] = ["paired": DACPClient.shared.isPaired, "connected": DACPClient.shared.isConnected]
+            if let pin { d["pin"] = pin }
+            return jsonRes((try? JSONSerialization.data(withJSONObject: d)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}", req: req)
+        case "/api/dacp/pair":
+            await core.startDACPPairing()
+            let pin = await core.dacpPairingPIN ?? ""
+            return jsonRes("{\"ok\":\(!pin.isEmpty ? "true" : "false"),\"pin\":\"\(pin)\"}")
+        case "/api/dacp/unpair":
+            await core.unpairDACP()
+            return jsonRes("{\"ok\":true}")
         case "/stream":
             let sub = AudioStreamer.shared.subscribe(demoMode: AuthCache.shared.isDemo, deviceID: deviceID)
             return HTTPResponse(statusCode: .ok, headers: [.contentType: "audio/wav", .cacheControl: "no-store"], body: HTTPBodySequence(from: AudioChunkByteSequence(stream: sub.stream), suggestedBufferSize: 16_384))

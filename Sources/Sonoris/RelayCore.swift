@@ -124,6 +124,9 @@ final class RelayCore: ObservableObject {
     @Published var automationDenied = false
     @Published var accessibilityOK = false
     @Published var streamPermissionOK: Bool = AudioStreamer.hasPermission()
+    @Published var dacpPaired = DACPClient.shared.isPaired
+    @Published var dacpConnected = DACPClient.shared.isConnected
+    @Published var dacpPairingPIN: String? = nil
     @Published var libraryCount = 0
     @Published var playlistCount = 0
     @Published var endpoints: [NetworkEndpoint] = []
@@ -140,6 +143,30 @@ final class RelayCore: ObservableObject {
     func refreshPermissions() {
         streamPermissionOK = AudioStreamer.hasPermission() || isDemoMode
         accessibilityOK = isDemoMode || music.isAccessibilityTrusted(prompt: false)
+        refreshDACPStatus()
+    }
+
+    func refreshDACPStatus() {
+        dacpPaired = dacp.isPaired
+        dacpConnected = dacp.isConnected
+        dacpPairingPIN = dacp.activePairingPIN
+    }
+
+    func startDACPPairing() {
+        guard !isDemoMode else { return }
+        dacpPairingPIN = dacp.startPairing()
+        dacpPaired = dacp.isPaired
+        dacpConnected = dacp.isConnected
+    }
+
+    func cancelDACPPairing() {
+        dacp.stopPairing()
+        refreshDACPStatus()
+    }
+
+    func unpairDACP() {
+        dacp.unpair()
+        refreshDACPStatus()
     }
 
     func setTheme(theme: String?, accent: String?) {
@@ -156,6 +183,7 @@ final class RelayCore: ObservableObject {
     let hub = WSHub()
     let server = RelayServer()
     nonisolated let music = MusicController.shared
+    nonisolated let dacp = DACPClient.shared
 
     var accessKey: String {
         if let k = UserDefaults.standard.string(forKey: "sonorisKey"), !k.isEmpty { return k }
@@ -306,6 +334,19 @@ final class RelayCore: ObservableObject {
                 self?.handlePlayerInfoNotification(info)
             }
         }
+        dacp.onStatusChanged = { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let wasConnected = self.dacpConnected
+                self.refreshDACPStatus()
+                if !wasConnected && self.dacpConnected && !self.queueConducting {
+                    await self.syncQueueFromMusic(ensureOpen: false)
+                }
+            }
+        }
+        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in
+            DACPClient.shared.logout()
+        }
         startLibraryWatcher()
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
@@ -318,6 +359,10 @@ final class RelayCore: ObservableObject {
         Task { await server.start(core: self) }
         Task { [weak self] in
             Task.detached(priority: .utility) { MusicController.shared.cleanupLegacyQueuePlaylist() }
+            if let self, self.dacp.isPaired {
+                _ = await Task.detached { self.dacp.connect(force: false) }.value
+                self.refreshDACPStatus()
+            }
             await self?.refreshAirPlayCache()
             await self?.refreshEQ()
             await self?.refreshLibrary(force: true)
@@ -737,9 +782,52 @@ final class RelayCore: ObservableObject {
         return nil
     }
 
-    /// Reads Music.app's real `Continue Playing` queue via sanctioned Accessibility and broadcasts 1:1 parity (skipped while Conductor owns custom queue).
+    /// Reads Music.app's real `Continue Playing` queue: Priority 1 = native DACP HTTP (~3ms, works hidden with drawer closed);
+    /// Priority 2 = sanctioned Accessibility fallback when DACP Remote isn't paired yet. Skipped while Conductor owns a custom queue.
     func syncQueueFromMusic(ensureOpen: Bool = false) async {
         guard !isDemoMode, !queueConducting, music.isRunning() else { return }
+
+        if dacp.isPaired {
+            if let snap = await Task.detached(operation: { self.dacp.readQueue(span: 100) }).value {
+                lastQueuePollAt = Date()
+                refreshDACPStatus()
+                guard !queueConducting else { return }
+                let curTrack = snapshot.track
+                let curKey = curTrack.map { "\($0.playlistID.isEmpty ? "library" : $0.playlistID)|\($0.id)" } ?? ""
+                var ids: [String] = []
+                var cids: [String] = []
+                if !curKey.isEmpty {
+                    ids.append(curKey)
+                    cids.append("cur")
+                }
+                for item in snap.upcoming {
+                    if let pid = item.persistentID, tracks[pid] != nil {
+                        ids.append("library|\(pid)")
+                        cids.append("dacp:\(item.index)")
+                    } else if let tid = matchLibraryTrack(title: item.title, artist: item.artist) {
+                        ids.append("library|\(tid)")
+                        cids.append("dacp:\(item.index)")
+                    } else {
+                        let ck = "cat|dacp-\(item.itemID > 0 ? String(item.itemID) : Gzip.fnv1aHex(item.title.lowercased() + "|" + item.artist.lowercased()))"
+                        if catalogMeta[ck] == nil {
+                            catalogMeta[ck] = CatalogMeta(id: ck, n: item.title, a: item.artist, al: item.album, d: item.durationSec, art: "", url: "", genre: nil, preview: nil)
+                        }
+                        ids.append(ck)
+                        cids.append("dacp:\(item.index)")
+                    }
+                }
+                let upcoming = curKey.isEmpty ? ids : Array(ids.dropFirst())
+                let label = computeQueueLabel(nativeSource: snap.sourceLabel, hasManualQueue: snap.hasManualQueue, upcomingIDs: upcoming, currentTrack: curTrack, explicitContext: snap.hasManualQueue ? "" : queueContextLabel)
+                let newQueue: PlayQueue? = ids.isEmpty ? nil : PlayQueue(label: label, ids: ids, cids: cids, index: 0, active: true)
+                if newQueue != queue {
+                    queue = newQueue
+                    qVer &+= 1
+                    pushState(force: true, includeQueue: true)
+                }
+                return
+            }
+        }
+
         let native = await Task.detached { self.music.readContinuePlayingQueue(ensureOpen: ensureOpen) }.value
         lastQueuePollAt = Date()
         guard !queueConducting, let native else { return }
@@ -930,6 +1018,9 @@ final class RelayCore: ObservableObject {
             if eqAutoEnabled { Task { [weak self] in await self?.runSmartAutoEQ(for: t) } }
         }
         // Keep queue 1:1 synced with Music.app whenever native (non-conducting) track/shuffle changes or every 6s when clients are connected.
+        if dacp.isPaired && !dacp.isConnected && musicRunning {
+            Task.detached(priority: .utility) { [dacp = self.dacp] in _ = dacp.connect(force: false) }
+        }
         if !queueConducting && musicRunning && (curID != prevTrackID || snap.shuffle != prevShuffle || (clientCount > 0 && now.timeIntervalSince(lastQueuePollAt) > 6.0) || queue == nil) {
             Task { [weak self] in await self?.syncQueueFromMusic(ensureOpen: false) }
         }
@@ -1171,7 +1262,7 @@ final class RelayCore: ObservableObject {
         }
         pushState(force: true, includeQueue: false)
 
-        // Playlists: native Music.app playback (zero L101 popups, 1:1 native Continue Playing mirror).
+        // Playlists: native Music.app playback (zero L101 popups, 1:1 native Continue Playing mirror + DACP mutations).
         if let ctx = cleanCtx, ctx.hasPrefix("pl:") {
             let pid = String(ctx.dropFirst(3))
             if playlists.contains(where: { $0.i == pid }) {
@@ -1180,6 +1271,7 @@ final class RelayCore: ObservableObject {
                 preShuffleUpcoming = nil
                 let isFirstOrShuffle = isShufflePl || (finalIDs.first == key)
                 let (_, tid) = splitKey(key)
+                let useAXOpen = !dacp.isConnected
                 Task { [weak self] in
                     guard let self else { return }
                     await Task.detached { [music = self.music] in
@@ -1195,13 +1287,37 @@ final class RelayCore: ObservableObject {
                     self.needsFullPoll = true
                     self.wakePoll(full: true)
                     self.schedulePosCalibration()
-                    self.scheduleQueueSync(ensureOpen: true, delaysMs: [250, 900, 1800])
+                    self.scheduleQueueSync(ensureOpen: useAXOpen, delaysMs: [250, 900, 1800])
                     try? await Task.sleep(nanoseconds: 900_000_000)
                     self.needsFullPoll = true
                     self.wakePoll(full: true)
                 }
                 return
             }
+        }
+
+        // Full Library context when DACP Remote is paired: play natively in Music.app so Continue Playing stays native & draggable.
+        if cleanCtx == "library" && !isShufflePl && dacp.isPaired {
+            queueConducting = false
+            conductorExpectedTrackID = ""
+            preShuffleUpcoming = nil
+            let (_, tid) = splitKey(key)
+            Task { [weak self] in
+                guard let self else { return }
+                await Task.detached { [music = self.music, dacp = self.dacp, op = self.queueOp] in
+                    music.ensureRunning()
+                    guard op.isCurrent(myGen) else { return }
+                    if !dacp.clearUpcoming() { _ = music.clearNativeQueue() }
+                    try? music.setShuffle(false)
+                    try? music.playTrack(id: tid, inPlaylist: "library", once: false)
+                }.value
+                guard self.queueOp.isCurrent(myGen) else { return }
+                self.needsFullPoll = true
+                self.wakePoll(full: true)
+                self.schedulePosCalibration()
+                self.scheduleQueueSync(ensureOpen: false, delaysMs: [280, 900])
+            }
+            return
         }
 
         // Multi-track Albums / Artists / Shuffled selections: instant zero-popup Sonoris Conductor (`playTrack(..., once: true)`).
@@ -1236,10 +1352,10 @@ final class RelayCore: ObservableObject {
             let (pl, id) = splitKey(startKey)
             Task { [weak self] in
                 guard let self else { return }
-                await Task.detached { [music = self.music, op = self.queueOp] in
+                await Task.detached { [music = self.music, dacp = self.dacp, op = self.queueOp] in
                     music.ensureRunning()
                     guard op.isCurrent(myGen) else { return }
-                    _ = music.clearNativeQueue()
+                    if !dacp.clearUpcoming() { _ = music.clearNativeQueue() }
                     try? music.setShuffle(false)
                     try? music.playTrack(id: id, inPlaylist: pl, once: true)
                 }.value
@@ -1256,12 +1372,13 @@ final class RelayCore: ObservableObject {
         conductorExpectedTrackID = ""
         preShuffleUpcoming = nil
         let (pl, id) = splitKey(key)
+        let useAXOpen = !dacp.isConnected
         Task { [weak self] in
             guard let self else { return }
-            await Task.detached { [music = self.music, op = self.queueOp] in
+            await Task.detached { [music = self.music, dacp = self.dacp, op = self.queueOp] in
                 music.ensureRunning()
                 guard op.isCurrent(myGen) else { return }
-                _ = music.clearNativeQueue()
+                if !dacp.clearUpcoming() { _ = music.clearNativeQueue() }
                 try? music.setShuffle(false)
                 try? music.playTrack(id: id, inPlaylist: pl, once: false)
             }.value
@@ -1269,7 +1386,7 @@ final class RelayCore: ObservableObject {
             self.needsFullPoll = true
             self.wakePoll(full: true)
             self.schedulePosCalibration()
-            self.scheduleQueueSync(ensureOpen: true, delaysMs: [250, 850])
+            self.scheduleQueueSync(ensureOpen: useAXOpen, delaysMs: [250, 850])
         }
     }
 
@@ -1285,9 +1402,11 @@ final class RelayCore: ObservableObject {
             let curKey = "\(tr.playlistID.isEmpty ? "library" : tr.playlistID)|\(tr.id)"
             queue = PlayQueue(label: "", ids: [curKey], cids: [curKey], index: 0, active: true)
         }
-        // Silently clear Music.app's Continue Playing queue (AX Clear button, zero L101 popup, current song keeps playing uninterrupted).
+        // Silently clear Music.app's Continue Playing queue (DACP clear first, AX Clear fallback; current song keeps playing uninterrupted).
         if !isDemoMode {
-            Task.detached { [music = self.music] in _ = music.clearNativeQueue() }
+            Task.detached { [music = self.music, dacp = self.dacp] in
+                if !dacp.clearUpcoming() { _ = music.clearNativeQueue() }
+            }
         }
     }
 
@@ -1364,7 +1483,7 @@ final class RelayCore: ObservableObject {
         }
     }
 
-    /// Jumps to any upcoming row in the queue (zero-popup Conductor when active, silent AX Name:Remove + Next when native).
+    /// Jumps to any upcoming row in the queue (DACP native `playnow` when paired, silent AX fallback, or Conductor when active).
     func queueJump(index: Int?, key: String, cid: String? = nil) {
         queueOp.bump()
         if isDemoMode || queueConducting {
@@ -1383,6 +1502,7 @@ final class RelayCore: ObservableObject {
             return
         }
         let upcomingIdx: Int? = {
+            if let cid, cid.hasPrefix("dacp:"), let n = Int(cid.dropFirst(5)) { return n }
             if let cid, cid.hasPrefix("ax:"), let n = Int(cid.dropFirst(3)) { return n }
             if let q = queue, let i = index, i > q.index { return i - q.index - 1 }
             if let q = queue, let i = q.ids.firstIndex(of: key), i > q.index { return i - q.index - 1 }
@@ -1397,11 +1517,14 @@ final class RelayCore: ObservableObject {
             pushState(force: true, includeQueue: false)
             Task { [weak self] in
                 guard let self else { return }
-                await Task.detached { [music = self.music] in _ = music.jumpNativeQueueRow(at: upcomingIdx) }.value
+                let didDACP = await Task.detached { [dacp = self.dacp] in dacp.jumpToItem(upcomingIndex: upcomingIdx) }.value
+                if !didDACP {
+                    await Task.detached { [music = self.music] in _ = music.jumpNativeQueueRow(at: upcomingIdx) }.value
+                }
                 self.needsFullPoll = true
                 self.wakePoll(full: true)
                 self.schedulePosCalibration()
-                self.scheduleQueueSync(ensureOpen: true, delaysMs: [220, 700])
+                self.scheduleQueueSync(ensureOpen: !didDACP, delaysMs: [240, 750])
             }
         } else {
             play(key: key, label: queueContextLabel, ids: [key])
@@ -1409,17 +1532,30 @@ final class RelayCore: ObservableObject {
     }
 
     /// Inserts a track into Up Next instantly with ZERO L101 popup menus.
+    /// If the track is already in Music.app's native Continue Playing queue and DACP is paired, moves it natively in-place!
     func queueInsert(_ key: String, next: Bool, catalog: CatalogMeta? = nil) {
         queueOp.bump()
         if let catalog, key.hasPrefix("cat|") { catalogMeta[key] = catalog }
         if !isDemoMode && key.hasPrefix("cat|"), let cat = catalog ?? catalogMeta[key], !cat.url.isEmpty, !queueConducting {
             let act: CatalogAction = next ? .playNext : .addToQueue
+            let useAXOpen = !dacp.isConnected
             Task { [weak self] in
                 guard let self else { return }
                 await Task.detached { [music = self.music] in _ = music.performCatalogAction(url: cat.url, trackName: cat.n, action: act) }.value
-                self.scheduleQueueSync(ensureOpen: true, delaysMs: [250, 850])
+                self.scheduleQueueSync(ensureOpen: useAXOpen, delaysMs: [250, 850])
             }
             return
+        }
+        // Smart DACP path: if track is already in native upcoming queue, move it natively inside Music.app!
+        if !isDemoMode && !queueConducting && dacp.isPaired, let q = queue, q.active {
+            let (_, targetTID) = splitKey(key)
+            if let ex = q.ids.firstIndex(where: { $0 == key || (!targetTID.isEmpty && splitKey($0).id == targetTID) }), ex > q.index {
+                let targetIdx = next ? (q.index + 1) : (q.ids.count - 1)
+                if ex != targetIdx {
+                    queueReorder(from: ex, to: targetIdx)
+                }
+                return
+            }
         }
         if isDemoMode { syncDemoPosition() }
         if !isDemoMode { engageConductorFromCurrentQueue() }
@@ -1436,9 +1572,9 @@ final class RelayCore: ObservableObject {
         queue = q; qVer &+= 1; pushState(force: true, includeQueue: true)
     }
 
-    /// Removes a track from Up Next cleanly with ZERO L101 popup menus.
+    /// Removes a track from Up Next cleanly: native DACP `remove` when paired (zero AX, works hidden), AX fallback, or Conductor.
     func queueRemove(_ key: String, cid: String? = nil) {
-        queueOp.bump()
+        let myGen = queueOp.bump()
         if isDemoMode || queueConducting {
             if isDemoMode { syncDemoPosition() }
             guard var q = queue, q.active, let ex = q.ids.firstIndex(of: key), ex != q.index else { return }
@@ -1450,45 +1586,83 @@ final class RelayCore: ObservableObject {
             return
         }
         let upcomingIdx: Int? = {
+            if let cid, cid.hasPrefix("dacp:"), let n = Int(cid.dropFirst(5)) { return n }
             if let cid, cid.hasPrefix("ax:"), let n = Int(cid.dropFirst(3)) { return n }
             guard let q = queue, let i = q.ids.firstIndex(of: key), i > q.index else { return nil }
             return i - q.index - 1
         }()
         if let upcomingIdx, upcomingIdx >= 0 {
+            // Optimistic local removal so UI responds instantly
+            if var q = queue, q.active, q.ids.indices.contains(q.index + 1 + upcomingIdx) {
+                let rmAt = q.index + 1 + upcomingIdx
+                q.ids.remove(at: rmAt); if q.cids.indices.contains(rmAt) { q.cids.remove(at: rmAt) }
+                q.label = computeQueueLabel(upcomingIDs: Array(q.ids.dropFirst(q.index + 1)), currentTrack: snapshot.track, explicitContext: q.label)
+                queue = q; qVer &+= 1; pushState(force: true, includeQueue: true)
+            }
             Task { [weak self] in
                 guard let self else { return }
+                let didDACP = await Task.detached { [dacp = self.dacp] in dacp.removeItem(upcomingIndex: upcomingIdx) }.value
+                guard self.queueOp.isCurrent(myGen) else { return }
+                if didDACP {
+                    // Removing index 0 invalidates Music.app's pre-buffered next track (~600ms settle); index >= 1 settles in ~150ms.
+                    self.scheduleQueueSync(ensureOpen: false, delaysMs: upcomingIdx == 0 ? [850, 1600] : [300, 900])
+                    return
+                }
                 let removed = await Task.detached { [music = self.music] in music.removeNativeQueueRow(at: upcomingIdx) }.value
+                guard self.queueOp.isCurrent(myGen) else { return }
                 if removed {
                     await self.syncQueueFromMusic(ensureOpen: true)
                 } else {
-                    // Pure fallback to Conductor instead of popping an L101 context menu.
                     self.engageConductorFromCurrentQueue()
-                    if var q = self.queue, q.ids.indices.contains(q.index + 1 + upcomingIdx) {
-                        let rmAt = q.index + 1 + upcomingIdx
-                        q.ids.remove(at: rmAt); if q.cids.indices.contains(rmAt) { q.cids.remove(at: rmAt) }
-                        q.label = self.computeQueueLabel(upcomingIDs: Array(q.ids.dropFirst(q.index + 1)), currentTrack: self.snapshot.track, explicitContext: q.label)
-                        self.queue = q; self.qVer &+= 1; self.pushState(force: true, includeQueue: true)
-                    }
                 }
             }
         }
     }
 
-    /// True instant in-place drag reorder at ANY queue position (ZERO L101 popups, NEVER converts into Play Next or remakes the queue).
+    /// True native in-place drag reorder directly inside Music.app's Continue Playing queue via DACP (~0.9 ms, works hidden, zero popups).
+    /// Falls back cleanly to zero-popup Conductor only if DACP Remote isn't paired or Conductor already owns the queue.
     func queueReorder(from: Int, to: Int, cid: String? = nil, afterCid: String? = nil) {
-        queueOp.bump()
+        let myGen = queueOp.bump()
         guard var q = queue, q.active, q.ids.indices.contains(from), q.ids.indices.contains(to), from != to, from != q.index else { return }
         if isDemoMode { syncDemoPosition() }
-        else { engageConductorFromCurrentQueue() }
-        // Re-fetch q in case engageConductorFromCurrentQueue normalized it
-        if let curQ = queue { q = curQ }
-        guard q.ids.indices.contains(from), q.ids.indices.contains(to), from != q.index else { return }
+
+        let useNativeDACP = !isDemoMode && !queueConducting && dacp.isPaired && from > q.index && to > q.index
+        let fromUp = from - q.index - 1
+        let toUp = to - q.index - 1
+
+        if !isDemoMode && !useNativeDACP {
+            engageConductorFromCurrentQueue()
+            if let curQ = queue { q = curQ }
+            guard q.ids.indices.contains(from), q.ids.indices.contains(to), from != q.index else { return }
+        }
+
         let item = q.ids.remove(at: from); q.ids.insert(item, at: to)
         if q.cids.indices.contains(from) { let c = q.cids.remove(at: from); q.cids.insert(c, at: min(to, q.cids.count)) }
         if from < q.index && to >= q.index { q.index -= 1 } else if from > q.index && to <= q.index { q.index += 1 }
+        if useNativeDACP {
+            // Re-index upcoming dacp:N cids immediately so rapid back-to-back drags/removes stay accurate before next sync
+            for i in (q.index + 1)..<q.ids.count {
+                if q.cids.indices.contains(i) { q.cids[i] = "dacp:\(i - q.index - 1)" }
+            }
+        }
         let upcoming = Array(q.ids.dropFirst(q.index + 1))
         q.label = computeQueueLabel(upcomingIDs: upcoming, currentTrack: snapshot.track, explicitContext: q.label)
         queue = q; qVer &+= 1; pushState(force: true, includeQueue: true)
+
+        if useNativeDACP {
+            Task { [weak self] in
+                guard let self else { return }
+                let ok = await Task.detached { [dacp = self.dacp] in
+                    dacp.moveItem(fromUpcoming: fromUp, toUpcoming: toUp)
+                }.value
+                guard self.queueOp.isCurrent(myGen) else { return }
+                if ok {
+                    self.scheduleQueueSync(ensureOpen: false, delaysMs: [240, 700])
+                } else {
+                    self.engageConductorFromCurrentQueue()
+                }
+            }
+        }
     }
 
     func clearQueue() {
@@ -1507,8 +1681,11 @@ final class RelayCore: ObservableObject {
         if !isDemoMode {
             Task { [weak self] in
                 guard let self else { return }
-                await Task.detached { [music = self.music] in _ = music.clearNativeQueue() }.value
-                if !self.queueConducting { await self.syncQueueFromMusic(ensureOpen: true) }
+                let didDACP = await Task.detached { [dacp = self.dacp] in dacp.clearUpcoming() }.value
+                if !didDACP {
+                    await Task.detached { [music = self.music] in _ = music.clearNativeQueue() }.value
+                }
+                if !self.queueConducting { await self.syncQueueFromMusic(ensureOpen: !didDACP) }
             }
         }
     }
@@ -1593,12 +1770,13 @@ final class RelayCore: ObservableObject {
             optShuffle = s; shuffleGrace = now.addingTimeInterval(1.8)
             snapshot.shuffle = s; pushState(force: true)
             if !isDemoMode && !queueConducting {
+                let useAXOpen = !dacp.isConnected
                 Task { [weak self] in
                     guard let self else { return }
                     await Task.detached { [music = self.music] in try? music.setShuffle(s) }.value
                     self.needsFullPoll = true
                     self.wakePoll(full: true)
-                    self.scheduleQueueSync(ensureOpen: true, delaysMs: [300, 900])
+                    self.scheduleQueueSync(ensureOpen: useAXOpen, delaysMs: [300, 900])
                 }
             } else if var q = queue, q.active, q.ids.count > q.index + 2 {
                 let prefix = Array(q.ids[...q.index])

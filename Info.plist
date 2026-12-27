@@ -38,6 +38,8 @@
 	<array>
 		<string>_sonoris._tcp</string>
 		<string>_http._tcp</string>
+		<string>_touch-able._tcp</string>
+		<string>_touch-remote._tcp</string>
 	</array>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>

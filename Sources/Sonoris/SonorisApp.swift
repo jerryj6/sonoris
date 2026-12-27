@@ -648,10 +648,62 @@ struct PermissionsCard: View {
                     }
                 }
                 Divider()
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Music.app Remote").font(.system(size: 12.5, weight: .medium))
+                        if let pin = core.dacpPairingPIN {
+                            Text("In Music.app sidebar, click Devices → Sonoris and enter \(pin)")
+                                .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        } else if !core.dacpPaired {
+                            Text("Native in-place queue drag, remove, jump & sync — zero popups, works hidden.")
+                                .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        } else if !core.dacpConnected {
+                            Text("Paired. Connects automatically when Music.app is open.")
+                                .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    Spacer(minLength: 6)
+                    if let pin = core.dacpPairingPIN {
+                        HStack(spacing: 6) {
+                            Text(pin)
+                                .font(.system(size: 13, weight: .bold, design: .monospaced))
+                                .padding(.horizontal, 8).padding(.vertical, 3)
+                                .background(.quaternary.opacity(0.7), in: Capsule())
+                            Button("Cancel") { core.cancelDACPPairing() }
+                                .buttonStyle(.glass)
+                                .controlSize(.small)
+                        }
+                    } else if core.dacpConnected {
+                        HStack(spacing: 6) {
+                            Label("Connected", systemImage: "checkmark.circle.fill")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(.green)
+                            Button("Unpair") { core.unpairDACP() }
+                                .buttonStyle(.plain)
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.tertiary)
+                        }
+                    } else if core.dacpPaired {
+                        HStack(spacing: 6) {
+                            Label("Paired", systemImage: "checkmark.circle")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(.secondary)
+                            Button("Unpair") { core.unpairDACP() }
+                                .buttonStyle(.plain)
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.tertiary)
+                        }
+                    } else {
+                        Button("Pair") { core.startDACPPairing() }
+                            .buttonStyle(.glass)
+                            .controlSize(.small)
+                    }
+                }
+                Divider()
                 permRow(
                     "Accessibility",
                     ok: core.accessibilityOK,
-                    detail: "Required for live Continue Playing queue sync and Apple Music catalog actions.",
+                    detail: "Optional fallback when Music.app Remote isn't paired, and for Apple Music catalog search actions.",
                     actionLabel: "Grant"
                 ) {
                     _ = core.music.isAccessibilityTrusted(prompt: true)
