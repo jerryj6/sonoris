@@ -213,10 +213,20 @@ const LiquidGL = (() => {
           b=overC(vec4(col,cv*ga),b);}
         return b;}
       void main(){vec2 p=(uv-.5)*size;vec4 b=sc(p);
-        int topI=-1;float topP=0.;
-        for(int i=0;i<10;i++){if(press[i]>=.01){if(press[i]>=topP){topP=press[i];topI=i;}}else b=drawThumb(b,p,xs[i],vals[i],press[i],vel[i]);}
-        for(int i=0;i<10;i++){if(press[i]>=.01&&i!=topI)b=drawThumb(b,p,xs[i],vals[i],press[i],vel[i]);}
-        if(topI>=0){for(int i=0;i<10;i++){if(i==topI)b=drawThumb(b,p,xs[i],vals[i],press[i],vel[i]);}}
+        float bestX=xs[0],bestV=vals[0],bestP=press[0],bestVl=vel[0];
+        float bestDist=abs(p.x-xs[0]);
+        bool foundPress=false;
+        for(int i=0;i<10;i++){
+          float dx=abs(p.x-xs[i]);
+          if(press[i]>=.01&&dx<22.){
+            if(!foundPress||press[i]>bestP||(press[i]==bestP&&dx<bestDist)){
+              foundPress=true;bestDist=dx;bestX=xs[i];bestV=vals[i];bestP=press[i];bestVl=vel[i];
+            }
+          }else if(!foundPress&&dx<bestDist){
+            bestDist=dx;bestX=xs[i];bestV=vals[i];bestP=press[i];bestVl=vel[i];
+          }
+        }
+        if(bestDist<24.)b=drawThumb(b,p,bestX,bestV,bestP,bestVl);
         gl_FragColor=vec4(clamp(b.rgb,0.,1.)*clamp(b.a,0.,1.),clamp(b.a,0.,1.));}`,
 
     switch: COMMON + `uniform vec2 size;uniform float val,press,dark,vel;uniform vec3 accent;
@@ -370,14 +380,50 @@ const LiquidGL = (() => {
   let glCanvas = null, gl = null, glVS = null, glLost = false, glArmed = false, lastTickT = 0;
   const progs = {}, widgets = new Set(), dirty = new Set();
   let raf = 0;
-  // Defer WebGL context creation past first paint so DOMContentLoaded & first frame are instant (< 30 ms)
+  // Defer WebGL context creation past first paint so cold FCP is instant (< 120 ms),
+  // then pre-warm GPU pipelines with a tiny 2x2 draw (1 shader per idle slice) so first tab switches never stall.
+  const warmQueue = ['slider', 'orb', 'switch', 'seg', 'eqdeck'];
+  let warmIdx = 0;
+  let warmTex = null, warmDst = null;
+  function warmPipeline(name) {
+    const prog = getProgram(name);
+    if (!gl || !prog || glLost || gl.isContextLost()) return;
+    const { p, u, a } = prog;
+    gl.viewport(0, 0, 2, 2);
+    gl.scissor(0, 0, 2, 2);
+    gl.useProgram(p);
+    gl.enableVertexAttribArray(a);
+    gl.vertexAttribPointer(a, 2, gl.FLOAT, false, 0, 0);
+    if (u.fg != null) {
+      if (!warmTex) {
+        warmTex = makeTex();
+        if (warmTex) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 0]));
+      }
+      if (warmTex) { gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, warmTex); gl.uniform1i(u.fg, 0); }
+    }
+    if (u.size != null) gl.uniform2f(u.size, 2, 2);
+    if (u.box != null) gl.uniform2f(u.box, 2, 2);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    if (!warmDst) { warmDst = document.createElement('canvas'); warmDst.width = warmDst.height = 2; }
+    warmDst.getContext('2d')?.drawImage(glCanvas, 0, glCanvas.height - 2, 2, 2, 0, 0, 2, 2);
+  }
+  const warmNext = () => {
+    if (glLost || warmIdx >= warmQueue.length) return;
+    const k = warmQueue[warmIdx++];
+    if (!progs[k]) warmPipeline(k);
+    if (warmIdx < warmQueue.length) {
+      if (window.requestIdleCallback) requestIdleCallback(() => setTimeout(warmNext, 16), { timeout: 120 });
+      else setTimeout(warmNext, 40);
+    }
+  };
   const armGL = () => {
     if (glArmed) return; glArmed = true;
     for (const w of widgets) { if (sizeCanvas(w)) { w.onResize?.(); kick(w); } else if (isVis(w)) kick(w); }
+    setTimeout(warmNext, 80);
   };
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', armGL, { once: true });
-  else armGL();
-  setTimeout(() => { for (const k of ['slider', 'eqdeck', 'switch', 'seg', 'orb']) getProgram(k); }, 650);
+  const scheduleArm = () => requestAnimationFrame(() => requestAnimationFrame(armGL));
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', scheduleArm, { once: true });
+  else scheduleArm();
 
   // Second-order damped spring solver (SwiftUI interactive spring feel)
   function stepSpring(st, target, stiffness = 420, damping = 28, dt = 1 / 60) {
@@ -487,8 +533,8 @@ const LiquidGL = (() => {
     if (ctx) { ctx.clearRect(0, 0, pw, ph); ctx.drawImage(glCanvas, 0, glCanvas.height - ch, cw, ch, 0, 0, pw, ph); }
   }
 
-  // Cached visibility updated asynchronously by ResizeObserver — zero synchronous offsetWidth/offsetHeight layout thrash!
-  const isVis = w => !!(w?.el?.isConnected && w._vis);
+  // Cached visibility updated asynchronously by ResizeObserver + zero-layout hidden-ancestor cull
+  const isVis = w => !!(w?.el?.isConnected && w._vis && !w.el.closest('[hidden]'));
   function prune() {
     for (const w of widgets) if (!w.el.isConnected) { w.ro?.disconnect(); w.tex && gl?.deleteTexture(w.tex); widgets.delete(w); dirty.delete(w); }
   }
@@ -498,7 +544,14 @@ const LiquidGL = (() => {
     const dt = lastTickT ? Math.min(0.033, Math.max(0.004, (now - lastTickT) / 1000)) : 1 / 60;
     lastTickT = now;
     const list = [...dirty]; dirty.clear();
-    for (const w of list) if (isVis(w)) {
+    const frameStart = performance.now();
+    for (let i = 0; i < list.length; i++) {
+      const w = list[i];
+      if (!isVis(w)) continue;
+      if (i > 0 && performance.now() - frameStart > 12) {
+        for (let j = i; j < list.length; j++) if (isVis(list[j])) dirty.add(list[j]);
+        break;
+      }
       if (!w.el.dataset.gl) w.el.dataset.gl = 'true';
       if (w.draw(dt)) dirty.add(w);
     }
@@ -1131,7 +1184,7 @@ function connect() {
     let m; try { m = JSON.parse(e.data); } catch { return; }
     if (m.t === 'init') {
       if (m.stream) streamMeta = m.stream;
-      if (Array.isArray(m.airplay)) renderAP(m.airplay);
+      if (Array.isArray(m.airplay)) { lastAirPlayAt = Date.now(); renderAP(m.airplay); }
       if (m.eq) {
         const cachedProfs = loadCachedEQProfiles(m.eqVer);
         eqState = { ...m.eq, profiles: eqState?.profiles?.length ? eqState.profiles : (cachedProfs || []) };
@@ -1763,8 +1816,9 @@ function renderQueue(force = false) {
 
   $('#qcount').textContent = upcoming.length;
   $('#qclear').hidden = upcoming.length === 0;
-  src.textContent = (upcoming.length && q?.label) ? `From ${q.label}` : '';
-  src.hidden = !src.textContent;
+  const qSrcText = (upcoming.length && q?.label) ? `From ${q.label}` : '';
+  src.textContent = qSrcText || '\u00A0';
+  src.classList.toggle('is-empty', !qSrcText);
   const firstNext = upcoming[0] ? meta(upcoming[0].k) : null;
   $('#nqpeek').textContent = firstNext ? `Up next · ${firstNext.n}` : (upcoming.length ? `Up next (${upcoming.length})` : 'Queue empty');
 
@@ -2011,8 +2065,11 @@ let activeTab = 'now', nav = { cat: null, detail: null, prev: null };
 
 const BRAND_SVG = `<svg class="sb-icon" viewBox="0 0 64 64" aria-hidden="true"><defs><linearGradient id="sblg" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#18181f"/><stop offset="100%" stop-color="#0a0a0f"/></linearGradient><radialGradient id="sbrg" cx="50%" cy="62%" r="55%"><stop offset="0%" stop-color="#e83b4a" stop-opacity=".55"/><stop offset="100%" stop-color="#e83b4a" stop-opacity="0"/></radialGradient></defs><rect width="64" height="64" rx="15" fill="url(#sblg)"/><rect width="64" height="64" rx="15" fill="url(#sbrg)"/><g fill="#fff"><rect x="13" y="25" width="5" height="14" rx="2.5" opacity=".78"/><rect x="21" y="18" width="5" height="28" rx="2.5" opacity=".92"/><rect x="29.5" y="13" width="5" height="38" rx="2.5"/><rect x="38" y="18" width="5" height="28" rx="2.5" opacity=".92"/><rect x="46" y="25" width="5" height="14" rx="2.5" opacity=".78"/></g></svg>`;
 function buildChrome() {
-  $('#tabbar').innerHTML = `<canvas id="tabbar-gl" class="liquid-gl" aria-hidden="true"></canvas><div id="tab-lens"></div>` + TAB_META.map(([id, lab, ic], i) => `<button type="button" role="tab" aria-selected="${i === 0}" data-tab="${id}" class="${i === 0 ? 'on' : ''}">${svgIcon(ic, 21)}<span>${lab}</span></button>`).join('');
-  mountTabBar($('#tabbar'));
+  const bar = $('#tabbar');
+  if (!bar.querySelector('button[data-tab]')) {
+    bar.innerHTML = `<canvas id="tabbar-gl" class="liquid-gl" aria-hidden="true"></canvas><div id="tab-lens"></div>` + TAB_META.map(([id, lab, ic], i) => `<button type="button" role="tab" aria-selected="${i === 0}" data-tab="${id}" class="${i === 0 ? 'on' : ''}">${svgIcon(ic, 21)}<span>${lab}</span></button>`).join('');
+  }
+  mountTabBar(bar);
   $('#sidebar').innerHTML = `<div class="sb-brand">${BRAND_SVG}<div><div class="sb-name">Sonoris</div><div class="sb-status" id="sbstatus">Connecting…</div></div></div>`
     + `<div class="sb-group">${TAB_META.map(([id, lab, ic], i) => `<button type="button" class="sb-item ${i === 0 ? 'on' : ''}" data-nav="${id}"><span class="sb-ic">${svgIcon(ic, 18)}</span><span>${id === 'eq' ? 'Equalizer' : (id === 'settings' ? 'Settings' : lab)}</span></button>`).join('')}</div>`
     + `<div class="sb-sep"></div><div class="sb-label">Browse</div><div class="sb-group">${CATS.map(c => `<button type="button" class="sb-item" data-cat="${c.id}"><span>${c.label}</span></button>`).join('')}</div>`;
@@ -2127,7 +2184,12 @@ function switchTab(name, anim = 'tab') {
   } else {
     showView($('#view-settings'), tr);
     if (re) $('#view-settings .scroll').scrollTo({ top: 0, behavior: 'smooth' });
-    else requestAnimationFrame(() => { renderSettings(); loadDevices(); loadAirPlay(); lazyPing(); });
+    else requestAnimationFrame(() => {
+      renderSettings();
+      if (Date.now() - lastDevicesAt > 15000) loadDevices();
+      if (Date.now() - lastAirPlayAt > 15000) loadAirPlay();
+      lazyPing();
+    });
   }
   syncMiniBar(); syncSidebar();
   requestAnimationFrame(() => LiquidGL.resizeUninit());
@@ -2595,7 +2657,10 @@ function renderEQ() {
   $('#eqpreampv').textContent = `${fmtDB(eqState.preamp)} dB`;
   const w = $('#eqbands');
   if (!w.children.length) {
-    w.innerHTML = `<canvas id="eqbands-gl" class="liquid-gl" aria-hidden="true"></canvas>` + BANDS.map((f, i) => `<div class="eq-band"><div class="sl"><input type="range" class="eq-bipolar" min="-12" max="12" step="0.5" data-b="${i + 1}" aria-label="${f} Hz"></div><div class="db" id="eqdb${i + 1}">0.0</div><div class="freq">${f}</div></div>`).join('');
+    w.innerHTML = `<canvas id="eqbands-gl" class="liquid-gl" aria-hidden="true"></canvas>` + BANDS.map((f, i) => {
+      const v = eqState.bands?.[i] ?? 0;
+      return `<div class="eq-band"><div class="sl"><input type="range" class="eq-bipolar" min="-12" max="12" step="0.5" value="${v}" data-b="${i + 1}" aria-label="${f} Hz"></div><div class="db${v ? ' nz' : ''}" id="eqdb${i + 1}">${fmtDB(v)}</div><div class="freq">${f}</div></div>`;
+    }).join('');
     mountEQDeck(w);
   }
   w.querySelectorAll('input').forEach(sl => { const i = +sl.dataset.b, dbEl = $(`#eqdb${i}`); if (!held(sl)) { sl.value = eqState.bands[i - 1] ?? 0; dbEl.textContent = fmtDB(sl.value); dbEl.classList.toggle('nz', +sl.value !== 0); } setFill(sl); });
@@ -2794,7 +2859,7 @@ $('#renameform').addEventListener('submit', e => {
 });
 async function loadDevices() {
   try {
-    const devs = await api('/api/devices'); $('#devcount').textContent = devs.length;
+    const devs = await api('/api/devices'); lastDevicesAt = Date.now(); $('#devcount').textContent = devs.length;
     $('#deviceslist').innerHTML = devs.length ? devs.map(d => {
       const subParts = d.name.toLowerCase().includes((d.platform || '').toLowerCase()) ? [d.transport] : [d.platform, d.browser, d.transport];
       return `<div class="dev-row" data-id="${esc(d.id)}" data-name="${esc(d.name)}"><span class="dev-dot ${d.online ? 'on' : ''}"></span><div class="dev-meta"><div class="dev-name">${esc(d.name)} ${d.id === DEVICE_ID ? '<span class="dev-badge">This device</span>' : ''} ${d.pwa ? '<span class="dev-badge">App</span>' : ''}</div><div class="dev-sub">${esc(subParts.filter(Boolean).join(' · '))}</div></div><div class="dev-btns"><button type="button" class="pill-btn sm" data-da="rename">Rename</button>${d.id === DEVICE_ID ? '' : '<button type="button" class="pill-btn sm destructive" data-da="remove">Remove</button>'}</div></div>`;
@@ -3487,8 +3552,9 @@ const onAPClick = (_, b) => {
   api('/api/airplay', { method: 'POST', body: JSON.stringify({ name: b.dataset.ap, selected: true, exclusive: true }) }).then(u => { renderAP(u); toast(`Output: ${b.dataset.ap}`); closeIfModal(); }).catch(() => toast('Could not switch output'));
 };
 on($('#airplaysettings'), 'click', '.ap-row', onAPClick); on($('#airplaymodalbody'), 'click', '.ap-row', onAPClick);
+let lastAirPlayAt = 0, lastDevicesAt = 0;
 async function loadAirPlay() {
-  try { const [l, sm] = await Promise.all([api('/api/airplay'), api('/api/stream').catch(() => null)]); if (sm) streamMeta = sm; renderAP(l); } catch {}
+  try { const [l, sm] = await Promise.all([api('/api/airplay'), api('/api/stream').catch(() => null)]); lastAirPlayAt = Date.now(); if (sm) streamMeta = sm; renderAP(l); } catch {}
 }
 $('#airplaydone').onclick = () => apDlg.close();
 $('#npairplay').onclick = () => { loadAirPlay(); apDlg.showModal(); };
