@@ -1,15 +1,22 @@
 import Foundation
 import AudioToolbox
 
-/// 100% bit-exact 24-bit Stereo Lossless FLAC encoder (Apple AudioToolbox) + ISO BMFF Fragmented MP4 muxer.
-/// Zero lossy compression: captures at the Mac's native hardware sample rate (48 / 88.2 / 96 / 192 kHz)
-/// and delivers hardware-decoded lossless audio to iOS Safari ManagedMediaSource & Chrome MediaSource.
+enum LosslessCodec: String, Sendable {
+    case alac
+    case flac
+}
+
+/// 100% bit-exact 24-bit Stereo Lossless ALAC / FLAC encoder (Apple AudioToolbox) + ISO BMFF Fragmented MP4 muxer.
+/// Zero lossy compression: captures at the Mac's native hardware sample rate (44.1 / 48 / 88.2 / 96 / 176.4 / 192 kHz)
+/// and delivers hardware-decoded lossless audio to iOS Safari ManagedMediaSource (ALAC / fLaC) & Chrome MediaSource (fLaC).
 final class LosslessFMP4Encoder: @unchecked Sendable {
     private var converter: AudioConverterRef?
+    let codec: LosslessCodec
     let sampleRate: Int
     private let channels: UInt32 = 2
-    private var framesPerPacket: Int = 4608
+    private var framesPerPacket: Int
     private var pcmRing = Data()
+    private var pcmReadOff = 0
     private var seqNum: UInt32 = 1
     private var samplesSent: UInt64 = 0
     private(set) var initSegment = Data()
@@ -17,9 +24,11 @@ final class LosslessFMP4Encoder: @unchecked Sendable {
     private var encodeCount: UInt64 = 0
     private var maxPacketSize: UInt32 = 65536
 
-    init?(sampleRate: Int = 48_000) {
+    init?(codec: LosslessCodec = .flac, sampleRate: Int = 48_000) {
         let sr = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000].contains(sampleRate) ? sampleRate : 48_000
+        self.codec = codec
         self.sampleRate = sr
+        self.framesPerPacket = codec == .alac ? 4096 : 4608
 
         var inDesc = AudioStreamBasicDescription(
             mSampleRate: Float64(sr),
@@ -34,8 +43,15 @@ final class LosslessFMP4Encoder: @unchecked Sendable {
         )
         var outDesc = AudioStreamBasicDescription()
         outDesc.mSampleRate = Float64(sr)
-        outDesc.mFormatID = kAudioFormatFLAC
         outDesc.mChannelsPerFrame = 2
+        switch codec {
+        case .alac:
+            outDesc.mFormatID = kAudioFormatAppleLossless
+            outDesc.mFormatFlags = kAppleLosslessFormatFlag_24BitSourceData
+            outDesc.mFramesPerPacket = 4096
+        case .flac:
+            outDesc.mFormatID = kAudioFormatFLAC
+        }
 
         var conv: AudioConverterRef?
         guard AudioConverterNew(&inDesc, &outDesc, &conv) == noErr, let conv else { return nil }
@@ -51,16 +67,16 @@ final class LosslessFMP4Encoder: @unchecked Sendable {
             self.maxPacketSize = max(maxSz, 65536)
         }
 
-        // AudioToolbox supplies the complete ISO BMFF `dfLa` box as its compression magic cookie.
         var cookieSz: UInt32 = 0
-        guard AudioConverterGetPropertyInfo(conv, kAudioConverterCompressionMagicCookie, &cookieSz, nil) == noErr, cookieSz >= 42 else {
+        let minCookie: UInt32 = codec == .alac ? 24 : 42
+        guard AudioConverterGetPropertyInfo(conv, kAudioConverterCompressionMagicCookie, &cookieSz, nil) == noErr, cookieSz >= minCookie else {
             AudioConverterDispose(conv); self.converter = nil; return nil
         }
         var cookie = Data(count: Int(cookieSz))
         guard cookie.withUnsafeMutableBytes({ AudioConverterGetProperty(conv, kAudioConverterCompressionMagicCookie, &cookieSz, $0.baseAddress!) }) == noErr else {
             AudioConverterDispose(conv); self.converter = nil; return nil
         }
-        self.initSegment = Self.buildInitSegment(sampleRate: UInt32(sr), channels: channels, dfLaBox: cookie)
+        self.initSegment = Self.buildInitSegment(codec: codec, sampleRate: UInt32(sr), channels: channels, cookie: cookie)
     }
 
     deinit {
@@ -69,31 +85,40 @@ final class LosslessFMP4Encoder: @unchecked Sendable {
 
     func reset() {
         pcmRing.removeAll(keepingCapacity: true)
+        pcmReadOff = 0
         seqNum = 1
         samplesSent = 0
         if let c = converter { AudioConverterReset(c) }
     }
 
-    /// Appends 24-bit signed little-endian interleaved stereo PCM (6 bytes/frame) and emits lossless FLAC fMP4 fragments.
+    /// Appends 24-bit signed little-endian interleaved stereo PCM (6 bytes/frame) and emits lossless ALAC/FLAC fMP4 fragments.
     func encode(pcm24: Data) -> [Data] {
         guard let conv = converter, !pcm24.isEmpty else { return [] }
         pcmRing.append(pcm24)
         let bytesPerFrame = 6
         let packetBytes = framesPerPacket * bytesPerFrame
         var frags: [Data] = []
-        while pcmRing.count >= packetBytes {
-            let chunk = Data(pcmRing.prefix(packetBytes))
-            pcmRing.removeFirst(packetBytes)
+        while pcmRing.count - pcmReadOff >= packetBytes {
+            let chunk = pcmRing.subdata(in: pcmReadOff..<(pcmReadOff + packetBytes))
+            pcmReadOff += packetBytes
             let t0 = CFAbsoluteTimeGetCurrent()
-            if let flacPkt = encodeOnePacket(conv: conv, pcm24Chunk: chunk) {
+            if let pkt = encodeOnePacket(conv: conv, pcm24Chunk: chunk) {
                 let dt = (CFAbsoluteTimeGetCurrent() - t0) * 1000
                 encodeCount &+= 1
                 avgEncodeMs = encodeCount == 1 ? dt : (avgEncodeMs * 0.9 + dt * 0.1)
-                let frag = Self.buildMediaFragment(seqNum: seqNum, baseDecodeTime: samplesSent, sampleDuration: UInt32(framesPerPacket), packet: flacPkt)
+                let frag = Self.buildMediaFragment(seqNum: seqNum, baseDecodeTime: samplesSent, sampleDuration: UInt32(framesPerPacket), packet: pkt)
                 seqNum &+= 1
                 samplesSent &+= UInt64(framesPerPacket)
                 frags.append(frag)
             }
+        }
+        if pcmReadOff >= 65_536 || pcmReadOff == pcmRing.count {
+            if pcmReadOff == pcmRing.count {
+                pcmRing.removeAll(keepingCapacity: true)
+            } else {
+                pcmRing.removeSubrange(0..<pcmReadOff)
+            }
+            pcmReadOff = 0
         }
         return frags
     }
@@ -143,7 +168,7 @@ final class LosslessFMP4Encoder: @unchecked Sendable {
         return outBuf.subdata(in: start..<(start + len))
     }
 
-    // MARK: - ISO BMFF fMP4 Muxer (fLaC + dfLa)
+    // MARK: - ISO BMFF fMP4 Muxer (alac + ALACSpecificConfig / fLaC + dfLa)
 
     private static func be16(_ v: UInt16) -> Data { var x = v.bigEndian; return Data(bytes: &x, count: 2) }
     private static func be32(_ v: UInt32) -> Data { var x = v.bigEndian; return Data(bytes: &x, count: 4) }
@@ -162,7 +187,7 @@ final class LosslessFMP4Encoder: @unchecked Sendable {
         return box(type, p)
     }
 
-    private static func buildInitSegment(sampleRate: UInt32, channels: UInt32, dfLaBox: Data) -> Data {
+    private static func buildInitSegment(codec: LosslessCodec, sampleRate: UInt32, channels: UInt32, cookie: Data) -> Data {
         var ftypP = Data()
         ftypP.append(contentsOf: "isom".utf8)
         ftypP.append(be32(512))
@@ -198,17 +223,32 @@ final class LosslessFMP4Encoder: @unchecked Sendable {
         var drefP = Data(); drefP.append(be32(1)); drefP.append(urlBox)
         let dinf = box("dinf", fullBox("dref", drefP))
 
-        // ISO BMFF `fLaC` AudioSampleEntry + `dfLa` child box
-        var flacP = Data()
-        flacP.append(Data(count: 6)); flacP.append(be16(1))
-        flacP.append(Data(count: 8)); flacP.append(be16(UInt16(channels))); flacP.append(be16(24))
-        flacP.append(Data(count: 4))
-        let sr16: UInt32 = sampleRate <= 65535 ? (sampleRate << 16) : 0
-        flacP.append(be32(sr16))
-        flacP.append(dfLaBox)
-        let flacEntry = box("fLaC", flacP)
+        let sampleEntry: Data
+        switch codec {
+        case .alac:
+            // AudioToolbox returns 256 bytes (24-byte ALACSpecificConfig + 232 zero bytes).
+            // ISO BMFF / Apple AVPlayer requires exact 24-byte ALACSpecificConfig inside fullBox("alac") + sampleSize=16.
+            var alacP = Data()
+            alacP.append(Data(count: 6)); alacP.append(be16(1))
+            alacP.append(Data(count: 8)); alacP.append(be16(UInt16(channels))); alacP.append(be16(16))
+            alacP.append(Data(count: 4))
+            let sr16: UInt32 = sampleRate <= 65535 ? (sampleRate << 16) : (48_000 << 16)
+            alacP.append(be32(sr16))
+            alacP.append(fullBox("alac", version: 0, flags: 0, Data(cookie.prefix(24))))
+            sampleEntry = box("alac", alacP)
+        case .flac:
+            // ISO BMFF `fLaC` AudioSampleEntry + AudioToolbox `dfLa` child box.
+            var flacP = Data()
+            flacP.append(Data(count: 6)); flacP.append(be16(1))
+            flacP.append(Data(count: 8)); flacP.append(be16(UInt16(channels))); flacP.append(be16(24))
+            flacP.append(Data(count: 4))
+            let sr16: UInt32 = sampleRate <= 65535 ? (sampleRate << 16) : 0
+            flacP.append(be32(sr16))
+            flacP.append(cookie)
+            sampleEntry = box("fLaC", flacP)
+        }
 
-        var stsdP = Data(); stsdP.append(be32(1)); stsdP.append(flacEntry)
+        var stsdP = Data(); stsdP.append(be32(1)); stsdP.append(sampleEntry)
         let stsd = fullBox("stsd", stsdP)
         let emptyFull = { (t: String) -> Data in fullBox(t, be32(0)) }
         var stblP = Data()

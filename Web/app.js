@@ -2666,7 +2666,7 @@ async function pollDiagnostics() {
     renderDiagChart();
 
     const avgRtt = Math.round(diagHist.reduce((s, p) => s + p.rtt, 0) / diagHist.length);
-    const mode = streamOn ? (cs?.mode === 'ws-pcm-lossless' ? 'Lossless PCM' : 'FLAC fMP4') : (ss.active ? 'Server active' : 'Idle (Mac)');
+    const mode = streamOn ? (cs?.label || cs?.mode || 'Lossless') : (ss.active ? 'Server active' : 'Idle (Mac)');
     const fmt = streamOn ? `${Math.round((ss.activeSampleRate || 48000) / 1000)} kHz · ${cs?.bitrateKbps || 1536} kbps` : `${Math.round((ss.activeSampleRate || 48000) / 1000)} kHz native`;
     const lead = streamOn ? `${cs?.leadMs ?? 0} / ${cs?.targetMs ?? 320} ms` : '—';
     const mb = ((cs?.bytesRx ?? 0) / 1048576).toFixed(2);
@@ -2959,8 +2959,8 @@ on($('#lyrlines'), 'click', '.lyr-line', (_, btn) => {
 
 /* ============ AirPlay & 24-bit Lossless Audio Stream + Telemetry ============ */
 const SELF_LABEL = () => /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) ? 'This phone' : 'This browser';
-let streamOn = false, streamAACWS = null, streamMS = null, streamMSURL = null, streamSB = null, streamLogTimer = 0, streamStatsTimer = 0;
-let streamCtx = null, streamGain = null, streamDest = null, streamPCMWS = null;
+let streamOn = false, streamAACWS = null, streamMS = null, streamMSURL = null, streamSB = null, streamLogTimer = 0, streamStatsTimer = 0, streamWatchTimer = 0;
+let streamCtx = null, streamGain = null, streamDest = null, streamPCMWS = null, streamWorkletNode = null;
 let streamLogQ = [];
 let localVol = Math.max(0, Math.min(100, +(localStorage.getItem('sonoris_local_vol') ?? 100) || 100)), localMute = false;
 let streamMeta = { permissionOK: true, lossless: true }, apList = [];
@@ -3002,10 +3002,12 @@ const stopStream = () => {
   streamOn = false;
   clearInterval(streamLogTimer); streamLogTimer = 0;
   clearInterval(streamStatsTimer); streamStatsTimer = 0;
+  clearTimeout(streamWatchTimer); streamWatchTimer = 0;
   if (wasOn) { logStreamEvent('stop', window.__sonorisStreamStats || {}); flushStreamLogs(); }
   window.__sonorisStreamStats = null;
   if (streamAACWS) { streamAACWS.onclose = streamAACWS.onerror = streamAACWS.onmessage = null; try { streamAACWS.close(); } catch {} streamAACWS = null; }
   if (streamPCMWS) { streamPCMWS.onclose = streamPCMWS.onerror = streamPCMWS.onmessage = null; try { streamPCMWS.close(); } catch {} streamPCMWS = null; }
+  if (streamWorkletNode) { try { streamWorkletNode.disconnect(); } catch {} streamWorkletNode = null; }
   if (streamGain) { try { streamGain.disconnect(); } catch {} streamGain = null; }
   streamDest = null;
   if (streamCtx) { try { streamCtx.close(); } catch {} streamCtx = null; }
@@ -3019,21 +3021,17 @@ const stopStream = () => {
 const STREAM_WORKLET_CODE = `class SonorisJitter extends AudioWorkletProcessor {
   constructor() {
     super();
-    this.cap = 32768; this.mask = 32767;
-    this.bufL = new Float32Array(32768); this.bufR = new Float32Array(32768);
-    this.wr = 0; this.rd = 0; this.primed = false; this.target = 6720;
+    this.cap = 65536; this.mask = 65535;
+    this.bufL = new Float32Array(65536); this.bufR = new Float32Array(65536);
+    this.wr = 0; this.rd = 0; this.primed = false; this.target = 13440;
     this.fade = 0; this.lastL = 0; this.lastR = 0; this.underruns = 0; this.tick = 0;
-    const onFrame = e => {
+    this.port.onmessage = e => {
       const { l, r, tgt } = e.data; if (!l) return;
       const n = l.length;
       if (tgt) this.target = tgt;
-      let fill = this.wr - Math.floor(this.rd);
+      const fill = this.wr - Math.floor(this.rd);
       if (fill + n >= this.cap - 512) { this.rd = this.wr - this.target; }
       for (let i = 0; i < n; i++) { const idx = this.wr & this.mask; this.bufL[idx] = l[i]; this.bufR[idx] = r[i]; this.wr++; }
-    };
-    this.port.onmessage = e => {
-      if (e.data && e.data.t === 'port' && e.data.port) { e.data.port.onmessage = onFrame; return; }
-      onFrame(e);
     };
   }
   process(_, outputs) {
@@ -3046,13 +3044,14 @@ const STREAM_WORKLET_CODE = `class SonorisJitter extends AudioWorkletProcessor {
     }
     if (fill < len + 16) {
       this.underruns++;
+      this.target = Math.min(26400, this.target + 2400);
       for (let i = 0; i < len; i++) { const g = Math.max(0, 1 - i / len); oL[i] = this.lastL * g; if (oR !== oL) oR[i] = this.lastR * g; }
       this.lastL = this.lastR = 0; this.primed = false;
-      this.port.postMessage({ underruns: this.underruns, fillMs: 0 });
+      this.port.postMessage({ underruns: this.underruns, fillMs: 0, targetMs: Math.round(this.target / 48) });
       return true;
     }
     const err = fill - this.target;
-    const rate = Math.max(0.993, Math.min(1.007, 1.0 + err * 0.0000016));
+    const rate = Math.max(0.994, Math.min(1.006, 1.0 + err * 0.0000014));
     for (let i = 0; i < len; i++) {
       const i0 = Math.floor(this.rd), frac = this.rd - i0;
       const a = i0 & this.mask, b = (i0 + 1) & this.mask;
@@ -3062,118 +3061,72 @@ const STREAM_WORKLET_CODE = `class SonorisJitter extends AudioWorkletProcessor {
       oL[i] = sL; if (oR !== oL) oR[i] = sR;
       this.lastL = sL; this.lastR = sR; this.rd += rate;
     }
-    if ((++this.tick & 31) === 0) this.port.postMessage({ underruns: this.underruns, fillMs: +(fill / 48).toFixed(1) });
+    if ((++this.tick & 31) === 0) this.port.postMessage({ underruns: this.underruns, fillMs: +(fill / 48).toFixed(1), targetMs: Math.round(this.target / 48) });
     return true;
   }
 }
 registerProcessor('sonoris-jitter', SonorisJitter);`;
 
-const STREAM_WORKER_CODE = `const IMA_STEP = [7,8,9,10,11,12,13,14,16,17,19,21,23,25,28,31,34,37,41,45,50,55,60,66,73,80,88,97,107,118,130,143,157,173,190,209,230,253,279,307,337,371,408,449,494,544,598,658,724,796,876,963,1060,1166,1282,1411,1552,1707,1878,2066,2272,2499,2749,3024,3327,3660,4026,4428,4871,5358,5894,6484,7132,7845,8630,9493,10442,11487,12635,13899,15289,16818,18500,20350,22385,24623,27086,29794,32767];
-const IMA_DELTA = [-1,-1,-1,-1,2,4,6,8,-1,-1,-1,-1,2,4,6,8];
-function imaDecode(code, st) {
-  const s = IMA_STEP[st.idx]; let d = s >> 3;
-  if (code & 4) d += s; if (code & 2) d += s >> 1; if (code & 1) d += s >> 2;
-  st.pred = Math.max(-32768, Math.min(32767, st.pred + ((code & 8) ? -d : d)));
-  st.idx = Math.max(0, Math.min(88, st.idx + IMA_DELTA[code & 15]));
-  return st.pred / 32768;
-}
-let ws = null, audioPort = null, chunkFrames = 0, outRate = 48000, servoRate = 1.0;
-let accL = null, accR = null, accLen = 0, phase = 0, prevL = 0, prevR = 0;
-self.onmessage = ev => {
-  const m = ev.data;
-  if (m.t === 'stop') { try { ws && ws.close(); } catch {} ws = null; return; }
-  if (m.t === 'fill') {
-    const errMs = m.leadMs - m.targetMs;
-    servoRate = Math.max(0.996, Math.min(1.004, 1.0 + errMs * 0.000018));
-    return;
+function buildLosslessCandidates() {
+  const MS = window.ManagedMediaSource || window.MediaSource;
+  if (!MS || typeof MS.isTypeSupported !== 'function') return [];
+  const preferALAC = IS_IOS() || !!window.ManagedMediaSource;
+  const order = preferALAC
+    ? [
+        { codec: 'alac', mime: 'audio/mp4; codecs="alac"', path: '/ws-audio-alac', label: '24-bit ALAC' },
+        { codec: 'flac', mime: 'audio/mp4; codecs="fLaC"', path: '/ws-audio-flac', label: '24-bit FLAC' },
+      ]
+    : [
+        { codec: 'flac', mime: 'audio/mp4; codecs="fLaC"', path: '/ws-audio-flac', label: '24-bit FLAC' },
+        { codec: 'flac', mime: 'audio/mp4; codecs="flac"', path: '/ws-audio-flac', label: '24-bit FLAC' },
+        { codec: 'alac', mime: 'audio/mp4; codecs="alac"', path: '/ws-audio-alac', label: '24-bit ALAC' },
+      ];
+  const seen = new Set(), out = [];
+  for (const c of order) {
+    if (!seen.has(c.codec) && MS.isTypeSupported(c.mime)) { seen.add(c.codec); out.push(c); }
   }
-  if (m.t !== 'start') return;
-  audioPort = m.port || null;
-  outRate = m.outRate || 48000;
-  chunkFrames = m.coalesce || 0;
-  if (chunkFrames > 0) { accL = new Float32Array(chunkFrames * 2); accR = new Float32Array(chunkFrames * 2); accLen = 0; phase = 0; prevL = prevR = 0; }
-  let lastSeq = -1, lastAt = 0, ewmaJit = 4, packetsRx = 0, seqGaps = 0;
-  const lSt = { pred: 0, idx: 0 }, rSt = { pred: 0, idx: 0 };
-  ws = new WebSocket(m.url);
-  ws.binaryType = 'arraybuffer';
-  ws.onmessage = e => {
-    if (!(e.data instanceof ArrayBuffer) || e.data.byteLength < 13) return;
-    const now = performance.now();
-    if (lastAt > 0) ewmaJit = ewmaJit * 0.92 + Math.min(80, Math.abs((now - lastAt) - 20)) * 0.08;
-    lastAt = now;
-    const tgtMs = Math.max(130, Math.min(260, Math.round(115 + ewmaJit * 4.5)));
-    packetsRx++;
-    const v = new DataView(e.data), seq = v.getUint32(0, true), frames = e.data.byteLength - 12;
-    lSt.pred = v.getInt16(4, true); lSt.idx = Math.min(88, v.getUint8(6));
-    rSt.pred = v.getInt16(8, true); rSt.idx = Math.min(88, v.getUint8(10));
-    const chL = new Float32Array(frames), chR = new Float32Array(frames);
-    const bytes = new Uint8Array(e.data, 12);
-    for (let i = 0; i < frames; i++) { const b = bytes[i]; chL[i] = imaDecode(b & 15, lSt); chR[i] = imaDecode(b >> 4, rSt); }
-    if (lastSeq >= 0 && seq !== ((lastSeq + 1) >>> 0)) {
-      seqGaps++;
-      const ramp = Math.min(120, frames);
-      for (let i = 0; i < ramp; i++) { const g = i / ramp; chL[i] *= g; chR[i] *= g; }
-    }
-    lastSeq = seq;
-    if (audioPort) {
-      audioPort.postMessage({ l: chL, r: chR, tgt: tgtMs * 48 }, [chL.buffer, chR.buffer]);
-      if ((packetsRx & 15) === 0 || packetsRx === 1) self.postMessage({ t: 'stats', packetsRx, seqGaps, jitterMs: +ewmaJit.toFixed(1), targetMs: tgtMs });
-    } else {
-      // Continuous stateful linear resampler from 48 kHz -> ctx.sampleRate * servoRate.
-      // Outputs exact integer sample chunks at native hardware sampleRate with ZERO boundary clicks.
-      const step = (48000 / outRate) * servoRate;
-      while (phase < frames) {
-        if (accLen >= accL.length) {
-          const nl = new Float32Array(accL.length * 2), nr = new Float32Array(accR.length * 2);
-          nl.set(accL); nr.set(accR); accL = nl; accR = nr;
-        }
-        const i0 = Math.floor(phase), frac = phase - i0;
-        const aL = i0 < 0 ? prevL : chL[i0], bL = i0 + 1 < frames ? chL[i0 + 1] : chL[frames - 1];
-        const aR = i0 < 0 ? prevR : chR[i0], bR = i0 + 1 < frames ? chR[i0 + 1] : chR[frames - 1];
-        accL[accLen] = aL + (bL - aL) * frac;
-        accR[accLen] = aR + (bR - aR) * frac;
-        accLen++;
-        phase += step;
-      }
-      phase -= frames;
-      prevL = chL[frames - 1]; prevR = chR[frames - 1];
-      while (accLen >= chunkFrames) {
-        const outL = accL.slice(0, chunkFrames), outR = accR.slice(0, chunkFrames);
-        const rem = accLen - chunkFrames;
-        if (rem > 0) { accL.copyWithin(0, chunkFrames, accLen); accR.copyWithin(0, chunkFrames, accLen); }
-        accLen = rem;
-        self.postMessage({ t: 'chunk', l: outL, r: outR, tgt: tgtMs * 48, packetsRx, seqGaps, jitterMs: +ewmaJit.toFixed(1), targetMs: tgtMs }, [outL.buffer, outR.buffer]);
-      }
-    }
-  };
-  ws.onclose = () => self.postMessage({ t: 'closed' });
-  ws.onerror = () => { try { ws && ws.close(); } catch {} };
-};`;
+  return out;
+}
 
-async function startLosslessStream() {
+async function startLosslessFMP4Stream(candidates, idx = 0) {
   const MS = window.ManagedMediaSource || window.MediaSource;
   const au = $('#liveaudio');
-  const mime = 'audio/mp4; codecs="flac"';
-  if (!MS || !au || typeof MS.isTypeSupported !== 'function' || !MS.isTypeSupported(mime)) return false;
+  const cand = candidates?.[idx];
+  if (!MS || !au || !cand) return false;
 
   const isManaged = !!window.ManagedMediaSource;
   const stStats = {
-    mode: isManaged ? 'managed-mse-flac-lossless' : 'mse-flac-lossless',
-    fragsRx: 0, bytesRx: 0, stalls: 0, underruns: 0, leadMs: 0, currentTime: 0, bitrateKbps: 0,
-    startedAt: Date.now(), playing: false, lossless: true,
+    mode: `${isManaged ? 'managed-mse' : 'mse'}-${cand.codec}-lossless`,
+    codec: cand.codec, label: cand.label, mime: cand.mime,
+    fragsRx: 0, bytesRx: 0, stalls: 0, underruns: 0, leadMs: 0, targetMs: 360,
+    currentTime: 0, bitrateKbps: 0, startedAt: Date.now(), playing: false, lossless: true,
   };
   streamOn = true; window.__sonorisStreamStats = stStats;
   const ms = new MS();
   streamMS = ms;
   const msURL = URL.createObjectURL(ms);
   streamMSURL = msURL;
+  au.setAttribute('disableremoteplayback', '');
   au.disableRemotePlayback = true;
+  au.preload = 'auto';
   au.loop = false;
   au.playbackRate = 1.0;
   au.srcObject = null;
-  au.src = msURL;
   applyLocalStreamVol();
-  logStreamEvent('lossless_start', { mode: stStats.mode, ios: IS_IOS(), pwa: IS_PWA() });
+  logStreamEvent('lossless_start', { mode: stStats.mode, codec: cand.codec, mime: cand.mime, ios: IS_IOS(), pwa: IS_PWA() });
+
+  let failedOver = false;
+  const failover = reason => {
+    if (failedOver || !streamOn || streamMS !== ms) return;
+    failedOver = true;
+    logStreamEvent('lossless_failover', { from: cand.codec, reason, fragsRx: stStats.fragsRx, cur: +(au.currentTime || 0).toFixed(3) });
+    stopStream();
+    if (idx + 1 < candidates.length) {
+      startLosslessFMP4Stream(candidates, idx + 1);
+    } else if (!startPCMStream()) {
+      startWAVStream();
+    }
+  };
 
   const q = [];
   let sb = null, playAttempted = false, lastPruneAt = 0;
@@ -3183,40 +3136,43 @@ async function startLosslessStream() {
     try {
       sb.appendBuffer(q.shift());
     } catch (e) {
-      logStreamEvent('sb_append_err', { msg: String(e?.message || e), qLen: q.length });
+      logStreamEvent('sb_append_err', { codec: cand.codec, msg: String(e?.message || e), qLen: q.length });
       if (e?.name === 'QuotaExceededError' && au.buffered.length) {
         try { sb.remove(0, Math.max(0, au.currentTime - 2)); } catch {}
+      } else {
+        failover('sb_append_err');
       }
     }
   };
   const governLiveEdge = () => {
     if (!au.buffered.length) return;
+    const bStart = au.buffered.start(0);
     const end = au.buffered.end(au.buffered.length - 1);
-    const cur = au.currentTime || 0;
+    if ((au.currentTime || 0) < bStart) { try { au.currentTime = bStart; } catch {} }
+    const cur = au.currentTime || bStart;
     const lead = end - cur;
     stStats.leadMs = Math.round(lead * 1000);
     stStats.currentTime = +cur.toFixed(3);
     const elapsedS = Math.max(0.5, (Date.now() - stStats.startedAt) / 1000);
     stStats.bitrateKbps = Math.round((stStats.bytesRx * 8) / elapsedS / 1000);
-    if (!playAttempted && lead >= 0.30) {
+    if (!playAttempted && lead >= 0.34) {
       playAttempted = true;
-      au.play().then(() => { stStats.playing = true; logStreamEvent('lossless_playing', { leadMs: stStats.leadMs }); }).catch(err => {
-        logStreamEvent('lossless_play_err', { msg: String(err?.message || err) });
+      au.play().then(() => { stStats.playing = true; logStreamEvent('lossless_playing', { codec: cand.codec, leadMs: stStats.leadMs }); }).catch(err => {
+        logStreamEvent('lossless_play_err', { codec: cand.codec, msg: String(err?.message || err) });
       });
-    } else if (au.paused && lead >= 0.42 && stStats.playing) {
+    } else if (au.paused && lead >= 0.45 && stStats.playing) {
       au.play().catch(() => {});
     }
-    // Never hard-jump during normal playback (zero skips); only recover if OS suspended for > 3.5s
-    if (lead > 3.5) {
+    if (lead > 3.8) {
       au.currentTime = Math.max(cur, end - 0.55);
       au.playbackRate = 1.0;
-      logStreamEvent('drift_recover', { fromLeadMs: Math.round(lead * 1000) });
-    } else if (lead > 1.1) {
+      logStreamEvent('drift_recover', { codec: cand.codec, fromLeadMs: Math.round(lead * 1000) });
+    } else if (lead > 1.2) {
       if (au.playbackRate !== 1.015) au.playbackRate = 1.015;
-    } else if (lead < 0.55 && au.playbackRate !== 1.0) {
+    } else if (lead < 0.60 && au.playbackRate !== 1.0) {
       au.playbackRate = 1.0;
     }
-    if (sb && !sb.updating && cur > 14 && Date.now() - lastPruneAt > 4000) {
+    if (sb && !sb.updating && cur - bStart > 14 && Date.now() - lastPruneAt > 4000) {
       lastPruneAt = Date.now();
       try { sb.remove(0, cur - 6); } catch {}
     }
@@ -3225,61 +3181,74 @@ async function startLosslessStream() {
   ms.addEventListener('sourceopen', () => {
     if (!streamOn || streamMS !== ms) return;
     try {
-      sb = ms.addSourceBuffer(mime);
+      sb = ms.addSourceBuffer(cand.mime);
       streamSB = sb;
       sb.addEventListener('updateend', () => { governLiveEdge(); flushQ(); });
-      sb.addEventListener('error', () => logStreamEvent('sb_error'));
+      sb.addEventListener('error', () => { logStreamEvent('sb_error', { codec: cand.codec }); failover('sb_error'); });
       flushQ();
     } catch (e) {
-      logStreamEvent('sb_init_err', { msg: String(e?.message || e) });
+      logStreamEvent('sb_init_err', { codec: cand.codec, msg: String(e?.message || e) });
+      failover('sb_init_err');
     }
   }, { once: true });
 
-  au.onwaiting = () => { if (stStats.playing) { stStats.stalls++; stStats.underruns++; logStreamEvent('waiting', { leadMs: stStats.leadMs, cur: +au.currentTime.toFixed(2) }); } };
-  au.onstalled = () => { if (stStats.playing) { stStats.stalls++; logStreamEvent('stalled', { leadMs: stStats.leadMs }); } };
+  au.onwaiting = () => { if (stStats.playing) { stStats.stalls++; stStats.underruns++; logStreamEvent('waiting', { codec: cand.codec, leadMs: stStats.leadMs, cur: +au.currentTime.toFixed(2) }); } };
+  au.onstalled = () => { if (stStats.playing) { stStats.stalls++; logStreamEvent('stalled', { codec: cand.codec, leadMs: stStats.leadMs }); } };
   au.onplaying = () => { stStats.playing = true; };
-  au.onerror = () => logStreamEvent('audio_el_err', { code: au.error?.code || 0 });
+  au.onerror = () => { logStreamEvent('audio_el_err', { codec: cand.codec, code: au.error?.code || 0 }); failover('audio_el_err'); };
 
+  au.src = msURL;
   au.play().catch(() => {});
 
-  const wsURL = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws-audio-lossless?key=${encodeURIComponent(KEY)}`;
+  const wsURL = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${cand.path}?key=${encodeURIComponent(KEY)}&did=${encodeURIComponent(DEVICE_ID)}`;
   const aacWS = new WebSocket(wsURL);
   aacWS.binaryType = 'arraybuffer';
   streamAACWS = aacWS;
-  aacWS.onopen = () => logStreamEvent('lossless_ws_open');
+  aacWS.onopen = () => logStreamEvent('lossless_ws_open', { codec: cand.codec });
   aacWS.onmessage = e => {
     if (!streamOn || streamAACWS !== aacWS || !(e.data instanceof ArrayBuffer)) return;
     stStats.fragsRx++;
     stStats.bytesRx += e.data.byteLength;
-    if (stStats.fragsRx === 1) logStreamEvent('lossless_init_seg', { bytes: e.data.byteLength });
-    if (q.length > 32) q.splice(0, q.length - 10);
+    if (stStats.fragsRx === 1) logStreamEvent('lossless_init_seg', { codec: cand.codec, bytes: e.data.byteLength });
+    if (q.length > 36) q.splice(0, q.length - 12);
     q.push(e.data);
     flushQ();
   };
   aacWS.onclose = ev => {
-    logStreamEvent('lossless_ws_close', { code: ev.code, fragsRx: stStats.fragsRx });
-    if (streamOn && streamAACWS === aacWS) { stopStream(); loadAirPlay(); toast('Audio stream closed'); }
+    logStreamEvent('lossless_ws_close', { codec: cand.codec, code: ev.code, fragsRx: stStats.fragsRx });
+    if (streamOn && streamAACWS === aacWS && !failedOver) { stopStream(); loadAirPlay(); toast('Audio stream closed'); }
   };
-  aacWS.onerror = () => { logStreamEvent('lossless_ws_err'); try { aacWS.close(); } catch {} };
+  aacWS.onerror = () => { logStreamEvent('lossless_ws_err', { codec: cand.codec }); try { aacWS.close(); } catch {} };
+
+  // Watchdog: if AVPlayer/MSE receives fragments but fails to advance currentTime within 2.8s, fail over cleanly
+  clearTimeout(streamWatchTimer);
+  streamWatchTimer = setTimeout(() => {
+    if (!streamOn || streamMS !== ms || failedOver) return;
+    if (stStats.fragsRx >= 4 && (au.currentTime || 0) < 0.05) {
+      failover('stalled_decode');
+    }
+  }, 2800);
 
   clearInterval(streamLogTimer); streamLogTimer = setInterval(flushStreamLogs, 2500);
   clearInterval(streamStatsTimer); streamStatsTimer = setInterval(() => {
     if (!streamOn || streamMS !== ms) return;
-    logStreamEvent('stats', { fragsRx: stStats.fragsRx, leadMs: stStats.leadMs, stalls: stStats.stalls, kbps: stStats.bitrateKbps, cur: stStats.currentTime });
+    stStats.currentTime = +(au.currentTime || 0).toFixed(3);
+    logStreamEvent('stats', { codec: cand.codec, fragsRx: stStats.fragsRx, leadMs: stStats.leadMs, stalls: stStats.stalls, kbps: stStats.bitrateKbps, cur: stStats.currentTime });
   }, 5000);
 
   updateAirPlayBtn(); renderPlayer(); renderAP(apList); updateMediaSession(S.tr);
-  toast('Streaming 24-bit Lossless to this device (Mac muted)');
+  toast(`Streaming ${cand.label} Lossless (Mac muted)`);
   return true;
 }
 
-function startPCMStream() {
+async function startPCMStream() {
   const AC = window.AudioContext || window.webkitAudioContext;
   const au = $('#liveaudio');
   if (!AC || !au) return false;
   const stStats = {
-    mode: 'ws-pcm-lossless', fragsRx: 0, bytesRx: 0, stalls: 0, underruns: 0,
-    leadMs: 120, currentTime: 0, bitrateKbps: 1536, startedAt: Date.now(), playing: false, lossless: true,
+    mode: 'ws-pcm-lossless', codec: 'pcm', label: 'Lossless PCM',
+    fragsRx: 0, bytesRx: 0, stalls: 0, underruns: 0, leadMs: 280, targetMs: 280,
+    currentTime: 0, bitrateKbps: 1536, startedAt: Date.now(), playing: false, lossless: true,
   };
   streamOn = true; window.__sonorisStreamStats = stStats;
   const ctx = new AC({ sampleRate: 48000 });
@@ -3292,18 +3261,42 @@ function startPCMStream() {
     const dest = ctx.createMediaStreamDestination();
     streamDest = dest;
     gain.connect(dest);
-    au.disableRemotePlayback = true;
-    au.loop = false;
-    au.muted = false;
+    au.disableRemotePlayback = true; au.loop = false; au.muted = false;
     au.srcObject = dest.stream;
     au.play().catch(err => logStreamEvent('pcm_audio_play_err', { msg: String(err?.message || err) }));
   } else {
     gain.connect(ctx.destination);
   }
   ctx.resume().catch(() => {});
-  logStreamEvent('pcm_start', { sr: ctx.sampleRate, ios: IS_IOS(), pwa: IS_PWA() });
 
-  let nextAt = 0, pcmBufL = new Float32Array(3840), pcmBufR = new Float32Array(3840), pcmFill = 0, pcmSR = 48000, targetLead = 0.32, needsFadeIn = false;
+  // Prefer off-main-thread AudioWorklet ring buffer whenever available (HTTPS / localhost)
+  let workletNode = null;
+  if (ctx.audioWorklet && typeof AudioWorkletNode === 'function') {
+    try {
+      const blob = new Blob([STREAM_WORKLET_CODE], { type: 'application/javascript' });
+      const url = URL.createObjectURL(blob);
+      await ctx.audioWorklet.addModule(url);
+      URL.revokeObjectURL(url);
+      if (streamOn && streamCtx === ctx) {
+        workletNode = new AudioWorkletNode(ctx, 'sonoris-jitter', { numberOfOutputs: 1, outputChannelCount: [2] });
+        workletNode.connect(gain);
+        streamWorkletNode = workletNode;
+        stStats.mode = 'worklet-pcm-lossless';
+        workletNode.port.onmessage = ev => {
+          if (!ev.data) return;
+          if (ev.data.underruns != null) stStats.underruns = ev.data.underruns;
+          if (ev.data.fillMs != null) stStats.leadMs = Math.round(ev.data.fillMs);
+          if (ev.data.targetMs != null) stStats.targetMs = ev.data.targetMs;
+          stStats.currentTime = +ctx.currentTime.toFixed(2);
+          if (!stStats.playing && stStats.leadMs > 0) { stStats.playing = true; logStreamEvent('pcm_worklet_playing', { leadMs: stStats.leadMs }); }
+        };
+      }
+    } catch {}
+  }
+  if (!streamOn || streamCtx !== ctx) return false;
+  logStreamEvent('pcm_start', { sr: ctx.sampleRate, worklet: !!workletNode, ios: IS_IOS(), pwa: IS_PWA() });
+
+  let nextAt = 0, pcmBufL = new Float32Array(3840), pcmBufR = new Float32Array(3840), pcmFill = 0, pcmSR = 48000, targetLead = 0.36, needsFadeIn = false;
   const flushPCM = () => {
     if (pcmFill < 1) return;
     const frames = pcmFill; pcmFill = 0;
@@ -3315,18 +3308,18 @@ function startPCMStream() {
     if (nextAt < now + 0.025) {
       if (stStats.playing) {
         stStats.underruns++;
-        targetLead = Math.min(0.55, targetLead + 0.06);
+        targetLead = Math.min(0.60, targetLead + 0.06);
         needsFadeIn = true;
       }
       nextAt = now + targetLead;
-    } else if (nextAt - now > 1.25) {
+    } else if (nextAt - now > 1.35) {
       nextAt = now + targetLead;
       needsFadeIn = true;
     }
     if (needsFadeIn) {
       needsFadeIn = false;
       const ramp = Math.min(96, frames);
-      for (let i = 0; i < ramp; i++) { const g = i / ramp; chL[i] *= g; chR[i] *= g; }
+      for (let i = 0; i < ramp; i++) { const g0 = i / ramp; chL[i] *= g0; chR[i] *= g0; }
     }
     const lead = nextAt - now;
     const rate = lead > targetLead + 0.09 ? 1.004 : (lead < targetLead - 0.07 ? 0.996 : 1.0);
@@ -3341,11 +3334,12 @@ function startPCMStream() {
     stStats.currentTime = +now.toFixed(2);
     if (!stStats.playing) { stStats.playing = true; logStreamEvent('pcm_playing', { leadMs: stStats.leadMs }); }
   };
-  const wsURL = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws-audio-pcm?key=${encodeURIComponent(KEY)}`;
+
+  const wsURL = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws-audio-pcm?key=${encodeURIComponent(KEY)}&did=${encodeURIComponent(DEVICE_ID)}`;
   const ws = new WebSocket(wsURL);
   ws.binaryType = 'arraybuffer';
   streamPCMWS = ws;
-  ws.onopen = () => logStreamEvent('pcm_ws_open');
+  ws.onopen = () => logStreamEvent('pcm_ws_open', { worklet: !!workletNode });
   ws.onmessage = e => {
     if (!streamOn || streamPCMWS !== ws || !(e.data instanceof ArrayBuffer) || e.data.byteLength < 12) return;
     if (ctx.state === 'suspended') ctx.resume().catch(() => {});
@@ -3357,11 +3351,17 @@ function startPCMStream() {
     if (frames < 1) return;
     const s16 = new Int16Array(e.data, 8, samples);
     const inv = 1 / 32768;
-    for (let i = 0; i < frames; i++) {
-      pcmBufL[pcmFill] = s16[i * 2] * inv;
-      pcmBufR[pcmFill] = s16[i * 2 + 1] * inv;
-      pcmFill++;
-      if (pcmFill >= 3840) flushPCM();
+    if (workletNode) {
+      const l = new Float32Array(frames), r = new Float32Array(frames);
+      for (let i = 0; i < frames; i++) { l[i] = s16[i * 2] * inv; r[i] = s16[i * 2 + 1] * inv; }
+      workletNode.port.postMessage({ l, r }, [l.buffer, r.buffer]);
+    } else {
+      for (let i = 0; i < frames; i++) {
+        pcmBufL[pcmFill] = s16[i * 2] * inv;
+        pcmBufR[pcmFill] = s16[i * 2 + 1] * inv;
+        pcmFill++;
+        if (pcmFill >= 3840) flushPCM();
+      }
     }
   };
   ws.onclose = ev => {
@@ -3373,37 +3373,39 @@ function startPCMStream() {
   clearInterval(streamLogTimer); streamLogTimer = setInterval(flushStreamLogs, 2500);
   clearInterval(streamStatsTimer); streamStatsTimer = setInterval(() => {
     if (!streamOn || streamPCMWS !== ws) return;
-    logStreamEvent('stats', { fragsRx: stStats.fragsRx, leadMs: stStats.leadMs, underruns: stStats.underruns, cur: stStats.currentTime });
+    logStreamEvent('stats', { mode: stStats.mode, fragsRx: stStats.fragsRx, leadMs: stStats.leadMs, underruns: stStats.underruns, cur: stStats.currentTime });
   }, 5000);
 
   updateAirPlayBtn(); renderPlayer(); renderAP(apList); updateMediaSession(S.tr);
-  toast('Streaming Lossless PCM to this device (Mac muted)');
+  toast('Streaming Lossless PCM (Mac muted)');
+  return true;
+}
+
+function startWAVStream() {
+  const au = $('#liveaudio');
+  if (!au) return false;
+  streamOn = true;
+  const stStats = { mode: 'wav-24bit-lossless', codec: 'wav', label: '24-bit WAV', fragsRx: 0, bytesRx: 0, stalls: 0, underruns: 0, leadMs: 350, targetMs: 350, currentTime: 0, bitrateKbps: 2304, startedAt: Date.now(), playing: false, lossless: true };
+  window.__sonorisStreamStats = stStats;
+  au.disableRemotePlayback = true; au.loop = false; au.srcObject = null;
+  au.src = qs(`/stream?did=${encodeURIComponent(DEVICE_ID)}`);
+  applyLocalStreamVol();
+  au.onplaying = () => { stStats.playing = true; };
+  au.play().catch(() => {});
+  updateAirPlayBtn(); renderPlayer(); renderAP(apList); updateMediaSession(S.tr);
+  toast('Streaming 24-bit Lossless WAV (Mac muted)');
   return true;
 }
 
 async function toggleStream() {
   if (streamOn) { stopStream(); loadAirPlay(); return toast('Switched back to Mac'); }
   if (!streamMeta.permissionOK) { api('/api/stream', { method: 'POST', body: JSON.stringify({ requestPermission: true }) }).catch(() => {}); return toast('Allow Screen Recording on your Mac first'); }
-  const MS = window.ManagedMediaSource || window.MediaSource;
-  if (!IS_IOS() && !window.__sonorisForceWAVStream && MS && typeof MS.isTypeSupported === 'function' && MS.isTypeSupported('audio/mp4; codecs="flac"')) {
-    if (await startLosslessStream()) return;
+  if (!window.__sonorisForceWAVStream && !window.__sonorisForcePCMStream) {
+    const cands = buildLosslessCandidates();
+    if (cands.length && await startLosslessFMP4Stream(cands, 0)) return;
   }
-  if (startPCMStream()) return;
-  // 24-bit Uncompressed Lossless WAV fallback (never lossy!)
-  const au = $('#liveaudio');
-  if (au) {
-    streamOn = true;
-    const stStats = { mode: 'wav-24bit-lossless', fragsRx: 0, bytesRx: 0, stalls: 0, underruns: 0, leadMs: 350, currentTime: 0, bitrateKbps: 2304, startedAt: Date.now(), playing: false, lossless: true };
-    window.__sonorisStreamStats = stStats;
-    au.disableRemotePlayback = true; au.loop = false; au.srcObject = null;
-    au.src = qs('/stream');
-    applyLocalStreamVol();
-    au.onplaying = () => { stStats.playing = true; };
-    au.play().catch(() => {});
-    updateAirPlayBtn(); renderPlayer(); renderAP(apList); updateMediaSession(S.tr);
-    toast('Streaming 24-bit Lossless WAV (Mac muted)');
-    return;
-  }
+  if (!window.__sonorisForceWAVStream && await startPCMStream()) return;
+  if (startWAVStream()) return;
   toast('Audio streaming unsupported');
 }
 const apIcon = k => (k || '').toLowerCase().includes('bluetooth') ? '<svg viewBox="0 0 24 24" width="18" height="18"><path d="M6.5 6.5l11 11L12 22V2l5.5 4.5-11 11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>' : (k || '').toLowerCase().includes('computer') || (k || '').toLowerCase().includes('speaker') ? '<svg viewBox="0 0 24 24" width="18" height="18"><rect x="3" y="4" width="18" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M2 20h20" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>' : svgIcon('i-ap', 18);

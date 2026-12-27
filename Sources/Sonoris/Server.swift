@@ -14,13 +14,16 @@ private final class NoDelaySocketPool<Base: AsyncSocketPool>: AsyncSocketPool, @
     func prepare() async throws { try await base.prepare() }
     func run() async throws { try await base.run() }
 
-    func suspendSocket(_ socket: Socket, untilReadyFor events: Socket.Events) async throws {
-        let fd = socket.file.rawValue
-        lock.lock()
+    private func needsNoDelay(_ fd: Int32) -> Bool {
+        lock.lock(); defer { lock.unlock() }
         let need = configured.insert(fd).inserted
         if configured.count > 256 { configured.removeAll(keepingCapacity: true); configured.insert(fd) }
-        lock.unlock()
-        if need {
+        return need
+    }
+
+    func suspendSocket(_ socket: Socket, untilReadyFor events: Socket.Events) async throws {
+        let fd = socket.file.rawValue
+        if needsNoDelay(fd) {
             var one: Int32 = 1
             _ = Darwin.setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, socklen_t(MemoryLayout<Int32>.size))
         }
@@ -264,12 +267,14 @@ final class RelayServer: @unchecked Sendable {
             let d: [String: Any] = ["appleScript": PerfMetrics.shared.snapshotDict(), "audioStream": AudioStreamer.shared.stats(), "permissions": perm]
             return jsonRes((try? JSONSerialization.data(withJSONObject: d)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}", req: req)
         case "/stream":
-            let sub = AudioStreamer.shared.subscribe(demoMode: AuthCache.shared.isDemo)
+            let sub = AudioStreamer.shared.subscribe(demoMode: AuthCache.shared.isDemo, deviceID: deviceID)
             return HTTPResponse(statusCode: .ok, headers: [.contentType: "audio/wav", .cacheControl: "no-store"], body: HTTPBodySequence(from: AudioChunkByteSequence(stream: sub.stream), suggestedBufferSize: 16_384))
-        case "/ws-audio-lossless", "/ws-audio-aac":
-            return try await WebSocketHTTPHandler(handler: MessageFrameWSHandler(handler: AudioStreamLosslessWSHandler(demoMode: AuthCache.shared.isDemo))).handleRequest(req)
+        case "/ws-audio-alac":
+            return try await WebSocketHTTPHandler(handler: MessageFrameWSHandler(handler: AudioStreamLosslessWSHandler(codec: .alac, demoMode: AuthCache.shared.isDemo, deviceID: deviceID))).handleRequest(req)
+        case "/ws-audio-flac", "/ws-audio-lossless":
+            return try await WebSocketHTTPHandler(handler: MessageFrameWSHandler(handler: AudioStreamLosslessWSHandler(codec: .flac, demoMode: AuthCache.shared.isDemo, deviceID: deviceID))).handleRequest(req)
         case "/ws-audio-pcm":
-            return try await WebSocketHTTPHandler(handler: MessageFrameWSHandler(handler: AudioStreamPCMWSHandler(demoMode: AuthCache.shared.isDemo))).handleRequest(req)
+            return try await WebSocketHTTPHandler(handler: MessageFrameWSHandler(handler: AudioStreamPCMWSHandler(demoMode: AuthCache.shared.isDemo, deviceID: deviceID))).handleRequest(req)
         case "/art":
             let pl = req.query["pl"] ?? "library", id = req.query["id"] ?? "", w = Int(req.query["w"] ?? "300") ?? 300
             if let data = await core.sizedArtwork(trackID: id, playlist: pl, width: w) {
@@ -330,10 +335,12 @@ struct RelayWSHandler: WSMessageHandler {
 }
 
 struct AudioStreamLosslessWSHandler: WSMessageHandler {
+    let codec: LosslessCodec
     let demoMode: Bool
+    let deviceID: String?
     func makeMessages(for client: AsyncStream<WSMessage>) async throws -> AsyncStream<WSMessage> {
         let (out, cont) = AsyncStream<WSMessage>.makeStream(bufferingPolicy: .bufferingNewest(64))
-        let sub = AudioStreamer.shared.subscribeLossless(demoMode: demoMode)
+        let sub = AudioStreamer.shared.subscribeLossless(codec: codec, demoMode: demoMode, deviceID: deviceID)
         Task {
             let pump = Task { for await frag in sub.stream { cont.yield(.data(frag)) }; cont.finish() }
             for await _ in client {}
@@ -345,9 +352,10 @@ struct AudioStreamLosslessWSHandler: WSMessageHandler {
 
 struct AudioStreamPCMWSHandler: WSMessageHandler {
     let demoMode: Bool
+    let deviceID: String?
     func makeMessages(for client: AsyncStream<WSMessage>) async throws -> AsyncStream<WSMessage> {
         let (out, cont) = AsyncStream<WSMessage>.makeStream(bufferingPolicy: .bufferingNewest(96))
-        let sub = AudioStreamer.shared.subscribePCM(demoMode: demoMode)
+        let sub = AudioStreamer.shared.subscribePCM(demoMode: demoMode, deviceID: deviceID)
         Task {
             let pump = Task { for await pkt in sub.stream { cont.yield(.data(pkt)) }; cont.finish() }
             for await _ in client {}
