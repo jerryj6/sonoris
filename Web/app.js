@@ -93,8 +93,8 @@ const LiquidGL = (() => {
         float fm;
         if(zero<.01){float capD=length(vec2(max(q.x-px,0.),q.y));fm=1.-smoothstep(2.0,3.0,capD);}
         else{float lo=min(px,zx),hi=max(px,zx);float segD=length(vec2(max(lo-q.x,max(q.x-hi,0.)),q.y));fm=(1.-smoothstep(2.0,3.0,segD))*smoothstep(lo-1.,lo,q.x)*(1.-smoothstep(hi,hi+1.,q.x));}
-        vec3 rail=mix(vec3(.74,.74,.78),vec3(.30,.31,.35),dark);
-        vec3 rc=mix(rail,accent,fm);float ra=tr*mix(mix(.52,.60,dark),.98,fm);
+        vec3 rail=mix(vec3(.65,.65,.70),vec3(.30,.31,.35),dark);
+        vec3 rc=mix(rail,accent,fm);float ra=tr*mix(mix(.64,.60,dark),.98,fm);
         if(ticks>1.5){float sp=trv/max(1.,ticks-1.);float idx=clamp(floor((q.x+trv*.5)/sp+.5),0.,ticks-1.);float td=length(q-vec2(-trv*.5+idx*sp,0.));float ta=(1.-smoothstep(.9,1.7,td))*mix(.28,.34,dark)*(1.-fm*.45);rc=mix(rc,mix(vec3(.18),vec3(.92),dark),ta*(1.-ra*.4));ra=max(ra,ta);}
         if(zero>.25){float nd=rr(q-vec2(zx,0.),vec2(.85,5.5),.85);float na=(1.-smoothstep(-.3,.7,nd))*mix(.30,.32,dark);if(na>0.){rc=mix(mix(vec3(.22),vec3(.90),dark),rc,ra);ra=max(ra,na);}}
         return vec4(rc,ra);}
@@ -155,11 +155,11 @@ const LiquidGL = (() => {
         float lo=min(py,0.),hi=max(py,0.);
         float segD=length(vec2(dx,max(lo-q.y,max(q.y-hi,0.))));
         float fm=(1.-smoothstep(1.9,2.85,segD))*smoothstep(lo-1.,lo,q.y)*(1.-smoothstep(hi,hi+1.,q.y));
-        vec3 railC=mix(vec3(.74,.74,.78),vec3(.29,.30,.34),dark);
-        return overC(vec4(mix(railC,accent,fm),tr*mix(mix(.52,.60,dark),.98,fm)),c);}
+        vec3 railC=mix(vec3(.65,.65,.70),vec3(.29,.30,.34),dark);
+        return overC(vec4(mix(railC,accent,fm),tr*mix(mix(.64,.60,dark),.98,fm)),c);}
       vec4 sc(vec2 q){
         vec4 c=scGrid(q);
-        vec3 railC=mix(vec3(.74,.74,.78),vec3(.29,.30,.34),dark);
+        vec3 railC=mix(vec3(.65,.65,.70),vec3(.29,.30,.34),dark);
         for(int i=0;i<10;i++){
           float dx=q.x-xs[i];
           if(abs(dx)>5.5)continue;
@@ -170,7 +170,7 @@ const LiquidGL = (() => {
           float lo=min(py,0.),hi=max(py,0.);
           float segD=length(vec2(dx,max(lo-q.y,max(q.y-hi,0.))));
           float fm=(1.-smoothstep(1.9,2.85,segD))*smoothstep(lo-1.,lo,q.y)*(1.-smoothstep(hi,hi+1.,q.y));
-          c=overC(vec4(mix(railC,accent,fm),tr*mix(mix(.52,.60,dark),.98,fm)),c);}
+          c=overC(vec4(mix(railC,accent,fm),tr*mix(mix(.64,.60,dark),.98,fm)),c);}
         return c;}
       vec4 abOne(vec2 q,vec2 off,float cx,float v){
         if(dot(off,off)<1e-6)return scOne(q,cx,v);
@@ -1645,7 +1645,7 @@ function setFocusMode(on, animate = true) {
   void sh.offsetWidth;
   requestAnimationFrame(() => {
     if (art) { art.style.transition = `transform .30s ${spring}`; art.style.transform = ''; }
-    if (info) { info.style.transition = `transform .22s ease 105ms, opacity .20s ease 105ms`; info.style.transform = ''; info.style.opacity = ''; }
+    if (info) { info.style.transition = `transform .20s ease 45ms, opacity .18s ease 45ms`; info.style.transform = ''; info.style.opacity = ''; }
     if (tr) { tr.style.transition = `transform .30s ${spring}`; tr.style.transform = ''; }
     if (qEl) {
       qEl.style.transition = `transform .28s ${spring} ${on ? '60ms' : '110ms'}, opacity .20s ease ${on ? '60ms' : '110ms'}`;
@@ -2791,7 +2791,7 @@ async function pollDiagnostics() {
     const fmt = streamOn ? `${Math.round((ss.activeSampleRate || 48000) / 1000)} kHz · ${cs?.bitrateKbps || 1536} kbps` : `${Math.round((ss.activeSampleRate || 48000) / 1000)} kHz native`;
     const lead = streamOn ? `${cs?.leadMs ?? 0} / ${cs?.targetMs ?? 320} ms` : '—';
     const mb = ((cs?.bytesRx ?? 0) / 1048576).toFixed(2);
-    const rx = streamOn ? `${curRx} (${mb} MB)` : `${ss.packetsSent ?? 0} sent`;
+    const rx = streamOn ? `${curRx} (${mb} MB)` : '—';
     const cards = [
       ['Stream', mode, streamOn ? 'ok' : ''],
       ['Format', fmt, ''],
@@ -2804,7 +2804,7 @@ async function pollDiagnostics() {
       ['Capture Gap Max', `${ss.scMaxGapMs ?? 0} ms (${ss.scGapsOver45ms ?? 0})`, (ss.scMaxGapMs ?? 0) > 45 ? 'warn' : ''],
       ['Queue / Shuffle', `${S.q?.ids?.length || 0} · ${S.s.shuffle ? 'Shuffled' : 'Order'}`, ''],
       ['WebSocket / Clients', `${ws?.readyState === 1 ? 'Live' : 'Off'} · ${ss.clients ?? 0} audio`, ws?.readyState === 1 ? 'ok' : 'warn'],
-      ['Build / Cache', 'v1.6.5 · sw-v15', ''],
+      ['Build / Cache', 'v1.6.5 · sw-v16', ''],
     ];
     $('#diaggrid').innerHTML = cards.map(([k, v, cls]) => `<div class="diag-stat"><div class="diag-k">${esc(k)}</div><div class="diag-v ${cls}">${esc(v)}</div></div>`).join('');
     const evs = (dbg.events || []).slice(-10).reverse();
@@ -2821,7 +2821,7 @@ $('#diagdetails')?.addEventListener('toggle', e => {
   if (e.target.open) {
     pollDiagnostics();
     diagTimer = setInterval(pollDiagnostics, 1000);
-    setTimeout(() => e.target.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 60);
+    setTimeout(() => { const sc = $('#view-settings .scroll'); if (sc) sc.scrollTo({ top: sc.scrollHeight, behavior: 'smooth' }); }, 90);
   }
 });
 $('#diagreset')?.addEventListener('click', () => { diagHist = []; diagPrevAt = 0; renderDiagChart(); toast('Telemetry graph cleared'); });

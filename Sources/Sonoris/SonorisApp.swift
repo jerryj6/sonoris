@@ -435,7 +435,7 @@ struct MenuContent: View {
             // Volume (or honest lossless stream lock status when Mac is muted for iPhone playback)
             if !core.activeStreamSummary.isEmpty {
                 HStack(spacing: 6) {
-                    Image(systemName: "waveform.badge.mic")
+                    Image(systemName: "waveform")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(accent)
                     Text("\(core.activeStreamSummary) · Mac muted")
@@ -586,7 +586,7 @@ struct PermissionsCard: View {
                 permRow(
                     "Accessibility",
                     ok: core.accessibilityOK,
-                    detail: "Required to play or queue Apple Music catalog songs.",
+                    detail: "Required for live Continue Playing queue sync and Apple Music catalog actions.",
                     actionLabel: "Grant"
                 ) {
                     _ = core.music.isAccessibilityTrusted(prompt: true)
@@ -595,7 +595,7 @@ struct PermissionsCard: View {
                 permRow(
                     "Audio Restreaming",
                     ok: streamGranted || core.isDemoMode,
-                    detail: "Stream 48 kHz audio to iPhone. Relaunch after granting.",
+                    detail: "Stream bit-exact 24-bit lossless audio (ALAC / FLAC) to iPhone. Relaunch after granting.",
                     actionLabel: "Grant"
                 ) {
                     _ = AudioStreamer.requestPermission()
