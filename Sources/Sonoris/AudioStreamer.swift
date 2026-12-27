@@ -69,13 +69,19 @@ final class AudioStreamer: NSObject, @unchecked Sendable, SCStreamOutput, SCStre
     static func hasPermission() -> Bool { CGPreflightScreenCaptureAccess() }
     @discardableResult static func requestPermission() -> Bool { CGRequestScreenCaptureAccess() }
 
-    static func wavHeader48k24BitStereo() -> Data {
+    static func formatSampleRateLabel(_ sr: Int) -> String {
+        sr % 1000 == 0 ? "\(sr / 1000) kHz" : String(format: "%.1f kHz", Double(sr) / 1000.0)
+    }
+
+    static func wavHeader24BitStereo(sampleRate: Int = 48_000) -> Data {
+        let sr = UInt32(max(44_100, sampleRate))
+        let byteRate = sr * 6
         var d = Data(capacity: 44)
         func u32(_ v: UInt32) { var le = v.littleEndian; d.append(Data(bytes: &le, count: 4)) }
         func u16(_ v: UInt16) { var le = v.littleEndian; d.append(Data(bytes: &le, count: 2)) }
         let sz: UInt32 = 0x7FFF_F000
         d.append(contentsOf: "RIFF".utf8); u32(sz + 36); d.append(contentsOf: "WAVEfmt ".utf8)
-        u32(16); u16(1); u16(2); u32(48_000); u32(288_000); u16(6); u16(24)
+        u32(16); u16(1); u16(2); u32(sr); u32(byteRate); u16(6); u16(24)
         d.append(contentsOf: "data".utf8); u32(sz)
         return d
     }
@@ -99,10 +105,11 @@ final class AudioStreamer: NSObject, @unchecked Sendable, SCStreamOutput, SCStre
 
     var activeCodecLabel: String {
         withLock {
-            if !alacClients.isEmpty { return "24-bit ALAC · \(activeSampleRate / 1000) kHz" }
-            if !flacClients.isEmpty { return "24-bit FLAC · \(activeSampleRate / 1000) kHz" }
+            let srLabel = Self.formatSampleRateLabel(activeSampleRate)
+            if !alacClients.isEmpty { return "24-bit ALAC · \(srLabel)" }
+            if !flacClients.isEmpty { return "24-bit FLAC · \(srLabel)" }
             if !pcmClients.isEmpty { return "Lossless PCM · 48 kHz" }
-            if !wavClients.isEmpty { return "24-bit WAV · 48 kHz" }
+            if !wavClients.isEmpty { return "24-bit WAV · \(srLabel)" }
             return ""
         }
     }
@@ -176,8 +183,8 @@ final class AudioStreamer: NSObject, @unchecked Sendable, SCStreamOutput, SCStre
                 "alacAvgEncodeMs": ((alacEncoder?.avgEncodeMs ?? 0) * 100).rounded() / 100,
                 "flacAvgEncodeMs": ((flacEncoder?.avgEncodeMs ?? 0) * 100).rounded() / 100,
                 "macMuteLocked": preStreamMacVolume != nil,
-                "format": "24-bit / \(activeSampleRate / 1000) kHz Bit-Exact Lossless ALAC + FLAC fMP4",
-                "wavFormat": "48 kHz / 24-bit Lossless WAV (2304 kbps)",
+                "format": "24-bit / \(Self.formatSampleRateLabel(activeSampleRate)) Bit-Exact Lossless ALAC + FLAC fMP4",
+                "wavFormat": "\(Self.formatSampleRateLabel(activeSampleRate)) / 24-bit Lossless WAV",
                 "lossless": true
             ]
         }
@@ -208,14 +215,17 @@ final class AudioStreamer: NSObject, @unchecked Sendable, SCStreamOutput, SCStre
 
     func subscribe(demoMode: Bool, deviceID: String? = nil) -> (id: UUID, stream: AsyncStream<Data>) {
         let id = UUID()
+        let desiredSR = demoMode ? 48_000 : Self.nativeOutputSampleRate()
         let s = AsyncStream<Data>(bufferingPolicy: .bufferingNewest(64)) { c in
-            c.yield(Self.wavHeader48k24BitStereo())
-            let start = withLock { () -> Bool in
+            let (start, sr) = withLock { () -> (Bool, Int) in
+                let st = !isCapturing
+                if st { ensureEncodersLocked(desiredSR: desiredSR) }
                 wavClients[id] = StreamClient(deviceID: deviceID, cont: c)
-                return !isCapturing
+                return (st, activeSampleRate)
             }
+            c.yield(Self.wavHeader24BitStereo(sampleRate: sr))
             c.onTermination = { [weak self] _ in self?.unsubscribe(id) }
-            logDebugEvent("server", "sub_lossless_wav", extra: ["demo": demoMode])
+            logDebugEvent("server", "sub_lossless_wav", extra: ["demo": demoMode, "sr": sr])
             notifyClientCount()
             if start { Task { await self.startCapture(demoMode: demoMode) } }
         }
@@ -461,8 +471,10 @@ final class AudioStreamer: NSObject, @unchecked Sendable, SCStreamOutput, SCStre
     }
 
     private func startTimers(demo: Bool) {
+        let sr = withLock { activeSampleRate }
+        let frames20ms = max(480, Int((Double(sr) * 0.020).rounded()))
         let silence16 = [Int16](repeating: 0, count: packetFrames * 2)
-        let silence24 = Data(count: packetFrames * 6)
+        let silence24 = Data(count: frames20ms * 6)
         let t = DispatchSource.makeTimerSource(queue: queue)
         t.schedule(deadline: .now() + .milliseconds(demo ? 0 : 120), repeating: .milliseconds(20), leeway: .milliseconds(2))
         t.setEventHandler { [weak self] in

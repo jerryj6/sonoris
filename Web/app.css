@@ -559,7 +559,7 @@ img { -webkit-user-drag: none; }
 .eq-cats { display: flex; gap: 7px; overflow-x: auto; padding: 0 18px 10px; scrollbar-width: none; -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent 100%); mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent 100%); }
 .eq-cats::-webkit-scrollbar { display: none; }
 .eq-chip { flex: none; padding: 6px 13px; border-radius: 9999px; font-size: 13px; font-weight: 600; background: var(--surface); color: var(--sub); }
-.eq-chip.on { background: var(--accent); color: var(--accent-ink); }
+.eq-chip.on { background: var(--accent-fill); color: var(--accent-ink); }
 .presets .row { min-height: 58px; }
 .presets .check { color: var(--accent); opacity: 0; display: flex; }
 .presets .row.sel .check { opacity: 1; } .presets .row.sel .rt { color: var(--accent-text); font-weight: 600; }

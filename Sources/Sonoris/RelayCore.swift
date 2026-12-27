@@ -66,6 +66,15 @@ final class AuthCache: @unchecked Sendable {
     var isDemo: Bool { lock.lock(); defer { lock.unlock() }; return demo }
 }
 
+/// Thread-safe monotonic generation counter so stale multi-track AX loops abort immediately
+/// whenever a newer Play / Play Next / Clear / Restore command arrives.
+final class QueueOpCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var gen: UInt64 = 0
+    @discardableResult func bump() -> UInt64 { lock.lock(); defer { lock.unlock() }; gen &+= 1; return gen }
+    func isCurrent(_ g: UInt64) -> Bool { lock.lock(); defer { lock.unlock() }; return gen == g }
+}
+
 // MARK: - Models
 
 struct NetworkEndpoint: Identifiable, Equatable, Sendable {
@@ -240,7 +249,8 @@ final class RelayCore: ObservableObject {
     private var lastBroadcastTrackID = ""
     private var lastBroadcastState: PlayState = .stopped
     private var lastBroadcastQVer: UInt64 = 0
-    private var seekGrace = Date.distantPast, volGrace = Date.distantPast, stateGrace = Date.distantPast, trackGrace = Date.distantPast, shuffleGrace = Date.distantPast
+    private var seekGrace = Date.distantPast, volGrace = Date.distantPast, stateGrace = Date.distantPast, trackGrace = Date.distantPast, shuffleGrace = Date.distantPast, favGrace = Date.distantPast
+    private let queueOp = QueueOpCounter()
     private var optPos = 0.0, optVol = 50
     private var optState: PlayState = .stopped
     private var optShuffle = false
@@ -266,9 +276,9 @@ final class RelayCore: ObservableObject {
                 guard let self else { return }
                 self.activeStreamSummary = AudioStreamer.shared.activeCodecLabel
                 if self.eqOutputTarget == .auto {
-                    if let t = self.snapshot.track, self.eqAutoEnabled {
+                    if let t = self.snapshot.track, self.eqAutoEnabled, t.id != self.eqManualOverrideID {
                         await self.runSmartAutoEQ(for: t)
-                    } else {
+                    } else if self.eq.enabled && self.eq.preset != "custom" {
                         await self.applyEQ(profileID: self.eq.preset)
                     }
                     let eqMsg = "{\"t\":\"eq\",\"eq\":\(self.eqJSON(includeProfiles: false))}"
@@ -725,6 +735,7 @@ final class RelayCore: ObservableObject {
         musicRunning = music.isRunning()
         musicWasRunning = musicRunning
         accessibilityOK = music.isAccessibilityTrusted(prompt: false)
+        streamPermissionOK = AudioStreamer.hasPermission() || isDemoMode
         var snap: PlayerSnapshot
         var capturedPosTsMs = Date().timeIntervalSince1970 * 1000.0
         if !needsFullPoll && snapshot.connected && snapshot.track != nil && musicRunning {
@@ -762,7 +773,7 @@ final class RelayCore: ObservableObject {
         }
 
         // Sync live favorite flips performed directly inside Music.app on the Mac
-        if let cur = snap.track, let existing = tracks[cur.id], existing.fav != cur.favorited, Date() >= stateGrace {
+        if let cur = snap.track, let existing = tracks[cur.id], existing.fav != cur.favorited, Date() >= stateGrace, Date() >= favGrace {
             applyFavoriteDelta(trackID: cur.id, favorited: cur.favorited)
         }
 
@@ -980,6 +991,7 @@ final class RelayCore: ObservableObject {
     // MARK: - Native Music.app Playback, Queue & AutoMix (Single Authoritative Source)
 
     func play(key: String, label: String, ids: [String], context: String? = nil, shuffle: Bool = false, catalog: CatalogMeta? = nil) {
+        let myGen = queueOp.bump()
         if let catalog, key.hasPrefix("cat|") { catalogMeta[key] = catalog }
         queueContextLabel = label
         let isShufflePl = shuffle || (context?.hasSuffix(":shuffle") == true)
@@ -1055,21 +1067,25 @@ final class RelayCore: ObservableObject {
             let (pl, id) = splitKey(startK)
             Task { [weak self] in
                 guard let self else { return }
-                await Task.detached { [music = self.music] in
+                await Task.detached { [music = self.music, op = self.queueOp] in
                     music.ensureRunning()
+                    guard op.isCurrent(myGen) else { return }
                     _ = music.clearNativeQueue()
                     try? music.setShuffle(true)
                     try? music.playTrack(id: id, inPlaylist: pl)
                     if finalIDs.count <= 40 {
                         usleep(350_000)
+                        guard op.isCurrent(myGen) else { return }
                         _ = music.clearNativeQueue()
                         for k in orderedRest {
+                            guard op.isCurrent(myGen) else { return }
                             let parts = k.split(separator: "|", maxSplits: 1)
                             let (rpl, rid) = parts.count == 2 ? (String(parts[0]), String(parts[1])) : ("library", k)
                             _ = music.insertLibraryTrackIntoNativeQueue(id: rid, inPlaylist: rpl, playNext: false)
                         }
                     }
                 }.value
+                guard self.queueOp.isCurrent(myGen) else { return }
                 self.needsFullPoll = true
                 self.wakePoll(full: true)
                 await self.syncQueueFromMusic(ensureOpen: true)
@@ -1084,21 +1100,25 @@ final class RelayCore: ObservableObject {
             : []
         Task { [weak self] in
             guard let self else { return }
-            await Task.detached { [music = self.music] in
+            await Task.detached { [music = self.music, op = self.queueOp] in
                 music.ensureRunning()
+                guard op.isCurrent(myGen) else { return }
                 _ = music.clearNativeQueue()
                 try? music.setShuffle(false)
                 try? music.playTrack(id: id, inPlaylist: pl)
                 if !remainingAlbumTracks.isEmpty {
                     usleep(350_000)
+                    guard op.isCurrent(myGen) else { return }
                     _ = music.clearNativeQueue()
                     for k in remainingAlbumTracks {
+                        guard op.isCurrent(myGen) else { return }
                         let parts = k.split(separator: "|", maxSplits: 1)
                         let (rpl, rid) = parts.count == 2 ? (String(parts[0]), String(parts[1])) : ("library", k)
                         _ = music.insertLibraryTrackIntoNativeQueue(id: rid, inPlaylist: rpl, playNext: false)
                     }
                 }
             }.value
+            guard self.queueOp.isCurrent(myGen) else { return }
             self.needsFullPoll = true
             self.wakePoll(full: true)
             self.scheduleQueueSync(ensureOpen: true, delaysMs: [250, 850])
@@ -1107,6 +1127,7 @@ final class RelayCore: ObservableObject {
 
     /// Native jump to any upcoming row inside Music.app's real `Continue Playing` queue.
     func queueJump(index: Int?, key: String, cid: String? = nil) {
+        queueOp.bump()
         if isDemoMode {
             guard var q = queue, q.active, !q.ids.isEmpty else { play(key: key, label: "", ids: [key]); return }
             let targetIdx = (index.flatMap { q.ids.indices.contains($0) && q.ids[$0] == key ? $0 : nil })
@@ -1143,8 +1164,10 @@ final class RelayCore: ObservableObject {
 
     /// Inserts a library or catalog track natively into Music.app's real `Continue Playing` queue.
     func queueInsert(_ key: String, next: Bool, catalog: CatalogMeta? = nil) {
+        queueOp.bump()
         if let catalog, key.hasPrefix("cat|") { catalogMeta[key] = catalog }
         if isDemoMode {
+            syncDemoPosition()
             guard var q = queue, q.active else { play(key: key, label: "", ids: [key], catalog: catalog); return }
             if let ex = q.ids.firstIndex(of: key) {
                 if ex == q.index { return }
@@ -1178,7 +1201,9 @@ final class RelayCore: ObservableObject {
     }
 
     func queueRemove(_ key: String, cid: String? = nil) {
+        queueOp.bump()
         if isDemoMode {
+            syncDemoPosition()
             guard var q = queue, q.active, let ex = q.ids.firstIndex(of: key), ex != q.index else { return }
             q.ids.remove(at: ex); if q.cids.indices.contains(ex) { q.cids.remove(at: ex) }
             if ex < q.index { q.index -= 1 }
@@ -1200,8 +1225,10 @@ final class RelayCore: ObservableObject {
     }
 
     func queueReorder(from: Int, to: Int, cid: String? = nil, afterCid: String? = nil) {
+        queueOp.bump()
         guard var q = queue, q.active, q.ids.indices.contains(from), q.ids.indices.contains(to), from != to, from != q.index else { return }
         if isDemoMode {
+            syncDemoPosition()
             let item = q.ids.remove(at: from); q.ids.insert(item, at: to)
             if q.cids.indices.contains(from) { let c = q.cids.remove(at: from); q.cids.insert(c, at: min(to, q.cids.count)) }
             if from < q.index && to >= q.index { q.index -= 1 } else if from > q.index && to <= q.index { q.index += 1 }
@@ -1219,7 +1246,9 @@ final class RelayCore: ObservableObject {
     }
 
     func clearQueue() {
+        queueOp.bump()
         if isDemoMode {
+            syncDemoPosition()
             if let q = queue, q.active, q.ids.indices.contains(q.index), snapshot.track != nil {
                 let curCID = q.cids.indices.contains(q.index) ? [q.cids[q.index]] : []
                 queue = PlayQueue(label: "", ids: [q.ids[q.index]], cids: curCID, index: 0, active: true)
@@ -1236,10 +1265,12 @@ final class RelayCore: ObservableObject {
 
     /// Restores upcoming tracks after a Clear Queue Undo WITHOUT restarting the currently playing song.
     func restoreQueue(ids: [String], label: String) {
+        let myGen = queueOp.bump()
         let curKey = snapshot.track.map { "\($0.playlistID.isEmpty ? "library" : $0.playlistID)|\($0.id)" } ?? ""
         let upcoming = ids.filter { !$0.isEmpty && $0 != curKey }
         if !label.isEmpty { queueContextLabel = label }
         if isDemoMode {
+            syncDemoPosition()
             let finalIDs = curKey.isEmpty ? upcoming : ([curKey] + upcoming)
             queue = finalIDs.isEmpty ? nil : PlayQueue(label: label, ids: finalIDs, cids: finalIDs, index: 0, active: true)
             qVer &+= 1
@@ -1250,15 +1281,17 @@ final class RelayCore: ObservableObject {
         guard !toAppend.isEmpty else { return }
         Task { [weak self] in
             guard let self else { return }
-            await Task.detached { [music = self.music] in
+            await Task.detached { [music = self.music, op = self.queueOp] in
                 music.ensureRunning()
                 for k in toAppend {
+                    guard op.isCurrent(myGen) else { return }
                     if k.hasPrefix("cat|") { continue }
                     let parts = k.split(separator: "|", maxSplits: 1)
                     let (pl, id) = parts.count == 2 ? (String(parts[0]), String(parts[1])) : ("library", k)
                     _ = music.insertLibraryTrackIntoNativeQueue(id: id, inPlaylist: pl, playNext: false)
                 }
             }.value
+            guard self.queueOp.isCurrent(myGen) else { return }
             await self.syncQueueFromMusic(ensureOpen: true)
         }
     }
@@ -1348,6 +1381,7 @@ final class RelayCore: ObservableObject {
             if !isDemoMode { Task.detached { [music] in try? music.setRepeat(r) } }
         case "favorite":
             let f = (value ?? 0) != 0
+            favGrace = now.addingTimeInterval(2.5)
             let target = key.map(splitKey)
             let tid = target?.id ?? snapshot.track?.id ?? ""
             if var t = snapshot.track, (key == nil || t.id == tid) { t.favorited = f; snapshot.track = t }
@@ -1461,13 +1495,16 @@ final class RelayCore: ObservableObject {
         let target = resolvedEQTarget()
         if let pid = profileID ?? (recomputeProfile && eq.preset != "custom" ? eq.preset : nil), let p = EQCatalog.profile(id: pid) {
             let comp = EQCatalog.composed(profile: p, target: target)
-            eq.preset = p.id; eq.profileName = p.name; eq.preamp = comp.preamp; eq.bands = comp.bands; eq.enabled = true; eqActiveProfileID = p.id
-            if profileID != nil { eqManualOverrideID = snapshot.track?.id ?? ""; eq.autoReason = "Manual: \(p.name) (\(target.shortLabel))" }
-            else if recomputeProfile {
+            eq.preset = p.id; eq.profileName = p.name; eq.preamp = comp.preamp; eq.bands = comp.bands; eqActiveProfileID = p.id
+            if profileID != nil {
+                eq.enabled = true
+                eqManualOverrideID = snapshot.track?.id ?? ""
+                eq.autoReason = "Manual: \(p.name) (\(target.shortLabel))"
+            } else if recomputeProfile {
                 let base = eq.autoReason.components(separatedBy: " · ").first ?? p.name
                 eq.autoReason = "\(base) · \(target.shortLabel)"
             }
-            if !isDemoMode {
+            if !isDemoMode && eq.enabled {
                 let pr = comp.preamp, bs = comp.bands
                 Task.detached { [music] in try? music.writeManual(preamp: pr, bands: bs); try? music.setEQEnabled(true, ensureManual: true) }
             }

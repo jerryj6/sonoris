@@ -10,6 +10,7 @@ enum LosslessCodec: String, Sendable {
 /// Zero lossy compression: captures at the Mac's native hardware sample rate (44.1 / 48 / 88.2 / 96 / 176.4 / 192 kHz)
 /// and delivers hardware-decoded lossless audio to iOS Safari ManagedMediaSource (ALAC / fLaC) & Chrome MediaSource (fLaC).
 final class LosslessFMP4Encoder: @unchecked Sendable {
+    private let lock = NSLock()
     private var converter: AudioConverterRef?
     let codec: LosslessCodec
     let sampleRate: Int
@@ -20,7 +21,8 @@ final class LosslessFMP4Encoder: @unchecked Sendable {
     private var seqNum: UInt32 = 1
     private var samplesSent: UInt64 = 0
     private(set) var initSegment = Data()
-    private(set) var avgEncodeMs: Double = 0
+    private var _avgEncodeMs: Double = 0
+    var avgEncodeMs: Double { lock.lock(); defer { lock.unlock() }; return _avgEncodeMs }
     private var encodeCount: UInt64 = 0
     private var maxPacketSize: UInt32 = 65536
 
@@ -84,6 +86,7 @@ final class LosslessFMP4Encoder: @unchecked Sendable {
     }
 
     func reset() {
+        lock.lock(); defer { lock.unlock() }
         pcmRing.removeAll(keepingCapacity: true)
         pcmReadOff = 0
         seqNum = 1
@@ -93,6 +96,7 @@ final class LosslessFMP4Encoder: @unchecked Sendable {
 
     /// Appends 24-bit signed little-endian interleaved stereo PCM (6 bytes/frame) and emits lossless ALAC/FLAC fMP4 fragments.
     func encode(pcm24: Data) -> [Data] {
+        lock.lock(); defer { lock.unlock() }
         guard let conv = converter, !pcm24.isEmpty else { return [] }
         pcmRing.append(pcm24)
         let bytesPerFrame = 6
@@ -105,7 +109,7 @@ final class LosslessFMP4Encoder: @unchecked Sendable {
             if let pkt = encodeOnePacket(conv: conv, pcm24Chunk: chunk) {
                 let dt = (CFAbsoluteTimeGetCurrent() - t0) * 1000
                 encodeCount &+= 1
-                avgEncodeMs = encodeCount == 1 ? dt : (avgEncodeMs * 0.9 + dt * 0.1)
+                _avgEncodeMs = encodeCount == 1 ? dt : (_avgEncodeMs * 0.9 + dt * 0.1)
                 let frag = Self.buildMediaFragment(seqNum: seqNum, baseDecodeTime: samplesSent, sampleDuration: UInt32(framesPerPacket), packet: pkt)
                 seqNum &+= 1
                 samplesSent &+= UInt64(framesPerPacket)

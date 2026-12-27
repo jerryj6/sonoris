@@ -183,7 +183,7 @@ final class RelayServer: @unchecked Sendable {
         guard AuthCache.shared.isAuthorized(key: reqKey, deviceID: deviceID) else {
             return HTTPResponse(statusCode: .unauthorized, headers: [.contentType: "application/json"], body: Data("{\"error\":\"unauthorized\"}".utf8))
         }
-        if let deviceID, !deviceID.isEmpty, path != "/art" && path != "/ws-audio" {
+        if let deviceID, !deviceID.isEmpty, path != "/art" && !path.hasPrefix("/ws-audio") {
             Task { @MainActor in core.touchDevice(id: deviceID, name: deviceName, userAgent: ua, ip: ip, pwa: isPWA, online: nil) }
         }
 
