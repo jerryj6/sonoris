@@ -114,6 +114,7 @@ final class RelayCore: ObservableObject {
     @Published var automationOK = false
     @Published var automationDenied = false
     @Published var accessibilityOK = false
+    @Published var streamPermissionOK: Bool = AudioStreamer.hasPermission()
     @Published var libraryCount = 0
     @Published var playlistCount = 0
     @Published var endpoints: [NetworkEndpoint] = []
@@ -126,6 +127,11 @@ final class RelayCore: ObservableObject {
     @Published var accentHex: String = UserDefaults.standard.string(forKey: "sonorisAccentHex") ?? "#E83B4A"
     @Published var themeMode: String = UserDefaults.standard.string(forKey: "sonorisThemeMode") ?? "system"
     @Published var activeStreamSummary = ""
+
+    func refreshPermissions() {
+        streamPermissionOK = AudioStreamer.hasPermission() || isDemoMode
+        accessibilityOK = isDemoMode || music.isAccessibilityTrusted(prompt: false)
+    }
 
     func setTheme(theme: String?, accent: String?) {
         if let t = theme, ["system", "light", "dark"].contains(t), t != themeMode {
@@ -271,6 +277,7 @@ final class RelayCore: ObservableObject {
             }
         }
         if isDemoMode {
+            streamPermissionOK = true
             loadDemoLibrary()
             Task { await server.start(core: self) }
             return
@@ -1223,6 +1230,35 @@ final class RelayCore: ObservableObject {
         Task { [weak self] in
             guard let self else { return }
             await Task.detached { [music = self.music] in _ = music.clearNativeQueue() }.value
+            await self.syncQueueFromMusic(ensureOpen: true)
+        }
+    }
+
+    /// Restores upcoming tracks after a Clear Queue Undo WITHOUT restarting the currently playing song.
+    func restoreQueue(ids: [String], label: String) {
+        let curKey = snapshot.track.map { "\($0.playlistID.isEmpty ? "library" : $0.playlistID)|\($0.id)" } ?? ""
+        let upcoming = ids.filter { !$0.isEmpty && $0 != curKey }
+        if !label.isEmpty { queueContextLabel = label }
+        if isDemoMode {
+            let finalIDs = curKey.isEmpty ? upcoming : ([curKey] + upcoming)
+            queue = finalIDs.isEmpty ? nil : PlayQueue(label: label, ids: finalIDs, cids: finalIDs, index: 0, active: true)
+            qVer &+= 1
+            pushState(force: true, includeQueue: true)
+            return
+        }
+        let toAppend = Array(upcoming.prefix(24))
+        guard !toAppend.isEmpty else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            await Task.detached { [music = self.music] in
+                music.ensureRunning()
+                for k in toAppend {
+                    if k.hasPrefix("cat|") { continue }
+                    let parts = k.split(separator: "|", maxSplits: 1)
+                    let (pl, id) = parts.count == 2 ? (String(parts[0]), String(parts[1])) : ("library", k)
+                    _ = music.insertLibraryTrackIntoNativeQueue(id: id, inPlaylist: pl, playNext: false)
+                }
+            }.value
             await self.syncQueueFromMusic(ensureOpen: true)
         }
     }

@@ -12,9 +12,40 @@ final class AppUIState: ObservableObject {
     @Published var confirmRotateKey = false
     @Published var editingID: String?
     @Published var editingName = ""
+    @Published var scrubPos: Double?
+    @Published var dragVol: Double?
+    @Published var confirmRemoveID: String?
     @Published var loginItem = (SMAppService.mainApp.status == .enabled)
     private var toastTask: Task<Void, Never>?
     private var rotateTask: Task<Void, Never>?
+    private var removeArmTask: Task<Void, Never>?
+    private var lastVolSend = Date.distantPast
+
+    func refreshLoginItem() {
+        loginItem = (SMAppService.mainApp.status == .enabled)
+    }
+
+    func sendVolumeThrottled(_ v: Double, core: RelayCore, force: Bool = false) {
+        let now = Date()
+        guard force || now.timeIntervalSince(lastVolSend) >= 0.05 else { return }
+        lastVolSend = now
+        Task { await core.control("volume", value: v) }
+    }
+
+    func armRemoveDevice(_ id: String, execute: () -> Void) {
+        if confirmRemoveID == id {
+            confirmRemoveID = nil
+            removeArmTask?.cancel()
+            execute()
+        } else {
+            confirmRemoveID = id
+            removeArmTask?.cancel()
+            removeArmTask = Task {
+                try? await Task.sleep(nanoseconds: 4_000_000_000)
+                if !Task.isCancelled && self.confirmRemoveID == id { self.confirmRemoveID = nil }
+            }
+        }
+    }
 
     func copy(_ text: String, label: String = "Copied") {
         NSPasteboard.general.clearContents()
@@ -198,7 +229,7 @@ struct AppIconView: View {
             .scaledToFill()
             .frame(width: size, height: size)
             .clipShape(RoundedRectangle(cornerRadius: r, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: r, style: .continuous).strokeBorder(.white.opacity(0.16), lineWidth: 0.5))
+            .overlay(RoundedRectangle(cornerRadius: r, style: .continuous).strokeBorder(.primary.opacity(0.12), lineWidth: 0.5))
     }
 }
 
@@ -257,7 +288,6 @@ struct QRImage: View {
 struct MenuContent: View {
     @ObservedObject var core: RelayCore
     @ObservedObject var ui: AppUIState
-    var streamGranted: Bool = AudioStreamer.hasPermission()
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismiss) private var dismiss
 
@@ -267,7 +297,7 @@ struct MenuContent: View {
         var n = 0
         if !core.automationOK { n += 1 }
         if !core.accessibilityOK { n += 1 }
-        if !(streamGranted || core.isDemoMode) { n += 1 }
+        if !(core.streamPermissionOK || core.isDemoMode) { n += 1 }
         return n
     }
 
@@ -315,11 +345,14 @@ struct MenuContent: View {
 
             Divider()
 
-            if ui.popoverTab == 0 {
-                remotePane
-            } else {
-                pairPane
+            Group {
+                if ui.popoverTab == 0 {
+                    remotePane
+                } else {
+                    pairPane
+                }
             }
+            .frame(minHeight: 248, alignment: .top)
 
             Divider()
 
@@ -346,6 +379,8 @@ struct MenuContent: View {
         .tint(accent)
         .preferredColorScheme(BrandArt.scheme(from: core.themeMode))
         .onAppear {
+            ui.refreshLoginItem()
+            core.refreshPermissions()
             if !ui.popoverInit {
                 ui.popoverInit = true
                 ui.popoverTab = core.devices.isEmpty ? 1 : 0
@@ -380,19 +415,33 @@ struct MenuContent: View {
                 Spacer(minLength: 0)
             }
 
-            // Progress bar
+            // Scrubbable progress bar
             if let t = core.snapshot.track, t.duration > 0 {
-                let frac = max(0, min(1, core.snapshot.position / t.duration))
+                let shownPos = ui.scrubPos ?? core.snapshot.position
                 VStack(spacing: 3) {
-                    ProgressView(value: frac)
-                        .progressViewStyle(.linear)
-                        .tint(accent)
+                    Slider(
+                        value: Binding(
+                            get: { max(0, min(t.duration, ui.scrubPos ?? core.snapshot.position)) },
+                            set: { ui.scrubPos = $0 }
+                        ),
+                        in: 0...max(1, t.duration),
+                        onEditingChanged: { editing in
+                            if !editing, let target = ui.scrubPos {
+                                ui.scrubPos = nil
+                                Task { await core.control("seek", value: target) }
+                            }
+                        }
+                    )
+                    .controlSize(.mini)
+                    .tint(accent)
+                    .accessibilityLabel("Playback position")
                     HStack {
-                        Text(formatTime(core.snapshot.position))
+                        Text(formatTime(shownPos))
                         Spacer()
-                        Text("-\(formatTime(max(0, t.duration - core.snapshot.position)))")
+                        Text("-\(formatTime(max(0, t.duration - shownPos)))")
                     }
                     .font(.system(size: 10, design: .monospaced))
+                    .monospacedDigit()
                     .foregroundStyle(.tertiary)
                 }
             }
@@ -409,16 +458,19 @@ struct MenuContent: View {
                     .buttonStyle(.glass)
                     .buttonBorderShape(.circle)
                     .help("Previous")
+                    .accessibilityLabel("Previous track")
 
                     Button { Task { await core.control("playpause", value: nil) } } label: {
                         Image(systemName: core.snapshot.state == .playing ? "pause.fill" : "play.fill")
                             .font(.system(size: 16, weight: .semibold))
+                            .offset(x: core.snapshot.state == .playing ? 0 : 1.5)
                             .frame(width: 44, height: 44)
                     }
                     .buttonStyle(.glassProminent)
                     .buttonBorderShape(.circle)
                     .tint(accent)
                     .help(core.snapshot.state == .playing ? "Pause" : "Play")
+                    .accessibilityLabel(core.snapshot.state == .playing ? "Pause" : "Play")
 
                     Button { Task { await core.control("next", value: nil) } } label: {
                         Image(systemName: "forward.end.fill")
@@ -428,6 +480,7 @@ struct MenuContent: View {
                     .buttonStyle(.glass)
                     .buttonBorderShape(.circle)
                     .help("Next")
+                    .accessibilityLabel("Next track")
                     Spacer()
                 }
             }
@@ -458,15 +511,26 @@ struct MenuContent: View {
                             .frame(width: 18)
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(core.snapshot.mute ? "Unmute" : "Mute")
                     Slider(
                         value: Binding(
-                            get: { Double(core.snapshot.mute ? 0 : core.snapshot.volume) },
-                            set: { v in Task { await core.control("volume", value: v) } }
+                            get: { ui.dragVol ?? Double(core.snapshot.mute ? 0 : core.snapshot.volume) },
+                            set: { v in
+                                ui.dragVol = v
+                                ui.sendVolumeThrottled(v, core: core)
+                            }
                         ),
-                        in: 0...100
+                        in: 0...100,
+                        onEditingChanged: { editing in
+                            if !editing, let v = ui.dragVol {
+                                ui.dragVol = nil
+                                ui.sendVolumeThrottled(v, core: core, force: true)
+                            }
+                        }
                     )
                     .controlSize(.small)
                     .tint(accent)
+                    .accessibilityLabel("Volume")
                     Image(systemName: "speaker.wave.3.fill")
                         .font(.system(size: 10))
                         .foregroundStyle(.tertiary)
@@ -519,6 +583,7 @@ struct MenuContent: View {
                 .buttonStyle(.glass)
                 .controlSize(.small)
                 .help("New PIN")
+                .accessibilityLabel("Generate new pairing PIN")
             }
 
             Text(displayURL(core.activeURL))
@@ -553,6 +618,7 @@ struct MenuContent: View {
                     .buttonStyle(.glass)
                     .controlSize(.small)
                     .help("Open in browser")
+                    .accessibilityLabel("Open Sonoris in browser")
                 }
             }
         }
@@ -564,7 +630,6 @@ struct MenuContent: View {
 
 struct PermissionsCard: View {
     @ObservedObject var core: RelayCore
-    var streamGranted: Bool = AudioStreamer.hasPermission()
 
     var body: some View {
         GroupBox {
@@ -594,11 +659,12 @@ struct PermissionsCard: View {
                 Divider()
                 permRow(
                     "Audio Restreaming",
-                    ok: streamGranted || core.isDemoMode,
+                    ok: core.streamPermissionOK || core.isDemoMode,
                     detail: "Stream bit-exact 24-bit lossless audio (ALAC / FLAC) to iPhone. Relaunch after granting.",
                     actionLabel: "Grant"
                 ) {
                     _ = AudioStreamer.requestPermission()
+                    core.refreshPermissions()
                 }
             }
             .padding(4)
@@ -632,7 +698,6 @@ struct PermissionsCard: View {
 struct MainWindow: View {
     @ObservedObject var core: RelayCore
     @ObservedObject var ui: AppUIState
-    var streamGranted: Bool = AudioStreamer.hasPermission()
     private var accent: Color { BrandArt.color(fromHex: core.accentHex) }
 
     var body: some View {
@@ -642,17 +707,17 @@ struct MainWindow: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Sonoris").font(.system(size: 18, weight: .bold))
                     Text("\(core.libraryCount) songs · \(core.devices.count) paired · \(core.clientCount) live")
-                        .font(.system(size: 11.5)).foregroundStyle(.secondary)
+                        .font(.system(size: 11.5)).monospacedDigit().foregroundStyle(.secondary)
                 }
                 Spacer()
                 Picker("", selection: $ui.tab) {
                     Text("Setup").tag(0)
-                    Text("Devices (\(core.devices.count))").tag(1)
+                    Text(core.devices.isEmpty ? "Devices" : "Devices (\(core.devices.count))").tag(1)
                     Text("Now Playing").tag(2)
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .frame(width: 280)
+                .frame(width: 304)
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 14)
@@ -667,9 +732,13 @@ struct MainWindow: View {
             .padding(20)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
-        .frame(width: 680, height: 492)
+        .frame(width: 680, height: 536)
         .tint(accent)
         .preferredColorScheme(BrandArt.scheme(from: core.themeMode))
+        .onAppear {
+            ui.refreshLoginItem()
+            core.refreshPermissions()
+        }
     }
 
     private var setupView: some View {
@@ -691,6 +760,7 @@ struct MainWindow: View {
                                 .buttonStyle(.glass)
                                 .controlSize(.small)
                                 .help("Generate new PIN")
+                                .accessibilityLabel("Generate new pairing PIN")
                         }
 
                         VStack(alignment: .leading, spacing: 5) {
@@ -704,6 +774,7 @@ struct MainWindow: View {
                 }
                 .frame(width: 224)
 
+                ScrollView {
                 VStack(spacing: 12) {
                     GroupBox {
                         VStack(alignment: .leading, spacing: 10) {
@@ -763,9 +834,11 @@ struct MainWindow: View {
                         Text("Connection").font(.subheadline).fontWeight(.semibold).foregroundStyle(.secondary)
                     }
 
-                    PermissionsCard(core: core, streamGranted: streamGranted)
+                    PermissionsCard(core: core)
                 }
                 .frame(maxWidth: .infinity)
+                }
+                .scrollBounceBehavior(.basedOnSize)
             }
 
             Spacer(minLength: 0)
@@ -875,15 +948,24 @@ struct MainWindow: View {
                                     if ui.editingID != dev.id {
                                         GlassEffectContainer(spacing: 6) {
                                             HStack(spacing: 6) {
-                                                Button { ui.editingID = dev.id; ui.editingName = dev.name } label: {
+                                                Button { ui.editingID = dev.id; ui.editingName = dev.name; ui.confirmRemoveID = nil } label: {
                                                     Image(systemName: "pencil")
                                                 }
                                                 .buttonStyle(.glass).controlSize(.small).help("Rename device")
+                                                .accessibilityLabel("Rename \(dev.name)")
 
-                                                Button { core.removeDevice(id: dev.id) } label: {
-                                                    Image(systemName: "trash").foregroundStyle(.red)
+                                                Button {
+                                                    ui.armRemoveDevice(dev.id) { core.removeDevice(id: dev.id) }
+                                                } label: {
+                                                    if ui.confirmRemoveID == dev.id {
+                                                        Text("Confirm?").font(.system(size: 11, weight: .semibold)).foregroundStyle(.red)
+                                                    } else {
+                                                        Image(systemName: "trash").foregroundStyle(.red)
+                                                    }
                                                 }
-                                                .buttonStyle(.glass).controlSize(.small).help("Remove device")
+                                                .buttonStyle(.glass).controlSize(.small)
+                                                .help(ui.confirmRemoveID == dev.id ? "Click again to revoke device" : "Remove device")
+                                                .accessibilityLabel("Remove \(dev.name)")
                                             }
                                         }
                                     }
@@ -916,15 +998,31 @@ struct MainWindow: View {
                         .controlSize(.small)
 
                         if t.duration > 0 {
-                            let frac = max(0, min(1, core.snapshot.position / t.duration))
+                            let shownPos = ui.scrubPos ?? core.snapshot.position
                             VStack(spacing: 4) {
-                                ProgressView(value: frac).progressViewStyle(.linear).tint(accent)
+                                Slider(
+                                    value: Binding(
+                                        get: { max(0, min(t.duration, ui.scrubPos ?? core.snapshot.position)) },
+                                        set: { ui.scrubPos = $0 }
+                                    ),
+                                    in: 0...max(1, t.duration),
+                                    onEditingChanged: { editing in
+                                        if !editing, let target = ui.scrubPos {
+                                            ui.scrubPos = nil
+                                            Task { await core.control("seek", value: target) }
+                                        }
+                                    }
+                                )
+                                .controlSize(.small)
+                                .tint(accent)
+                                .accessibilityLabel("Playback position")
                                 HStack {
-                                    Text(formatTime(core.snapshot.position))
+                                    Text(formatTime(shownPos))
                                     Spacer()
-                                    Text("-\(formatTime(max(0, t.duration - core.snapshot.position)))")
+                                    Text("-\(formatTime(max(0, t.duration - shownPos)))")
                                 }
                                 .font(.system(size: 10.5, design: .monospaced))
+                                .monospacedDigit()
                                 .foregroundStyle(.tertiary)
                             }
                             .padding(.top, 4)
@@ -945,15 +1043,18 @@ struct MainWindow: View {
                             }
                             .buttonStyle(.glass)
                             .buttonBorderShape(.circle)
+                            .accessibilityLabel("Previous track")
 
                             Button { Task { await core.control("playpause", value: nil) } } label: {
                                 Image(systemName: core.snapshot.state == .playing ? "pause.fill" : "play.fill")
                                     .font(.system(size: 18, weight: .semibold))
+                                    .offset(x: core.snapshot.state == .playing ? 0 : 1.5)
                                     .frame(width: 50, height: 50)
                             }
                             .buttonStyle(.glassProminent)
                             .buttonBorderShape(.circle)
                             .tint(accent)
+                            .accessibilityLabel(core.snapshot.state == .playing ? "Pause" : "Play")
 
                             Button { Task { await core.control("next", value: nil) } } label: {
                                 Image(systemName: "forward.end.fill")
@@ -962,6 +1063,7 @@ struct MainWindow: View {
                             }
                             .buttonStyle(.glass)
                             .buttonBorderShape(.circle)
+                            .accessibilityLabel("Next track")
                         }
                     }
                     .padding(.top, 4)
@@ -987,15 +1089,26 @@ struct MainWindow: View {
                                     .font(.system(size: 12)).foregroundStyle(.secondary).frame(width: 20)
                             }
                             .buttonStyle(.plain)
+                            .accessibilityLabel(core.snapshot.mute ? "Unmute" : "Mute")
                             Slider(
                                 value: Binding(
-                                    get: { Double(core.snapshot.mute ? 0 : core.snapshot.volume) },
-                                    set: { v in Task { await core.control("volume", value: v) } }
+                                    get: { ui.dragVol ?? Double(core.snapshot.mute ? 0 : core.snapshot.volume) },
+                                    set: { v in
+                                        ui.dragVol = v
+                                        ui.sendVolumeThrottled(v, core: core)
+                                    }
                                 ),
-                                in: 0...100
+                                in: 0...100,
+                                onEditingChanged: { editing in
+                                    if !editing, let v = ui.dragVol {
+                                        ui.dragVol = nil
+                                        ui.sendVolumeThrottled(v, core: core, force: true)
+                                    }
+                                }
                             )
                             .controlSize(.small)
                             .tint(accent)
+                            .accessibilityLabel("Volume")
                             Image(systemName: "speaker.wave.3.fill").font(.system(size: 11)).foregroundStyle(.tertiary)
                         }
                     }

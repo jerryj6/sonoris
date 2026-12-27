@@ -552,8 +552,9 @@ const LiquidGL = (() => {
         for (let j = i; j < list.length; j++) if (isVis(list[j])) dirty.add(list[j]);
         break;
       }
+      const more = w.draw(dt);
       if (!w.el.dataset.gl) w.el.dataset.gl = 'true';
-      if (w.draw(dt)) dirty.add(w);
+      if (more) dirty.add(w);
     }
     if (dirty.size) raf = requestAnimationFrame(tick);
     else lastTickT = 0;
@@ -574,10 +575,11 @@ const LiquidGL = (() => {
     const er = w.el.getBoundingClientRect();
     if (er.width < 2 || er.height < 2) { w._vis = false; return false; }
     w._vis = true;
-    if (!glLost && ensureGL() && !w.el.dataset.gl) w.el.dataset.gl = 'true';
-    const r = w.canvas.getBoundingClientRect();
-    if (r.width < 2 || r.height < 2) return false;
-    return applySize(w, r.width, r.height);
+    // Measure target pixel size from host rect + bleed pad WITHOUT setting dataset.gl prematurely (zero blank-frame pop-in!)
+    const rw = w.pad ? (er.width + w.pad[0]) : w.canvas.getBoundingClientRect().width;
+    const rh = w.fixedH ? w.fixedH : (w.pad ? (er.height + w.pad[1]) : w.canvas.getBoundingClientRect().height);
+    if (rw < 2 || rh < 2) return false;
+    return applySize(w, rw, rh);
   }
   // Dedicated direct WebGL context for high-frequency widgets (e.g. tab bar) — eliminates 2D drawImage GPU readback
   function makeDirect(canvas, progName) {
@@ -657,7 +659,7 @@ const LiquidGL = (() => {
     register, render, kick, makeTex, uploadTex, makeDirect, stepSpring,
     ensureHealthy() {
       if (glLost || (gl && gl.isContextLost())) { for (const w of widgets) delete w.el.dataset.gl; return; }
-      for (const w of widgets) if (w.el.isConnected) { if (sizeCanvas(w)) { w.onResize?.(); if (w.markDirty) w.markDirty(); } if (isVis(w)) { w.el.dataset.gl = 'true'; kick(w); } }
+      for (const w of widgets) if (w.el.isConnected) { if (sizeCanvas(w)) { w.onResize?.(); if (w.markDirty) w.markDirty(); } if (isVis(w)) kick(w); }
     },
     kickAll(dirtyTex = false) { prune(); for (const w of widgets) { if (dirtyTex && w.markDirty) w.markDirty(); if (isVis(w)) kick(w); } },
     resizeUninit() { prune(); for (const w of widgets) if (!w._sized && w.el.isConnected) { if (sizeCanvas(w)) { w.onResize?.(); if (w.markDirty) w.markDirty(); kick(w); } } },
@@ -671,7 +673,7 @@ function mountSlider(shell, input, opts = {}) {
   const mn = () => +input.min || 0, mx = () => +input.max || 100;
   const norm = () => mx() > mn() ? (+input.value - mn()) / (mx() - mn()) : 0;
   const w = {
-    el: shell, canvas, prog: 'slider', width: 1, height: 34,
+    el: shell, canvas, prog: 'slider', pad: [32, 24], width: 1, height: 34,
     stVal: { v: norm(), vel: 0 }, stPr: { v: 0, vel: 0 }, target: norm(), dragging: false,
     sync() { this.target = norm(); LiquidGL.kick(this); },
     draw(dt = 1 / 60) {
@@ -707,7 +709,7 @@ function mountEQDeck(deckEl) {
   const drag = new Uint8Array(10), velOut = new Float32Array(10);
   inputs.forEach((sl, i) => { vals[i] = target[i] = norm(sl); });
   const w = {
-    el: deckEl, canvas, prog: 'eqdeck', width: 360, height: 200,
+    el: deckEl, canvas, prog: 'eqdeck', pad: [16, 0], fixedH: 164, width: 360, height: 164,
     onResize() {
       const dr = deckEl.getBoundingClientRect();
       inputs.forEach((sl, i) => {
@@ -760,7 +762,7 @@ function mountSwitch(labelEl) {
   const input = labelEl?.querySelector('input[type=checkbox]'), canvas = labelEl?.querySelector('canvas.ui-switch-gl');
   if (!input || !canvas) return null;
   const w = {
-    el: labelEl, canvas, prog: 'switch', width: 80, height: 48,
+    el: labelEl, canvas, prog: 'switch', pad: [20, 20], width: 80, height: 48,
     stVal: { v: input.checked ? 1 : 0, vel: 0 }, stPr: { v: 0, vel: 0 }, target: input.checked ? 1 : 0, dragging: false, pulse: 0,
     sync() { this.target = input.checked ? 1 : 0; LiquidGL.kick(this); },
     draw(dt = 1 / 60) {
@@ -816,7 +818,7 @@ function mountSeg(segEl, onSelect) {
   const rectOf = b => b && b.offsetWidth ? [b.offsetLeft, b.offsetWidth] : null;
   const activeRect = () => rectOf(btns().find(b => b.classList.contains('on')) || btns()[0]);
   const w = {
-    el: segEl, canvas, prog: 'seg', tex: null, width: 1, height: 1, dpr: 2, texDirty: true,
+    el: segEl, canvas, prog: 'seg', pad: [24, 24], tex: null, width: 1, height: 1, dpr: 2, texDirty: true,
     tx: 2, tw: 48, stX: { v: 2, vel: 0 }, stW: { v: 48, vel: 0 }, stPr: { v: 0, vel: 0 }, dragging: false, inited: false,
     markDirty() { this.texDirty = true; },
     onContextRestored() { tex = null; this.tex = null; this.texDirty = true; },
@@ -916,7 +918,7 @@ function mountTabBar(barEl) {
   const fgCanvas = document.createElement('canvas');
   let direct = null, tex = null;
   const w = {
-    el: barEl, canvas, prog: 'tabbar', tex: null, width: 1, height: 1, dpr: 2, texDirty: true,
+    el: barEl, canvas, prog: 'tabbar', pad: [28, 36], tex: null, width: 1, height: 1, dpr: 2, texDirty: true,
     tx: 4, tw: 85, stX: { v: 4, vel: 0 }, stW: { v: 85, vel: 0 }, stPr: { v: 0, vel: 0 }, dragging: false, inited: false,
     markDirty() { this.texDirty = true; },
     onContextRestored() { direct = null; tex = null; this.tex = null; this.texDirty = true; },
@@ -928,7 +930,8 @@ function mountTabBar(barEl) {
       if (!direct && !tex) return;
       if (fgCanvas.width !== pw || fgCanvas.height !== ph) { fgCanvas.width = pw; fgCanvas.height = ph; }
       const c = fgCanvas.getContext('2d'); c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, this.width, this.height);
-      const dark = isDark(), offC = dark ? 'rgba(245,245,247,.72)' : 'rgba(17,17,20,.68)', onC = normHex(accentPref) || '#E83B4A';
+      const dark = isDark(), offC = dark ? 'rgba(245,245,247,.76)' : 'rgba(17,17,20,.68)';
+      const onC = getComputedStyle(document.documentElement).getPropertyValue('--accent-text').trim() || normHex(accentPref) || '#E83B4A';
       barEl.querySelectorAll('button[data-tab]').forEach(b => {
         const on = b.classList.contains('on'), id = b.dataset.tab, lab = b.querySelector('span')?.textContent || '';
         const bx = 14 + b.offsetLeft + b.offsetWidth * 0.5, by = 18 + b.offsetTop + b.offsetHeight * 0.5;
@@ -971,7 +974,7 @@ function mountOrb(btnEl) {
   const fgCanvas = document.createElement('canvas');
   let tex = null;
   const w = {
-    el: btnEl, canvas, prog: 'orb', tex: null, width: 92, height: 92, dpr: 2, texDirty: true, stPr: { v: 0, vel: 0 }, dragging: false,
+    el: btnEl, canvas, prog: 'orb', pad: [32, 32], tex: null, width: 92, height: 92, dpr: 2, texDirty: true, stPr: { v: 0, vel: 0 }, dragging: false,
     markDirty() { this.texDirty = true; },
     onContextRestored() { tex = null; this.tex = null; this.texDirty = true; },
     paintFG() {
@@ -986,7 +989,7 @@ function mountOrb(btnEl) {
       c.fillStyle = (isDark() || lyrOn) ? '#f5f5f7' : '#111114';
       c.save(); c.translate(this.width * 0.5 - 13, this.height * 0.5 - 13); c.scale(26 / 24, 26 / 24);
       if (pl) { c.fillRect(6.5, 4.5, 3.8, 15); c.fillRect(13.7, 4.5, 3.8, 15); }
-      else { c.beginPath(); c.moveTo(7, 4.5); c.lineTo(7, 19.5); c.lineTo(20, 12); c.closePath(); c.fill(); }
+      else { c.beginPath(); c.moveTo(8, 4.5); c.lineTo(8, 19.5); c.lineTo(21, 12); c.closePath(); c.fill(); }
       c.restore();
       LiquidGL.uploadTex(tex, fgCanvas); this.texDirty = false;
     },
@@ -1034,15 +1037,33 @@ function applyAppearance() {
   const [R, G, B] = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
   r.setAttribute('data-theme', dark ? 'dark' : 'light');
   accentNorm = [R / 255, G / 255, B / 255];
-  const lum = [R, G, B].map(c => { c /= 255; return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); });
-  const relLum = 0.2126 * lum[0] + 0.7152 * lum[1] + 0.0722 * lum[2];
-  const mixRGB = (t, target) => `rgb(${Math.round(R + (target - R) * t)},${Math.round(G + (target - G) * t)},${Math.round(B + (target - B) * t)})`;
-  const accText = dark ? (relLum < 0.25 ? mixRGB(0.26, 255) : hex) : (relLum > 0.16 ? mixRGB(0.28, 0) : mixRGB(0.14, 0));
+  const lin = c => { c /= 255; return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); };
+  const lumOf = ([a, b, c]) => 0.2126 * lin(a) + 0.7152 * lin(b) + 0.0722 * lin(c);
+  const crOf = (c1, c2) => { const l1 = lumOf(c1), l2 = lumOf(c2); return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05); };
+  const tuneCR = (rgb, bg, minCR, target) => {
+    let best = rgb;
+    for (let t = 0; t <= 1.001; t += 0.04) {
+      const cur = rgb.map(v => Math.round(v + (target - v) * t));
+      best = cur;
+      if (crOf(cur, bg) >= minCR) break;
+    }
+    return `rgb(${best[0]},${best[1]},${best[2]})`;
+  };
+  const relLum = lumOf([R, G, B]);
+  const inkIsDark = relLum > 0.56;
+  const inkRgb = inkIsDark ? [17, 17, 20] : [255, 255, 255];
+  const accText = dark
+    ? tuneCR([R, G, B], [66, 66, 70], 4.8, 255)
+    : tuneCR([R, G, B], [245, 245, 247], 4.9, 0);
+  const accFill = crOf([R, G, B], inkRgb) >= 4.6
+    ? hex
+    : tuneCR([R, G, B], inkRgb, 4.65, inkIsDark ? 255 : 0);
   r.style.setProperty('--accent', hex);
+  r.style.setProperty('--accent-fill', accFill);
   r.style.setProperty('--accent-text', accText);
   r.style.setProperty('--accent-rgb', `${R},${G},${B}`);
   r.style.setProperty('--accentsoft', `rgba(${R},${G},${B},.14)`);
-  r.style.setProperty('--accent-ink', relLum > 0.56 ? '#111114' : '#ffffff');
+  r.style.setProperty('--accent-ink', inkIsDark ? '#111114' : '#ffffff');
   $('meta[name="apple-mobile-web-app-status-bar-style"]').content = 'black-translucent';
   syncThemeColor();
   syncSeg($('#themeseg'), themePref, 'theme');
@@ -1056,7 +1077,7 @@ function applyAppearance() {
 let activeViewEl = null;
 function syncThemeColor() {
   const dark = isDark();
-  const grouped = (activeViewEl === $('#view-settings') || activeViewEl === $('#view-libcat'));
+  const grouped = (activeViewEl === $('#view-settings') || activeViewEl === $('#view-libcat') || activeViewEl === $('#view-eq'));
   const col = dark ? '#000000' : (grouped ? '#f2f2f7' : '#ffffff');
   $$('meta[name="theme-color"]').forEach(m => { m.content = col; });
 }
@@ -1645,10 +1666,10 @@ function setFocusMode(on, animate = true) {
   void sh.offsetWidth;
   requestAnimationFrame(() => {
     if (art) { art.style.transition = `transform .30s ${spring}`; art.style.transform = ''; }
-    if (info) { info.style.transition = `transform .20s ease 45ms, opacity .18s ease 45ms`; info.style.transform = ''; info.style.opacity = ''; }
+    if (info) { const dly = on ? '135ms' : '165ms'; info.style.transition = `transform .20s ease ${dly}, opacity .18s ease ${dly}`; info.style.transform = ''; info.style.opacity = ''; }
     if (tr) { tr.style.transition = `transform .30s ${spring}`; tr.style.transform = ''; }
     if (qEl) {
-      qEl.style.transition = `transform .28s ${spring} ${on ? '60ms' : '110ms'}, opacity .20s ease ${on ? '60ms' : '110ms'}`;
+      qEl.style.transition = `transform .28s ${spring} ${on ? '25ms' : '45ms'}, opacity .18s ease ${on ? '25ms' : '45ms'}`;
       qEl.style.transform = on ? 'translateX(-50%)' : '';
       qEl.style.opacity = '1';
     }
@@ -1742,11 +1763,11 @@ let heroSwiped = false;
     const trigger = locked === 1 && Math.abs(dx) > 46;
     if (trigger) {
       const dir = dx < 0 ? -1 : 1;
-      hero.style.transition = 'transform .16s ease-in, opacity .14s ease-in';
+      hero.style.transition = 'transform .15s ease-in, opacity .13s ease-in';
       hero.style.transform = `translate3d(${dir * 64}px, 0, 0)`;
       hero.style.opacity = '0';
-      skipTrack(dir < 0 ? 1 : -1);
       setTimeout(() => {
+        skipTrack(dir < 0 ? 1 : -1);
         hero.style.transition = 'none';
         hero.style.transform = `translate3d(${-dir * 38}px, 0, 0)`;
         void hero.offsetWidth;
@@ -1815,7 +1836,8 @@ function renderQueue(force = false) {
   if (!force && sig === lastQSig) return; lastQSig = sig;
 
   $('#qcount').textContent = upcoming.length;
-  $('#qclear').hidden = upcoming.length === 0;
+  const qc = $('#qclear');
+  if (qc) { qc.classList.toggle('is-empty', upcoming.length === 0); qc.tabIndex = upcoming.length === 0 ? -1 : 0; }
   const qSrcText = (upcoming.length && q?.label) ? `From ${q.label}` : '';
   src.textContent = qSrcText || '\u00A0';
   src.classList.toggle('is-empty', !qSrcText);
@@ -1823,7 +1845,7 @@ function renderQueue(force = false) {
   $('#nqpeek').textContent = firstNext ? `Up next · ${firstNext.n}` : (upcoming.length ? `Up next (${upcoming.length})` : 'Queue empty');
 
   if (!upcoming.length) {
-    list.innerHTML = `<div class="q-hint"><span>${curK ? 'Nothing queued after this song.' : 'Play a song, album, or playlist to build your queue.'}</span><button type="button" class="pill-btn sm" id="qbrowse">Browse Library</button></div>`;
+    list.innerHTML = `<div class="q-hint"><span>${curK ? 'Nothing queued after this song.' : 'Play a song, album, or playlist to build your queue.'}</span><button type="button" class="pill-btn tinted" id="qbrowse">Browse Library</button></div>`;
     return;
   }
   list.innerHTML = upcoming.map(({ k, qi }) => {
@@ -1849,9 +1871,9 @@ $('#qclear').onclick = () => {
   if (!wsCmd('queue', { action: 'clear' })) api('/api/queue/clear', { method: 'POST' }).catch(() => {});
   toast('Queue cleared', 4000, prevQ ? () => {
     S.q = prevQ; renderQueue(true);
-    const curK = prevQ.ids[prevQ.index] || prevQ.ids[0];
-    if (curK && !wsCmd('play', { key: curK, label: prevQ.label || '', ids: prevQ.ids })) {
-      api('/api/play', { method: 'POST', body: JSON.stringify({ key: curK, label: prevQ.label || '', ids: prevQ.ids }) }).catch(() => {});
+    const rest = prevQ.ids.slice(prevQ.index + 1);
+    if (!wsCmd('queue', { action: 'restore', ids: rest, label: prevQ.label || '' })) {
+      api('/api/queue/reorder', { method: 'POST', body: JSON.stringify({ action: 'restore', ids: rest, label: prevQ.label || '' }) }).catch(() => {});
     }
   } : null);
 };
@@ -2146,6 +2168,7 @@ function showView(el, anim = 'none') {
   activeViewEl = el;
   el.hidden = false;
   syncThemeColor();
+  markPlayingRows(true);
   if (!prev || anim === 'none' || anim === 'tab' || matchMedia('(prefers-reduced-motion: reduce)').matches) {
     if (prev) prev.hidden = true;
     return;
@@ -2478,7 +2501,7 @@ function openAlbum(a, nested = false, anim = 'push') {
   heroSetup(a.al, a.aa, `${a.y ? a.y + ' · ' : ''}${plural(keys.length, 'song')} · ${keys.length === 1 ? fmtT(meta(keys[0])?.d || 0) : fmtDur(keys.reduce((s, k) => s + (meta(k)?.d || 0), 0))}`, keys[0], ar ? () => openArtist(ar, true) : null);
   detailCtx = null; $('#detailplay').onclick = () => keys.length && playKey(keys[0], keys, a.al);
   $('#detailshuffle').onclick = () => { if (!keys.length) return; playKey(keys[0], keys, a.al, null, null, true); };
-  renderDetailTracks(keys, true, a.aa || ''); openDetail('album', a, nested, prevTitle, anim);
+  openDetail('album', a, nested, prevTitle, anim); renderDetailTracks(keys, true, a.aa || '');
 }
 function openPlaylist(p, anim = 'push') {
   const prevTitle = $('#detailtitle').textContent;
@@ -2487,7 +2510,7 @@ function openPlaylist(p, anim = 'push') {
   heroSetup(nm, p.s ? 'Smart playlist' : 'Playlist', `${plural(keys.length, 'song')} · ${dur}`, p.ca ? `${p.i}|__playlist__` : keys[0], null, mKeys);
   detailCtx = `pl:${p.i}`; $('#detailplay').onclick = () => keys.length && playKey(keys[0], [], nm, detailCtx);
   $('#detailshuffle').onclick = () => { if (!keys.length) return; playKey(keys[0], [], nm, `pl:${p.i}:shuffle`, null, true); };
-  renderDetailTracks(keys, false); openDetail('playlist', p, false, prevTitle, anim);
+  openDetail('playlist', p, false, prevTitle, anim); renderDetailTracks(keys, false);
 }
 function openArtist(a, nested = false, anim = 'push') {
   const prevTitle = $('#detailtitle').textContent;
@@ -2607,23 +2630,24 @@ function renderEQGraph(bands) {
   const W = Math.max(320, Math.round(rect.width || svg.clientWidth || 360));
   const H = Math.max(100, Math.round(rect.height || svg.clientHeight || (W > 500 ? 132 : 104)));
   const wide = W > 500, py = wide ? 22 : 18, botPad = wide ? 26 : 24;
+  const plotL = wide ? 38 : 30, plotR = W - (wide ? 12 : 8), plotW = plotR - plotL;
   const usable = H - py - botPad, mid = py + usable / 2;
   const yOf = db => py + ((12 - db) / 24) * usable;
   svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
-  const pts = bands.map((v, i) => [((i + 0.5) / 10) * W, yOf(Math.max(-12, Math.min(12, +v || 0)))]);
+  const pts = bands.map((v, i) => [plotL + ((i + 0.5) / 10) * plotW, yOf(Math.max(-12, Math.min(12, +v || 0)))]);
   let d = `M${pts[0][0].toFixed(1)} ${pts[0][1].toFixed(1)}`;
   for (let i = 0; i < 9; i++) {
     const p0 = pts[Math.max(0, i - 1)], p1 = pts[i], p2 = pts[i + 1], p3 = pts[Math.min(9, i + 2)];
     d += ` C${(p1[0] + (p2[0] - p0[0]) / 6).toFixed(1)} ${Math.max(6, Math.min(H - botPad + 2, p1[1] + (p2[1] - p0[1]) / 6)).toFixed(1)},${(p2[0] - (p3[0] - p1[0]) / 6).toFixed(1)} ${Math.max(6, Math.min(H - botPad + 2, p2[1] - (p3[1] - p1[1]) / 6)).toFixed(1)},${p2[0].toFixed(1)} ${p2[1].toFixed(1)}`;
   }
-  const gx1 = wide ? 34 : 22, gx2 = W - (wide ? 14 : 8);
-  const grid = [6, 0, -6].map(g => `<line x1="${gx1}" y1="${yOf(g).toFixed(1)}" x2="${gx2}" y2="${yOf(g).toFixed(1)}" stroke="currentColor" stroke-opacity="${g === 0 ? '.18' : '.07'}" ${g === 0 ? 'stroke-dasharray="3 4"' : ''}/>`).join('');
-  const labSz = wide ? 9.5 : 7, fSz = wide ? 10 : 7.2, rDot = wide ? 4 : 3.2;
-  const labs = [['+12', yOf(12) + 3], ['0', mid + 3], ['-12', yOf(-12) + 1]].map(([t, y]) => `<text x="${wide ? 10 : 5}" y="${y.toFixed(1)}" text-anchor="start" font-size="${labSz}" fill="currentColor" opacity=".64">${t}</text>`).join('');
-  const flabs = BANDS.map((b, i) => `<text x="${pts[i][0].toFixed(1)}" y="${H - (wide ? 7 : 5)}" text-anchor="middle" font-size="${fSz}" fill="currentColor" opacity=".64">${b}</text>`).join('');
+  const grid = [6, 0, -6].map(g => `<line x1="${plotL}" y1="${yOf(g).toFixed(1)}" x2="${plotR}" y2="${yOf(g).toFixed(1)}" stroke="currentColor" stroke-opacity="${g === 0 ? '.18' : '.08'}" ${g === 0 ? 'stroke-dasharray="3 4"' : ''}/>`).join('');
+  const labSz = wide ? 10.5 : 9.5, fSz = wide ? 10.5 : 9.2, rDot = wide ? 4 : 3.2;
+  const mono = 'ui-monospace,&quot;SF Mono&quot;,Menlo,monospace';
+  const labs = [['+12', yOf(12) + 3], ['0', mid + 3], ['-12', yOf(-12) + 2]].map(([t, y]) => `<text x="${plotL - 5}" y="${y.toFixed(1)}" text-anchor="end" font-family="${mono}" font-size="${labSz}" fill="currentColor" opacity=".74">${t}</text>`).join('');
+  const flabs = BANDS.map((b, i) => `<text x="${pts[i][0].toFixed(1)}" y="${H - (wide ? 6 : 5)}" text-anchor="middle" font-family="${mono}" font-size="${fSz}" fill="currentColor" opacity=".74">${b}</text>`).join('');
   svg.innerHTML = `<defs><linearGradient id="eqa" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="var(--accent)" stop-opacity=".22"/><stop offset="50%" stop-color="var(--accent)" stop-opacity=".02"/><stop offset="100%" stop-color="var(--accent)" stop-opacity=".18"/></linearGradient></defs>${grid}${labs}${flabs}<path d="${d} L${pts[9][0].toFixed(1)} ${mid.toFixed(1)} L${pts[0][0].toFixed(1)} ${mid.toFixed(1)}Z" fill="url(#eqa)"/><path d="${d}" fill="none" stroke="var(--accent)" stroke-width="${wide ? 2.4 : 2.2}" stroke-linecap="round"/>${pts.map(([x, y]) => `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${rDot}" fill="var(--accent)" stroke="var(--surface)" stroke-width="1.6"/>`).join('')}`;
 }
-const fmtDB = v => `${v > 0 ? '+' : ''}${(+v || 0).toFixed(1)}`;
+const fmtDB = v => { const n = +v || 0; const s = (Math.abs(n) >= 10 && window.innerWidth < 385 && Number.isInteger(n)) ? String(n) : n.toFixed(1); return `${n > 0 ? '+' : ''}${s}`; };
 function renderEQ() {
   if (!eqState) return;
   $('#view-eq').classList.toggle('eq-off', !eqState.enabled);
@@ -2821,7 +2845,7 @@ $('#diagdetails')?.addEventListener('toggle', e => {
   if (e.target.open) {
     pollDiagnostics();
     diagTimer = setInterval(pollDiagnostics, 1000);
-    setTimeout(() => { const sc = $('#view-settings .scroll'); if (sc) sc.scrollTo({ top: sc.scrollHeight, behavior: 'smooth' }); }, 90);
+    setTimeout(() => e.target.scrollIntoView({ block: 'start', behavior: 'smooth' }), 90);
   }
 });
 $('#diagreset')?.addEventListener('click', () => { diagHist = []; diagPrevAt = 0; renderDiagChart(); toast('Telemetry graph cleared'); });
@@ -2866,11 +2890,20 @@ async function loadDevices() {
     }).join('') : '<div class="set-row"><span class="set-sub">No paired devices.</span></div>';
   } catch {}
 }
+let devRemoveArm = new Map();
 on($('#deviceslist'), 'click', 'button[data-da]', (_, b) => {
   const row = b.closest('.dev-row');
   if (b.dataset.da === 'rename') { renameId = row.dataset.id; $('#renameinput').value = row.dataset.name; renDlg.showModal(); setTimeout(() => $('#renameinput').select(), 30); }
   else {
     const id = row.dataset.id;
+    if (!devRemoveArm.has(id)) {
+      b.textContent = 'Confirm?'; b.classList.add('confirming');
+      const tm = setTimeout(() => { devRemoveArm.delete(id); b.textContent = 'Remove'; b.classList.remove('confirming'); }, 3500);
+      devRemoveArm.set(id, tm);
+      return;
+    }
+    clearTimeout(devRemoveArm.get(id)); devRemoveArm.delete(id);
+    b.textContent = 'Remove'; b.classList.remove('confirming');
     row.style.opacity = '.4'; row.style.pointerEvents = 'none';
     api('/api/devices/remove', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id }) })
       .then(devs => {
@@ -2994,6 +3027,7 @@ function updateLyricsFrame(forceScroll = false) {
     const sc = $('#lyrscroll'), targetEl = lyricsEls[active];
     if (sc && targetEl && (forceScroll || performance.now() > lyricsUserScrollUntil)) {
       const top = Math.max(0, targetEl.offsetTop - sc.clientHeight * 0.34);
+      lyricsAutoScrollUntil = performance.now() + 550;
       sc.scrollTo({ top, behavior: forceScroll ? 'auto' : 'smooth' });
     }
   }
@@ -3012,6 +3046,9 @@ function updateLyricsFrame(forceScroll = false) {
   } else if (p.sync === 'syllable' && lyricsWordSets[active]?.length) {
     for (const w of lyricsWordSets[active]) {
       const prog = Math.max(0, Math.min(1, (nowMs - w.s) / Math.max(40, w.e - w.s)));
+      const pKey = Math.round(prog * 200);
+      if (w._lp === pKey) continue;
+      w._lp = pKey;
       const lift = prog > 0 && prog < 1 ? Math.sin(prog * Math.PI) : 0;
       w.el.style.setProperty('--wp', prog.toFixed(3));
       w.el.style.setProperty('--wl', lift.toFixed(3));
@@ -3069,6 +3106,7 @@ on($('#lyrlines'), 'click', '.lyr-line', (_, btn) => {
   seekLock = Date.now() + 1400; lyricsUserScrollUntil = 0;
   control('seek', S.s.pos); renderSeek(true); updateLyricsFrame(true);
 });
+let lyricsAutoScrollUntil = 0;
 (() => {
   const sc = $('#lyrscroll'); let tm = 0;
   const onUser = () => {
@@ -3078,6 +3116,7 @@ on($('#lyrlines'), 'click', '.lyr-line', (_, btn) => {
   };
   sc?.addEventListener('wheel', onUser, { passive: true });
   sc?.addEventListener('touchstart', onUser, { passive: true });
+  sc?.addEventListener('scroll', () => { if (performance.now() > lyricsAutoScrollUntil) onUser(); }, { passive: true });
 })();
 
 /* ============ AirPlay & 24-bit Lossless Audio Stream + Telemetry ============ */
@@ -3538,10 +3577,14 @@ function renderAP(list) {
   const selfIc = isMob
     ? '<svg viewBox="0 0 24 24" width="18" height="18"><rect x="6" y="2.5" width="12" height="19" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M10 18.5h4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>'
     : '<svg viewBox="0 0 24 24" width="18" height="18"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a13.5 13.5 0 0 1 0 18M12 3a13.5 13.5 0 0 0 0 18" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>';
+  const devTgt = eqState?.deviceTargets?.[DEVICE_ID] || 'airpods';
   const selfSub = streamOn
-    ? `${window.__sonorisStreamStats?.label || '24-bit Lossless'} · ${{ airpods: 'AirPods hi-fi', speaker: 'Speaker', iphone: 'Phone speaker', reference: 'Flat' }[eqState?.deviceTargets?.[DEVICE_ID] || 'airpods'] || 'AirPods hi-fi'}`
+    ? `${window.__sonorisStreamStats?.label || '24-bit Lossless'} · ${{ airpods: 'AirPods hi-fi', speaker: 'Speaker', iphone: 'Phone speaker', reference: 'Flat' }[devTgt] || 'AirPods hi-fi'}`
     : (streamMeta.permissionOK ? 'Stream 24-bit lossless from your Mac' : 'Allow Screen Recording on Mac');
-  const html = `<button type="button" class="ap-row ${streamOn ? 'sel' : ''}" data-stream="phone"><span class="ap-ic">${selfIc}</span><span class="ap-meta"><span class="ap-name">${SELF_LABEL()}</span><span class="ap-sub">${esc(selfSub)}</span></span><span class="ap-chk">${IC.check}</span></button>`
+  const devTuneRow = (streamOn || IS_IOS())
+    ? `<div class="ap-dev-tune"><span class="ap-dev-tune-lab">Auto-EQ profile</span><div class="ap-dev-tune-pills"><button type="button" class="nq-chip ${devTgt === 'airpods' ? 'on' : ''}" data-ap-dt="airpods">AirPods</button><button type="button" class="nq-chip ${devTgt === 'iphone' ? 'on' : ''}" data-ap-dt="iphone">Phone speaker</button><button type="button" class="nq-chip ${devTgt === 'reference' ? 'on' : ''}" data-ap-dt="reference">Flat</button></div></div>`
+    : '';
+  const html = `<button type="button" class="ap-row ${streamOn ? 'sel' : ''}" data-stream="phone"><span class="ap-ic">${selfIc}</span><span class="ap-meta"><span class="ap-name">${SELF_LABEL()}</span><span class="ap-sub">${esc(selfSub)}</span></span><span class="ap-chk">${IC.check}</span></button>${devTuneRow}`
     + apList.map(d => `<button type="button" class="ap-row ${!streamOn && d.selected ? 'sel' : ''}" data-ap="${esc(d.name)}"><span class="ap-ic">${apIcon(d.kind)}</span><span class="ap-meta"><span class="ap-name">${esc(d.name)}</span><span class="ap-sub">${esc(d.kind)}${d.available ? '' : ' · unavailable'}</span></span><span class="ap-chk">${IC.check}</span></button>`).join('');
   ['#airplaysettings', '#airplaymodalbody'].forEach(sel => { const el = $(sel); if (el) el.innerHTML = html; });
 }
@@ -3551,7 +3594,17 @@ const onAPClick = (_, b) => {
   if (streamOn) stopStream();
   api('/api/airplay', { method: 'POST', body: JSON.stringify({ name: b.dataset.ap, selected: true, exclusive: true }) }).then(u => { renderAP(u); toast(`Output: ${b.dataset.ap}`); closeIfModal(); }).catch(() => toast('Could not switch output'));
 };
+const onAPDevTune = (e, b) => {
+  e.stopPropagation();
+  const dt = b.dataset.apDt;
+  if (eqState) eqState.deviceTargets = { ...(eqState.deviceTargets || {}), [DEVICE_ID]: dt };
+  eqSend({ deviceId: DEVICE_ID, deviceTarget: dt });
+  renderAP(apList);
+  if (!$('#view-eq').hidden) renderEQ();
+  toast(`Auto-EQ profile: ${b.textContent}`);
+};
 on($('#airplaysettings'), 'click', '.ap-row', onAPClick); on($('#airplaymodalbody'), 'click', '.ap-row', onAPClick);
+on($('#airplaysettings'), 'click', 'button[data-ap-dt]', onAPDevTune); on($('#airplaymodalbody'), 'click', 'button[data-ap-dt]', onAPDevTune);
 let lastAirPlayAt = 0, lastDevicesAt = 0;
 async function loadAirPlay() {
   try { const [l, sm] = await Promise.all([api('/api/airplay'), api('/api/stream').catch(() => null)]); lastAirPlayAt = Date.now(); if (sm) streamMeta = sm; renderAP(l); } catch {}
@@ -3631,7 +3684,7 @@ mountSwitch($('#autoeqon').closest('.ui-switch'));
 mountSeg($('#authmode'), b => setAuthMode(b.dataset.mode));
 mountSeg($('#themeseg'), b => { themePref = b.dataset.theme; localStorage.setItem('sonoris_theme', themePref); applyAppearance(); });
 mountSeg($('#automixseg'), b => setAutoMix({ mode: b.dataset.am }));
-mountSeg($('#eqtargetseg'), b => { const t = b.dataset.target; if (eqState) eqState.outputTarget = t; syncSeg($('#eqtargetseg'), t, 'target'); eqSend({ outputTarget: t }); });
+mountSeg($('#eqtargetseg'), b => { const t = b.dataset.target; if (eqState) eqState.outputTarget = t; syncSeg($('#eqtargetseg'), t, 'target'); eqSend({ outputTarget: t }); renderEQ(); });
 document.fonts?.ready?.then(() => { positionTabLens(TABS.indexOf(activeTab), false); LiquidGL.resizeAll(); });
 KEY ? boot() : showAuth();
 })();

@@ -123,6 +123,9 @@ final class RelayServer: @unchecked Sendable {
             }
         case "queue":
             if (o["action"] as? String) == "clear" { await core.clearQueue() }
+            else if (o["action"] as? String) == "restore" {
+                await core.restoreQueue(ids: o["ids"] as? [String] ?? [], label: o["label"] as? String ?? "")
+            }
             else if (o["action"] as? String) == "jump", let k = o["key"] as? String {
                 await core.queueJump(index: (o["index"] as? NSNumber)?.intValue, key: k, cid: o["cid"] as? String)
             }
