@@ -13,6 +13,7 @@ struct TrackMeta: Codable, Sendable {
     var da: Double
     var c: Bool = false
     var fav: Bool = false
+    var sid: String = ""
 }
 
 struct PlaylistMeta: Codable, Sendable {
@@ -68,7 +69,7 @@ struct PlayerSnapshot: Codable, Sendable {
 }
 
 enum CatalogAction: String, Sendable {
-    case play = "Play", playNext = "Play Next", addToLibrary = "Add to Library"
+    case play = "Play", playNext = "Play Next", addToQueue = "Add to Queue", addToLibrary = "Add to Library"
 }
 
 final class MusicController: @unchecked Sendable {
@@ -76,6 +77,7 @@ final class MusicController: @unchecked Sendable {
     private let `as` = AppleScript.shared
     private let musicBundleID = "com.apple.Music"
     private let artIndexLock = NSLock()
+    private let axQueue = DispatchQueue(label: "com.sonoris.ax", qos: .userInitiated)
     private var itLibArtByID: [String: Data] = [:]
 
     func isRunning() -> Bool { !NSRunningApplication.runningApplications(withBundleIdentifier: musicBundleID).isEmpty }
@@ -288,13 +290,16 @@ final class MusicController: @unchecked Sendable {
 
     // MARK: - Poll & Controls
 
-    /// Ultra-lightweight steady-state poll (~10 ms): only fetches state, position, and track ID.
-    func fastPoll() -> (connected: Bool, state: PlayState, position: Double, trackID: String, volume: Int, muted: Bool) {
+    /// Ultra-lightweight steady-state poll (~15 ms): fetches state, position, track ID, and exact midpoint capture timestamp.
+    func fastPoll() -> (connected: Bool, state: PlayState, position: Double, posTsMs: Double, trackID: String, volume: Int, muted: Bool) {
         let sv = systemVolume()
-        guard isRunning() else { return (false, .stopped, 0, "", sv?.volume ?? 0, sv?.muted ?? false) }
+        let nowMs = Date().timeIntervalSince1970 * 1000.0
+        guard isRunning() else { return (false, .stopped, 0, nowMs, "", sv?.volume ?? 0, sv?.muted ?? false) }
         do {
+            let t0 = Date().timeIntervalSince1970
             let d = try `as`.executeBackground(Self.fastPollScript, cacheable: true, label: "as.fastPoll")
-            if d.stringValue == "stopped" { return (true, .stopped, 0, "", sv?.volume ?? 0, sv?.muted ?? false) }
+            let midMs = ((t0 + Date().timeIntervalSince1970) * 0.5) * 1000.0
+            if d.stringValue == "stopped" { return (true, .stopped, 0, midMs, "", sv?.volume ?? 0, sv?.muted ?? false) }
             let st: PlayState
             switch AppleScript.osTypeString(AppleScript.code(d, at: 1) ?? 0) {
             case "kPSP": st = .playing
@@ -303,21 +308,25 @@ final class MusicController: @unchecked Sendable {
             case "kPSR": st = .rewinding
             default: st = .stopped
             }
-            return (true, st, AppleScript.double(d, at: 2) ?? 0, AppleScript.string(d, at: 3) ?? "", sv?.volume ?? 0, sv?.muted ?? false)
+            return (true, st, AppleScript.double(d, at: 2) ?? 0, midMs, AppleScript.string(d, at: 3) ?? "", sv?.volume ?? 0, sv?.muted ?? false)
         } catch {
-            return (false, .stopped, 0, "", sv?.volume ?? 0, sv?.muted ?? false)
+            return (false, .stopped, 0, nowMs, "", sv?.volume ?? 0, sv?.muted ?? false)
         }
     }
 
-    func poll() -> PlayerSnapshot {
+    func poll() -> (snapshot: PlayerSnapshot, posTsMs: Double) {
         let sv = systemVolume()
+        let nowMs = Date().timeIntervalSince1970 * 1000.0
         guard isRunning() else {
-            return PlayerSnapshot(connected: false, state: .stopped, position: 0, volume: sv?.volume ?? 0, mute: sv?.muted ?? false, shuffle: false, repeat: .off, track: nil, eqEnabled: false)
+            return (PlayerSnapshot(connected: false, state: .stopped, position: 0, volume: sv?.volume ?? 0, mute: sv?.muted ?? false, shuffle: false, repeat: .off, track: nil, eqEnabled: false), nowMs)
         }
         var snap = PlayerSnapshot(connected: true, state: .stopped, position: 0, volume: sv?.volume ?? 0, mute: sv?.muted ?? false, shuffle: false, repeat: .off, track: nil, eqEnabled: false)
+        var midMs = nowMs
         do {
+            let t0 = Date().timeIntervalSince1970
             let d = try `as`.executeBackground(Self.pollScript, cacheable: true, label: "as.poll")
-            if d.stringValue == "stopped" { return snap }
+            midMs = ((t0 + Date().timeIntervalSince1970) * 0.5) * 1000.0
+            if d.stringValue == "stopped" { return (snap, midMs) }
             switch AppleScript.osTypeString(AppleScript.code(d, at: 1) ?? 0) {
             case "kPSP": snap.state = .playing
             case "kPSp": snap.state = .paused
@@ -343,7 +352,7 @@ final class MusicController: @unchecked Sendable {
                                    favorited: AppleScript.bool(d, at: 16) ?? false)
             }
         } catch { snap.connected = false }
-        return snap
+        return (snap, midMs)
     }
 
     private func tell(_ body: String, cacheable: Bool = false) throws {
@@ -379,13 +388,20 @@ final class MusicController: @unchecked Sendable {
     }
     func playPlaylist(id: String, shuffled: Bool) throws {
         let sp = id.replacingOccurrences(of: "\"", with: "")
+        let preToggle = shuffled ? "set shuffle enabled to false\ndelay 0.08\nset shuffle enabled to true" : "set shuffle enabled to false"
         try tell("""
+            stop
             set pl to first playlist whose persistent ID is "\(sp)"
-            set shuffle enabled to \(shuffled)
+            \(preToggle)
             try
                 set view of front browser window to pl
             end try
             play pl once false
+            repeat 12 times
+                if player state is playing then exit repeat
+                delay 0.1
+            end repeat
+            set shuffle enabled to \(shuffled)
             """)
     }
 
@@ -412,81 +428,397 @@ final class MusicController: @unchecked Sendable {
         _ = try? `as`.executeBackground(script, cacheable: true, label: "as.cleanupQueue")
     }
 
-    /// Reads the currently playing Music.app playlist so Sonoris mirrors queues started directly on the Mac.
-    func readActivePlaylistQueue() -> (label: String, playlistID: String, trackIDs: [String])? {
-        guard isRunning() else { return nil }
-        let script = """
-        use framework "Foundation"
-        tell application "Music"
-            try
-                set cp to current playlist
-                set pn to name of cp
-                set pid to persistent ID of cp
-                if pn is "Library" or pn is "Music" then
-                    set pid to "library"
-                    set pn to "Library"
-                end if
-                set tids to persistent ID of tracks of cp
-                set dat to current application's NSJSONSerialization's dataWithJSONObject:{pn, pid, tids} options:0 |error|:(missing value)
-                return (current application's NSString's alloc()'s initWithData:dat encoding:(current application's NSUTF8StringEncoding)) as text
-            on error
-                return ""
-            end try
-        end tell
-        """
-        guard let d = try? `as`.executeBackground(script, cacheable: true, label: "as.readActiveQueue"),
-              let raw = d.stringValue, !raw.isEmpty,
-              let data = raw.data(using: .utf8),
-              let arr = try? JSONSerialization.jsonObject(with: data) as? [Any],
-              arr.count == 3,
-              let name = arr[0] as? String,
-              let pid = arr[1] as? String,
-              let tids = arr[2] as? [String], !tids.isEmpty else { return nil }
-        return (name, pid, tids)
+    /// Toggles Music.app's native AutoMix checkbox directly inside the Play Queue drawer (background AX, zero Settings popup).
+    func setNativeSongTransition(mode: String, seconds: Int) {
+        axQueue.sync {
+            guard isRunning(), isAccessibilityTrusted(prompt: false) else { return }
+            _ = _ensureQueueDrawerOpen()
+            guard let w = mainMusicWindow(),
+                  let mix = findAX(w, maxDepth: 14, pred: { self.axStr($0, kAXIdentifierAttribute) == "mixing" }) else { return }
+            let curOn = ((ax(mix, kAXValueAttribute) as? NSNumber)?.intValue ?? 0) != 0
+            let wantOn = mode != "off"
+            if curOn != wantOn {
+                _ = AXUIElementPerformAction(mix, kAXPressAction as CFString)
+            }
+        }
     }
 
-    /// Toggles macOS Music.app's real native Song Transitions (AutoMix / Crossfade / Off) when Accessibility is granted.
-    func setNativeSongTransition(mode: String, seconds: Int) {
-        guard isRunning(), isAccessibilityTrusted(prompt: false) else { return }
-        let targetRadio = mode == "automix" ? "AutoMix" : "Crossfade"
-        let wantOn = mode != "off"
-        let script = """
-        tell application "System Events" to tell process "Music"
-            try
-                set opened to false
-                if not (exists window "General") and not (exists window "Playback") then
-                    keystroke "," using command down
-                    delay 0.35
-                    set opened to true
-                end if
-                set sw to first window whose name is in {"General", "Playback", "Restrictions", "Files", "Advanced"}
-                try
-                    click button "Playback" of toolbar 1 of sw
-                    delay 0.18
-                end try
-                repeat with cb in checkboxes of sw
-                    try
-                        if (name of cb) contains "Transition" or (name of cb) contains "Crossfade" then
-                            if ((value of cb) as boolean) is not \(wantOn) then click cb
-                            exit repeat
-                        end if
-                    end try
-                end repeat
-                if \(wantOn) then
-                    repeat with rb in radio buttons of radio groups of sw
-                        try
-                            if (name of rb) contains "\(targetRadio)" then
-                                click rb
-                                exit repeat
-                            end if
-                        end try
-                    end repeat
-                end if
-                if opened then click (first button of sw whose subrole is "AXCloseButton")
-            end try
-        end tell
-        """
-        _ = try? `as`.executeBackground(script, label: "as.nativeTransition")
+    // MARK: - Single-Source-of-Truth Music.app Continue Playing AX Engine (Background, Non-Activating, Serialized)
+
+    private func axStr(_ el: AXUIElement, _ k: String) -> String { (ax(el, k) as? String) ?? "" }
+    private func axActs(_ el: AXUIElement) -> [String] {
+        var arr: CFArray?; AXUIElementCopyActionNames(el, &arr); return (arr as? [String]) ?? []
+    }
+    private func mainMusicWindow() -> AXUIElement? {
+        guard isRunning(), isAccessibilityTrusted(prompt: false), let pid = musicPID() else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        let wins = (ax(app, kAXWindowsAttribute) as? [AXUIElement]) ?? []
+        if wins.count <= 1 { return wins.first }
+        return wins.first(where: {
+            self.findAX($0, maxDepth: 12, pred: { self.axStr($0, kAXIdentifierAttribute) == "headerContainer" }) != nil ||
+            self.findAX($0, maxDepth: 14, pred: { self.axStr($0, kAXIdentifierAttribute) == "Music.miniPlayer.queueButton" }) != nil
+        }) ?? wins.first
+    }
+    private func findAX(_ el: AXUIElement, maxDepth: Int = 16, _ d: Int = 0, pred: (AXUIElement) -> Bool) -> AXUIElement? {
+        if d > maxDepth { return nil }
+        if pred(el) { return el }
+        for c in (ax(el, kAXChildrenAttribute) as? [AXUIElement] ?? []).prefix(80) {
+            if let hit = findAX(c, maxDepth: maxDepth, d + 1, pred: pred) { return hit }
+        }
+        return nil
+    }
+    private func findAllAX(_ el: AXUIElement, maxDepth: Int = 16, _ d: Int = 0, pred: (AXUIElement) -> Bool, out: inout [AXUIElement]) {
+        if d > maxDepth { return }
+        if pred(el) { out.append(el) }
+        for c in (ax(el, kAXChildrenAttribute) as? [AXUIElement] ?? []).prefix(80) {
+            findAllAX(c, maxDepth: maxDepth, d + 1, pred: pred, out: &out)
+        }
+    }
+
+    /// Opens an AppKit NSMenu from a `More` button on a parallel thread and clicks the first matching title (~70 ms, zero focus steal).
+    private func pressMoreMenuItem(moreBtn: AXUIElement, window: AXUIElement, titles: [String]) -> Bool {
+        AXUIElementSetMessagingTimeout(moreBtn, 0.9)
+        DispatchQueue.global(qos: .userInteractive).async {
+            _ = AXUIElementPerformAction(moreBtn, kAXPressAction as CFString)
+        }
+        var ok = false
+        let deadline = Date().addingTimeInterval(1.0)
+        while Date() < deadline {
+            usleep(25_000)
+            var items: [AXUIElement] = []
+            findAllAX(moreBtn, maxDepth: 4, pred: { self.axStr($0, kAXRoleAttribute) == "AXMenuItem" }, out: &items)
+            if !items.isEmpty {
+                for want in titles {
+                    if let hit = items.first(where: { self.axStr($0, kAXTitleAttribute).caseInsensitiveCompare(want) == .orderedSame }) {
+                        ok = AXUIElementPerformAction(hit, kAXPressAction as CFString) == .success
+                        break
+                    }
+                }
+                if !ok, let menu = findAX(moreBtn, maxDepth: 3, pred: { self.axStr($0, kAXRoleAttribute) == "AXMenu" }) {
+                    _ = AXUIElementPerformAction(menu, kAXCancelAction as CFString)
+                }
+                break
+            }
+        }
+        usleep(45_000)
+        return ok
+    }
+
+    private func pressMoreMenuItem(moreBtn: AXUIElement, window: AXUIElement, title: String) -> Bool {
+        pressMoreMenuItem(moreBtn: moreBtn, window: window, titles: [title])
+    }
+
+    private func queueContainer(in w: AXUIElement) -> (group: AXUIElement, table: AXUIElement)? {
+        guard let qg = findAX(w, maxDepth: 12, pred: { self.axStr($0, kAXIdentifierAttribute) == "headerContainer" }),
+              let tbl = findAX(qg, maxDepth: 8, pred: { self.axStr($0, kAXRoleAttribute) == "AXTable" }) else { return nil }
+        return (qg, tbl)
+    }
+
+    @discardableResult
+    private func _ensureQueueDrawerOpen() -> Bool {
+        guard let w = mainMusicWindow() else { return false }
+        if queueContainer(in: w) != nil { return true }
+        guard let btn = findAX(w, maxDepth: 14, pred: { self.axStr($0, kAXIdentifierAttribute) == "Music.miniPlayer.queueButton" }) else { return false }
+        guard AXUIElementPerformAction(btn, kAXPressAction as CFString) == .success else { return false }
+        for _ in 0..<15 {
+            usleep(45_000)
+            if queueContainer(in: w) != nil { return true }
+        }
+        return false
+    }
+
+    /// Ensures Music.app's right-side Continue Playing drawer is open in the background (zero focus steal).
+    @discardableResult
+    func ensureQueueDrawerOpen() -> Bool { axQueue.sync { _ensureQueueDrawerOpen() } }
+
+    private func sectionHeaderTitle(_ r: AXUIElement) -> String {
+        var title = ""
+        func scan(_ el: AXUIElement, _ d: Int) {
+            if d > 4 || !title.isEmpty { return }
+            if axStr(el, kAXRoleAttribute) == "AXStaticText" {
+                let s = axStr(el, kAXValueAttribute).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !s.isEmpty { title = s }
+            }
+            for c in (ax(el, kAXChildrenAttribute) as? [AXUIElement] ?? []).prefix(8) { scan(c, d + 1) }
+        }
+        scan(r, 0)
+        return title
+    }
+
+    /// Returns ONLY upcoming data rows (inside `Queue` and `Continue Playing` sections), skipping any `History` rows above them.
+    private func queueDataRows(in tbl: AXUIElement, limit: Int = 65) -> [AXUIElement] {
+        let rows = (ax(tbl, kAXRowsAttribute) as? [AXUIElement]) ?? []
+        var out: [AXUIElement] = []
+        out.reserveCapacity(min(rows.count, limit))
+        var inHistory = false
+        for r in rows.prefix(limit + 40) {
+            if out.count >= limit { break }
+            let isData = findAX(r, maxDepth: 4, pred: { self.axStr($0, kAXIdentifierAttribute) == "actionButton" }) != nil
+            if !isData {
+                let hdr = sectionHeaderTitle(r).lowercased()
+                if hdr == "history" { inHistory = true }
+                else if !hdr.isEmpty { inHistory = false }
+                continue
+            }
+            if !inHistory { out.append(r) }
+        }
+        return out
+    }
+
+    private func rowTexts(_ r: AXUIElement) -> (title: String, artist: String)? {
+        var txts: [String] = []
+        func scan(_ el: AXUIElement, _ d: Int) {
+            if d > 5 || txts.count >= 2 { return }
+            let role = axStr(el, kAXRoleAttribute)
+            if role == "AXStaticText" || role == "AXTextField" {
+                let v = axStr(el, kAXValueAttribute).isEmpty ? axStr(el, kAXTitleAttribute) : axStr(el, kAXValueAttribute)
+                let s = v.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !s.isEmpty { txts.append(s) }
+                return
+            }
+            for c in (ax(el, kAXChildrenAttribute) as? [AXUIElement] ?? []).prefix(10) { scan(c, d + 1) }
+        }
+        scan(r, 0)
+        guard txts.count >= 2 else { return nil }
+        let artist = txts[1].components(separatedBy: " — ").first?.components(separatedBy: " · ").first ?? txts[1]
+        return (txts[0], artist.trimmingCharacters(in: .whitespaces))
+    }
+
+    private func rowSig(_ r: AXUIElement) -> String {
+        guard let t = rowTexts(r) else { return "" }
+        return "\(t.title.lowercased())|\(t.artist.lowercased())"
+    }
+
+    private func topQueueSigs(in tbl: AXUIElement, limit: Int = 10) -> [String] {
+        queueDataRows(in: tbl, limit: limit).map(rowSig)
+    }
+
+    @discardableResult
+    private func waitForQueueChange(in tbl: AXUIElement, from prev: [String], timeout: TimeInterval = 1.2) -> [String] {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            let cur = topQueueSigs(in: tbl)
+            if cur != prev { return cur }
+            usleep(35_000)
+        }
+        return topQueueSigs(in: tbl)
+    }
+
+    struct NativeQueueSnapshot: Sendable {
+        var sourceLabel: String
+        var rows: [(title: String, artist: String)]
+        var autoMixOn: Bool?
+    }
+
+    /// Reads Music.app's real live `Continue Playing` queue directly from macOS Accessibility.
+    func readContinuePlayingQueue(ensureOpen: Bool = false) -> NativeQueueSnapshot? {
+        axQueue.sync {
+            guard isRunning(), isAccessibilityTrusted(prompt: false) else { return nil }
+            if ensureOpen { _ = _ensureQueueDrawerOpen() }
+            guard let w = mainMusicWindow(), let (qg, tbl) = queueContainer(in: w) else { return nil }
+
+            let mixVal: Bool? = findAX(qg, maxDepth: 6, pred: { self.axStr($0, kAXIdentifierAttribute) == "mixing" })
+                .flatMap { (self.ax($0, kAXValueAttribute) as? NSNumber)?.intValue }
+                .map { $0 != 0 }
+
+            var sourceLabel = ""
+            let rawRows = (ax(tbl, kAXRowsAttribute) as? [AXUIElement]) ?? []
+            var parsed: [(String, String)] = []
+            parsed.reserveCapacity(min(rawRows.count, 65))
+            var inHistory = false
+
+            for r in rawRows.prefix(120) {
+                let isData = findAX(r, maxDepth: 4, pred: { self.axStr($0, kAXIdentifierAttribute) == "actionButton" }) != nil
+                if !isData {
+                    let hdr = sectionHeaderTitle(r).lowercased()
+                    if hdr == "history" { inHistory = true; continue }
+                    else if !hdr.isEmpty { inHistory = false }
+                    if !inHistory && sourceLabel.isEmpty,
+                       let fromBtn = findAX(r, maxDepth: 4, pred: { self.axStr($0, kAXRoleAttribute) == "AXButton" && self.axStr($0, kAXTitleAttribute).hasPrefix("From ") }) {
+                        sourceLabel = String(axStr(fromBtn, kAXTitleAttribute).dropFirst(5)).trimmingCharacters(in: .whitespaces)
+                    }
+                    continue
+                }
+                if inHistory { continue }
+                if parsed.count >= 65 { break }
+                if let pair = rowTexts(r) { parsed.append(pair) }
+            }
+            return NativeQueueSnapshot(sourceLabel: sourceLabel, rows: parsed, autoMixOn: mixVal)
+        }
+    }
+
+    /// Removes a specific row element from `Queue` or `Continue Playing`, falling back to `More -> Remove from Queue` if custom action is ignored.
+    @discardableResult
+    private func removeRowElement(_ row: AXUIElement, in tbl: AXUIElement, window w: AXUIElement) -> Bool {
+        let prev = topQueueSigs(in: tbl)
+        if let remAct = axActs(row).first(where: { $0.contains("Remove") }),
+           AXUIElementPerformAction(row, remAct as CFString) == .success {
+            if waitForQueueChange(in: tbl, from: prev, timeout: 0.16) != prev { return true }
+        }
+        if let moreBtn = findAX(row, maxDepth: 4, pred: { self.axStr($0, kAXIdentifierAttribute) == "actionButton" }) {
+            if pressMoreMenuItem(moreBtn: moreBtn, window: w, titles: ["Remove from Queue"]) {
+                _ = waitForQueueChange(in: tbl, from: prev, timeout: 0.7)
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Clears ONLY the manual `Queue` section (0 ms no-op if no manual queue exists), leaving Continue Playing for `play pl` to replace natively.
+    @discardableResult
+    func clearManualQueueOnly() -> Bool {
+        axQueue.sync {
+            guard isRunning(), isAccessibilityTrusted(prompt: false), let w = mainMusicWindow(), let (_, tbl) = queueContainer(in: w) else { return false }
+            let rows = (ax(tbl, kAXRowsAttribute) as? [AXUIElement]) ?? []
+            for r in rows.prefix(30) {
+                let isData = findAX(r, maxDepth: 4, pred: { self.axStr($0, kAXIdentifierAttribute) == "actionButton" }) != nil
+                if !isData, sectionHeaderTitle(r).lowercased() == "queue",
+                   let btn = findAX(r, maxDepth: 5, pred: { self.axStr($0, kAXRoleAttribute) == "AXButton" && self.axStr($0, kAXTitleAttribute) == "Clear" }) {
+                    let prev = topQueueSigs(in: tbl, limit: 4)
+                    if AXUIElementPerformAction(btn, kAXPressAction as CFString) == .success {
+                        _ = waitForQueueChange(in: tbl, from: prev, timeout: 0.7)
+                        return true
+                    }
+                }
+            }
+            return false
+        }
+    }
+
+    /// Presses ALL upcoming `Clear` buttons inside `Queue` and `Continue Playing` (never touching `History`) until empty.
+    @discardableResult
+    func clearNativeQueue() -> Bool {
+        axQueue.sync {
+            guard _ensureQueueDrawerOpen(), let w = mainMusicWindow(), let (_, tbl) = queueContainer(in: w) else { return false }
+            var pressedAny = false
+            for _ in 0..<4 {
+                if queueDataRows(in: tbl, limit: 1).isEmpty { break }
+                let rows = (ax(tbl, kAXRowsAttribute) as? [AXUIElement]) ?? []
+                var clears: [AXUIElement] = []
+                var inHistory = false
+                for r in rows.prefix(120) {
+                    let isData = findAX(r, maxDepth: 4, pred: { self.axStr($0, kAXIdentifierAttribute) == "actionButton" }) != nil
+                    if !isData {
+                        let hdr = sectionHeaderTitle(r).lowercased()
+                        if hdr == "history" { inHistory = true; continue }
+                        else if !hdr.isEmpty { inHistory = false }
+                        if !inHistory, let btn = findAX(r, maxDepth: 5, pred: { self.axStr($0, kAXRoleAttribute) == "AXButton" && self.axStr($0, kAXTitleAttribute) == "Clear" }) {
+                            clears.append(btn)
+                        }
+                    }
+                }
+                if clears.isEmpty { break }
+                let prev = topQueueSigs(in: tbl, limit: 4)
+                for c in clears {
+                    if AXUIElementPerformAction(c, kAXPressAction as CFString) == .success { pressedAny = true }
+                    usleep(90_000)
+                }
+                _ = waitForQueueChange(in: tbl, from: prev, timeout: 0.9)
+            }
+            return pressedAny || queueDataRows(in: tbl, limit: 1).isEmpty
+        }
+    }
+
+    /// Removes a specific upcoming track (0-indexed in upcoming list) directly from Music.app's Continue Playing queue.
+    @discardableResult
+    func removeNativeQueueRow(at upcomingIndex: Int) -> Bool {
+        axQueue.sync {
+            guard upcomingIndex >= 0, _ensureQueueDrawerOpen(), let w = mainMusicWindow(), let (_, tbl) = queueContainer(in: w) else { return false }
+            let rows = queueDataRows(in: tbl, limit: upcomingIndex + 2)
+            guard upcomingIndex < rows.count else { return false }
+            return removeRowElement(rows[upcomingIndex], in: tbl, window: w)
+        }
+    }
+
+    /// Jumps directly to upcoming row `upcomingIndex` in Music.app's real Continue Playing queue while preserving all subsequent tracks.
+    @discardableResult
+    func jumpNativeQueueRow(at upcomingIndex: Int) -> Bool {
+        axQueue.sync {
+            guard upcomingIndex >= 0, _ensureQueueDrawerOpen(), let w = mainMusicWindow(), let (_, tbl) = queueContainer(in: w) else { return false }
+            for _ in 0..<upcomingIndex {
+                guard let first = queueDataRows(in: tbl, limit: 1).first else { break }
+                _ = removeRowElement(first, in: tbl, window: w)
+            }
+            try? next()
+            usleep(120_000)
+            try? play()
+            return true
+        }
+    }
+
+    /// Reorders an upcoming track inside Music.app's real Continue Playing queue using native Play Next + dedup (zero mouse hijack, zero duplicates).
+    @discardableResult
+    func moveNativeQueueRow(from upcomingFrom: Int, to upcomingTo: Int) -> Bool {
+        axQueue.sync {
+            guard upcomingFrom >= 0, upcomingTo >= 0, upcomingFrom != upcomingTo,
+                  _ensureQueueDrawerOpen(), let w = mainMusicWindow(), let (_, tbl) = queueContainer(in: w) else { return false }
+            func promoteToTop(_ idx: Int) -> Bool {
+                let rows = queueDataRows(in: tbl, limit: max(idx + 3, 20))
+                guard idx < rows.count,
+                      let moreBtn = findAX(rows[idx], maxDepth: 4, pred: { self.axStr($0, kAXIdentifierAttribute) == "actionButton" }) else { return false }
+                let beforeCount = rows.count
+                let targetSig = rowSig(rows[idx])
+                let prev = topQueueSigs(in: tbl)
+                guard pressMoreMenuItem(moreBtn: moreBtn, window: w, titles: ["Play Next"]) else { return false }
+                _ = waitForQueueChange(in: tbl, from: prev, timeout: 1.2)
+                // If row lived in Continue Playing, Music.app copies it into Queue — remove original at idx + 1 so total count stays exact!
+                let afterRows = queueDataRows(in: tbl, limit: max(idx + 4, 22))
+                if afterRows.count > beforeCount && (idx + 1) < afterRows.count && rowSig(afterRows[idx + 1]) == targetSig {
+                    _ = removeRowElement(afterRows[idx + 1], in: tbl, window: w)
+                }
+                return true
+            }
+            if upcomingTo == 0 { return promoteToTop(upcomingFrom) }
+            guard upcomingTo <= 8 else { return promoteToTop(upcomingFrom) }
+            guard promoteToTop(upcomingFrom) else { return false }
+            for _ in 0..<upcomingTo {
+                if !promoteToTop(upcomingTo) { break }
+            }
+            return true
+        }
+    }
+
+    /// Inserts a library track natively into Music.app's real queue via reveal + synchronized More -> Play Next / Add to Queue.
+    @discardableResult
+    func insertLibraryTrackIntoNativeQueue(id: String, inPlaylist pl: String, playNext: Bool) -> Bool {
+        axQueue.sync {
+            guard isRunning(), isAccessibilityTrusted(prompt: false) else { return false }
+            _ = _ensureQueueDrawerOpen()
+            let sid = id.replacingOccurrences(of: "\"", with: "")
+            let revealCmd: String
+            if pl.isEmpty || pl == "library" {
+                revealCmd = "reveal (first track of library playlist 1 whose persistent ID is \"\(sid)\")"
+            } else {
+                let sp = pl.replacingOccurrences(of: "\"", with: "")
+                revealCmd = "try\nreveal (first track of (first playlist whose persistent ID is \"\(sp)\") whose persistent ID is \"\(sid)\")\non error\nreveal (first track of library playlist 1 whose persistent ID is \"\(sid)\")\nend try"
+            }
+            let prevQueueSigs: [String]? = mainMusicWindow().flatMap { queueContainer(in: $0)?.table }.map { topQueueSigs(in: $0) }
+            guard (try? tell(revealCmd)) != nil else { return false }
+
+            var moreBtn: AXUIElement?
+            var win: AXUIElement?
+            let deadline = Date().addingTimeInterval(1.2)
+            while Date() < deadline {
+                usleep(45_000)
+                guard let w = mainMusicWindow() else { continue }
+                win = w
+                if let trkTbl = findAX(w, maxDepth: 16, pred: { self.axStr($0, kAXIdentifierAttribute) == "trackTable" }) {
+                    let row = (ax(trkTbl, kAXSelectedRowsAttribute) as? [AXUIElement])?.first
+                        ?? (ax(trkTbl, kAXRowsAttribute) as? [AXUIElement])?.first
+                    if let row, let mb = findAX(row, maxDepth: 6, pred: { self.axStr($0, kAXIdentifierAttribute) == "actionButton" }) {
+                        moreBtn = mb
+                        break
+                    }
+                }
+            }
+            guard let moreBtn, let win else { return false }
+            let titles = playNext ? ["Play Next"] : ["Add to Queue", "Play Last", "Play Next"]
+            let ok = pressMoreMenuItem(moreBtn: moreBtn, window: win, titles: titles)
+            if ok, let prev = prevQueueSigs, let (_, tbl) = queueContainer(in: win) {
+                _ = waitForQueueChange(in: tbl, from: prev, timeout: 1.4)
+            }
+            return ok
+        }
     }
     func openLocation(_ url: String) throws { try tell("open location \"\(url.replacingOccurrences(of: "\"", with: ""))\"") }
     func playStreamURL(_ url: String) throws { try openLocation(url) }
@@ -548,58 +880,6 @@ final class MusicController: @unchecked Sendable {
         return lines.isEmpty ? nil : lines.joined(separator: "\n")
     }
 
-    /// Reads Music.app's real live `Continue Playing` queue rows via Accessibility when the queue drawer is open.
-    /// Returns ordered `(title, subtitle)` pairs directly from macOS Music.app (100% identical to Mac, including shuffle & AutoPlay).
-    func readNativeContinuePlayingQueue() -> [(title: String, artist: String)]? {
-        guard isRunning(), isAccessibilityTrusted(prompt: false), let pid = musicPID() else { return nil }
-        let axApp = AXUIElementCreateApplication(pid)
-        func findQueueTable(_ el: AXUIElement, _ d: Int) -> AXUIElement? {
-            if d > 12 { return nil }
-            let role = (ax(el, kAXRoleAttribute) as? String) ?? ""
-            let id = (ax(el, kAXIdentifierAttribute) as? String) ?? ""
-            if id == "outline" || id == "trackTable" { return nil }
-            // macOS 26 Music.app Continue Playing drawer is AXTable with id == "table"
-            if role == "AXTable" && id == "table" { return el }
-            let desc = (ax(el, kAXDescriptionAttribute) as? String) ?? ""
-            let title = (ax(el, kAXTitleAttribute) as? String) ?? ""
-            if (desc.localizedCaseInsensitiveContains("Continue Playing") || desc.localizedCaseInsensitiveContains("Playing Next") || title.localizedCaseInsensitiveContains("Continue Playing")) && (role == "AXTable" || role == "AXOutline" || role == "AXList") {
-                return el
-            }
-            for c in (ax(el, kAXChildrenAttribute) as? [AXUIElement] ?? []).prefix(35) {
-                if let hit = findQueueTable(c, d + 1) { return hit }
-            }
-            return nil
-        }
-        func extractTexts(_ el: AXUIElement, _ d: Int, _ out: inout [String]) {
-            if d > 5 || out.count >= 3 { return }
-            let role = (ax(el, kAXRoleAttribute) as? String) ?? ""
-            if role == "AXStaticText" || role == "AXTextField" {
-                if let v = (ax(el, kAXValueAttribute) as? String) ?? (ax(el, kAXTitleAttribute) as? String) {
-                    let s = v.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !s.isEmpty && s != "Clear" && s != "Continue Playing" && !s.hasPrefix("From ") { out.append(s) }
-                }
-                return
-            }
-            for c in (ax(el, kAXChildrenAttribute) as? [AXUIElement] ?? []).prefix(10) { extractTexts(c, d + 1, &out) }
-        }
-        for w in (ax(axApp, kAXWindowsAttribute) as? [AXUIElement] ?? []) {
-            guard let tbl = findQueueTable(w, 0) else { continue }
-            let rawRows = (ax(tbl, kAXRowsAttribute) as? [AXUIElement]) ?? (ax(tbl, kAXChildrenAttribute) as? [AXUIElement]) ?? []
-            var rows: [(String, String)] = []
-            for child in rawRows.prefix(70) {
-                var txts: [String] = []
-                extractTexts(child, 0, &txts)
-                guard txts.count >= 2 else { continue }
-                let t = txts[0]
-                let sub = txts[1]
-                let artist = sub.components(separatedBy: " — ").first?.components(separatedBy: " · ").first ?? sub
-                rows.append((t, artist.trimmingCharacters(in: .whitespaces)))
-            }
-            if !rows.isEmpty { return rows }
-        }
-        return nil
-    }
-
     // MARK: - Catalog AX Automation (Background, Non-Activating)
 
     func performCatalogAction(url rawURL: String, trackName: String, action: CatalogAction) -> Bool {
@@ -630,20 +910,12 @@ final class MusicController: @unchecked Sendable {
             if moreBtn != nil || playBtn != nil { break }
             usleep(45_000)
         }
-        // Pure Accessibility IPC press — never steals focus or hijacks the mouse cursor.
+        // Pure Accessibility IPC press — parallel-thread menu interaction never blocks on modal NSMenu timeout or steals focus.
         if action == .play, let playBtn {
             if AXUIElementPerformAction(playBtn, kAXPressAction as CFString) == .success { return true }
         }
-        guard let moreBtn else { return false }
-        if AXUIElementPerformAction(moreBtn, kAXPressAction as CFString) != .success { return false }
-        usleep(110_000)
-        for _ in 0..<8 {
-            let item = findMenu(moreBtn, action.rawValue)
-                ?? (ax(app, kAXWindowsAttribute) as? [AXUIElement] ?? []).lazy.compactMap { self.findMenu($0, action.rawValue) }.first
-            if let item, AXUIElementPerformAction(item, kAXPressAction as CFString) == .success { return true }
-            usleep(60_000)
-        }
-        return false
+        guard let moreBtn, let win = (ax(app, kAXWindowsAttribute) as? [AXUIElement])?.first else { return false }
+        return pressMoreMenuItem(moreBtn: moreBtn, window: win, title: action.rawValue)
     }
 
     private func ax(_ el: AXUIElement, _ k: String) -> AnyObject? { var v: AnyObject?; AXUIElementCopyAttributeValue(el, k as CFString, &v); return v }
@@ -701,10 +973,13 @@ final class MusicController: @unchecked Sendable {
             let pid = String(format: "%016llX", item.persistentID.uint64Value)
             let artist = item.artist?.name ?? ""
             if item.title.hasPrefix("mzaf_") && artist.isEmpty { continue }
+            let rawStoreID = ((item as NSObject).value(forKey: "storeItemID") as? NSNumber)?.int64Value
+                ?? ((item as NSObject).value(forKey: "subscriptionAdamID") as? NSNumber)?.int64Value ?? 0
             tracks[pid] = TrackMeta(i: pid, n: item.title, a: artist, al: item.album.title ?? "",
                                     aa: item.album.albumArtist ?? "", d: Double(item.totalTime) / 1000.0,
                                     tn: item.trackNumber, dn: item.album.discNumber, y: item.year, g: item.genre,
-                                    da: item.addedDate?.timeIntervalSince1970 ?? 0, c: item.album.isCompilation)
+                                    da: item.addedDate?.timeIntervalSince1970 ?? 0, c: item.album.isCompilation,
+                                    fav: false, sid: rawStoreID > 0 ? String(rawStoreID) : "")
             if let imgData = item.artwork?.imageData, !imgData.isEmpty { artIdx[pid] = imgData }
         }
         let customArt = playlistIDsWithArtwork()

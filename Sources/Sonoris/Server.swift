@@ -112,17 +112,20 @@ final class RelayServer: @unchecked Sendable {
         case "play":
             guard let k = o["key"] as? String else { return }
             if let m = o["mode"] as? String {
-                if m == "remove" { await core.queueRemove(k) }
+                if m == "remove" { await core.queueRemove(k, cid: o["cid"] as? String) }
                 else { await core.queueInsert(k, next: m == "next", catalog: parseCat(o["catalog"] as? [String: Any])) }
             } else {
-                await core.play(key: k, label: o["label"] as? String ?? "", ids: o["ids"] as? [String] ?? [], context: o["ctx"] as? String, catalog: parseCat(o["catalog"] as? [String: Any]))
+                let shuf = (o["shuffle"] as? NSNumber)?.boolValue ?? false
+                await core.play(key: k, label: o["label"] as? String ?? "", ids: o["ids"] as? [String] ?? [], context: o["ctx"] as? String, shuffle: shuf, catalog: parseCat(o["catalog"] as? [String: Any]))
             }
         case "queue":
             if (o["action"] as? String) == "clear" { await core.clearQueue() }
             else if (o["action"] as? String) == "jump", let k = o["key"] as? String {
-                await core.queueJump(index: (o["index"] as? NSNumber)?.intValue, key: k)
+                await core.queueJump(index: (o["index"] as? NSNumber)?.intValue, key: k, cid: o["cid"] as? String)
             }
-            else if let f = (o["from"] as? NSNumber)?.intValue, let t = (o["to"] as? NSNumber)?.intValue { await core.queueReorder(from: f, to: t) }
+            else if let f = (o["from"] as? NSNumber)?.intValue, let t = (o["to"] as? NSNumber)?.intValue {
+                await core.queueReorder(from: f, to: t, cid: o["cid"] as? String, afterCid: o["afterCid"] as? String)
+            }
         case "eq":
             let band: (Int, Double)? = (o["band"] as? NSNumber).flatMap { b in (o["value"] as? NSNumber).map { (b.intValue, $0.doubleValue) } }
             await core.applyEQ(enabled: (o["enabled"] as? NSNumber)?.boolValue, preamp: (o["preamp"] as? NSNumber)?.doubleValue, band: band,
@@ -180,7 +183,7 @@ final class RelayServer: @unchecked Sendable {
         case "/api/ping":
             let s: String = await MainActor.run {
                 let eps = core.endpoints.map { ["kind":$0.kind,"label":$0.label,"detail":$0.detail,"url":$0.url] }
-                return (try? JSONSerialization.data(withJSONObject: ["ok":true,"app":"Sonoris","endpoints":eps])).flatMap { String(data: $0, encoding: .utf8) } ?? "{\"ok\":true}"
+                return (try? JSONSerialization.data(withJSONObject: ["ok":true,"app":"Sonoris","demo":core.isDemoMode,"endpoints":eps])).flatMap { String(data: $0, encoding: .utf8) } ?? "{\"ok\":true}"
             }
             return jsonRes(s, req: req)
         case "/api/state":
@@ -256,7 +259,9 @@ final class RelayServer: @unchecked Sendable {
             let d = AudioStreamer.shared.debugReport()
             return jsonRes((try? JSONSerialization.data(withJSONObject: d)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}", req: req)
         case "/api/perf":
-            let d: [String: Any] = ["appleScript": PerfMetrics.shared.snapshotDict(), "audioStream": AudioStreamer.shared.stats()]
+            let axOK = MusicController.shared.isAccessibilityTrusted(prompt: false)
+            let perm: [String: Any] = ["accessibilityOK": axOK, "automationOK": await core.automationOK, "musicRunning": await core.musicRunning]
+            let d: [String: Any] = ["appleScript": PerfMetrics.shared.snapshotDict(), "audioStream": AudioStreamer.shared.stats(), "permissions": perm]
             return jsonRes((try? JSONSerialization.data(withJSONObject: d)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}", req: req)
         case "/stream":
             let sub = AudioStreamer.shared.subscribe(demoMode: AuthCache.shared.isDemo)
@@ -305,7 +310,10 @@ struct RelayWSHandler: WSMessageHandler {
                       let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                       let t = o["t"] as? String else { continue }
                 switch t {
-                case "ping": cont.yield(.text("{\"t\":\"pong\"}"))
+                case "ping":
+                    let nowMs = Int64(Date().timeIntervalSince1970 * 1000.0)
+                    let c = (o["c"] as? NSNumber)?.int64Value ?? 0
+                    cont.yield(.text("{\"t\":\"pong\",\"ts\":\(nowMs),\"c\":\(c)}"))
                 case "cmd":
                     await server.dispatchWSCommand(o["kind"] as? String ?? "", o, core: core)
                 default: break

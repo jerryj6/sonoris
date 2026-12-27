@@ -1413,15 +1413,17 @@ const control = (action, value, key) => {
   if (wsCmd('control', { action, value, key })) return Promise.resolve();
   return api('/api/control', { method: 'POST', body: JSON.stringify({ action, value, key }) }).catch(() => toast('Control failed'));
 };
-const playKey = (key, ids, label, ctx = null, catalog = null) => {
+const playKey = (key, ids, label, ctx = null, catalog = null, shuffle = false) => {
   const m = meta(key);
-  if (m) {
+  if (m && !shuffle) {
     const [pl, id] = splitK(key);
-    S.tr = { id, pl, n: m.n, a: m.a || '', al: m.al || '', aa: m.aa || '', d: m.d || 0, g: m.g || '', fav: false };
+    S.tr = { id, pl, n: m.n, a: m.a || '', al: m.al || '', aa: m.aa || '', d: m.d || 0, g: m.g || '', fav: !!m.fav };
     S.s.state = 'playing'; S.s.pos = 0; playLock = Date.now() + 2000; trackLock = Date.now() + 4500;
     lastTrackKey = key; onTrackChange(); renderPlayer();
+  } else if (shuffle) {
+    S.s.shuffle = true; S.s.state = 'playing'; playLock = Date.now() + 2000; renderPlayer();
   }
-  const body = ctx ? { key, label, ctx } : { key, label, ids, catalog };
+  const body = ctx ? { key, label, ctx, shuffle } : { key, label, ids, catalog, shuffle };
   if (!catalog && wsCmd('play', body)) return Promise.resolve();
   return api('/api/play', { method: 'POST', body: JSON.stringify(body) }).catch(() => { trackLock = 0; playLock = 0; renderPlayer(); toast('Play failed'); });
 };
@@ -1729,12 +1731,13 @@ function renderQueue(force = false) {
   }
   list.innerHTML = upcoming.map(({ k, qi }) => {
     const m = meta(k), [pl, id] = splitK(k), isCat = k.startsWith('cat|'), im = isCat ? esc(m?.art || '') : artURL(pl, id, 96);
+    const cid = q?.cids?.[qi] || '';
     const metaHTML = m
       ? `<div class="rt">${esc(m.n)}</div><div class="rs">${esc(`${m.a}${m.al ? ' · ' + m.al : ''}`)}</div>`
       : `<div class="skel-line w70" style="margin-top:2px"></div><div class="skel-line w45" style="margin-top:6px"></div>`;
-    return `<div class="qrow-wrap" data-qidx="${qi}" data-key="${esc(k)}">`
+    return `<div class="qrow-wrap" data-qidx="${qi}" data-key="${esc(k)}" data-cid="${esc(cid)}">`
       + `<div class="qrow-acts"><span class="qrow-act left">Next</span><span class="qrow-act right">Remove</span></div>`
-      + `<div class="qrow" data-key="${esc(k)}" data-tid="${esc(id)}" data-qidx="${qi}" data-inq="1">`
+      + `<div class="qrow" data-key="${esc(k)}" data-tid="${esc(id)}" data-qidx="${qi}" data-cid="${esc(cid)}" data-inq="1">`
       + `${im ? `<img loading="lazy" src="${im}" alt="">` : THUMB}`
       + `<div class="rmeta">${metaHTML}</div>`
       + `<button type="button" class="qrow-rm" aria-label="Remove from queue">×</button>`
@@ -1759,17 +1762,17 @@ on($('#npqueue'), 'click', '#qbrowse', () => switchTab('library'));
 on($('#npqueue'), 'click', '.qrow-rm', (e, b) => {
   e.stopPropagation();
   const w = b.closest('.qrow-wrap'); if (!w || !S.q?.ids) return;
-  const qi = +w.dataset.qidx, k = w.dataset.key;
+  const qi = +w.dataset.qidx, k = w.dataset.key, cid = w.dataset.cid || undefined;
   w.classList.add('removing'); w.style.height = `${w.offsetHeight}px`; w.style.opacity = '0';
   requestAnimationFrame(() => { w.style.height = '0px'; });
-  S.q.ids.splice(qi, 1);
-  if (!wsCmd('play', { key: k, mode: 'remove' })) api('/api/play', { method: 'POST', body: JSON.stringify({ key: k, mode: 'remove' }) }).catch(() => {});
+  S.q.ids.splice(qi, 1); if (S.q.cids) S.q.cids.splice(qi, 1);
+  if (!wsCmd('play', { key: k, mode: 'remove', cid })) api('/api/play', { method: 'POST', body: JSON.stringify({ key: k, mode: 'remove', cid }) }).catch(() => {});
   setTimeout(() => renderQueue(true), 220);
   toast('Removed from Up next');
 });
 on($('#npqueue'), 'click', '.qrow', (e, r) => {
   if (e.target.closest('.grip,.more,.qrow-rm') || qDrag || qSuppressClick) return;
-  const k = r.dataset.key, qi = +r.dataset.qidx;
+  const k = r.dataset.key, qi = +r.dataset.qidx, cid = r.dataset.cid || undefined;
   if (!k) return;
   const m = meta(k);
   if (S.q?.active && Number.isInteger(qi) && S.q.ids?.[qi] === k) {
@@ -1780,8 +1783,8 @@ on($('#npqueue'), 'click', '.qrow', (e, r) => {
       S.s.state = 'playing'; S.s.pos = 0; playLock = Date.now() + 2000; trackLock = Date.now() + 4500; seekLock = Date.now() + 1400;
       lastTrackKey = k; onTrackChange(); renderPlayer(); renderQueue(true);
     }
-    if (!wsCmd('queue', { action: 'jump', index: qi, key: k })) {
-      api('/api/queue/reorder', { method: 'POST', body: JSON.stringify({ action: 'jump', index: qi, key: k }) }).catch(() => {});
+    if (!wsCmd('queue', { action: 'jump', index: qi, key: k, cid })) {
+      api('/api/queue/reorder', { method: 'POST', body: JSON.stringify({ action: 'jump', index: qi, key: k, cid }) }).catch(() => {});
     }
     return;
   }
@@ -1826,11 +1829,13 @@ $('#npqueue').addEventListener('pointerdown', e => {
     if (toPos !== fromPos && S.q?.ids) {
       qSuppressClick = true; setTimeout(() => { qSuppressClick = false; }, 120);
       const dest = Math.max(0, Math.min(S.q.ids.length - 1, fromIdx + (toPos - fromPos)));
+      const cid = S.q.cids?.[fromIdx];
       const [moved] = S.q.ids.splice(fromIdx, 1);
       if (moved !== undefined) {
         S.q.ids.splice(dest, 0, moved);
+        if (S.q.cids) { const [mc] = S.q.cids.splice(fromIdx, 1); if (mc !== undefined) S.q.cids.splice(dest, 0, mc); }
         renderQueue(true);
-        if (!wsCmd('queue', { from: fromIdx, to: dest })) api('/api/queue/reorder', { method: 'POST', body: JSON.stringify({ from: fromIdx, to: dest }) }).catch(() => {});
+        if (!wsCmd('queue', { from: fromIdx, to: dest, cid })) api('/api/queue/reorder', { method: 'POST', body: JSON.stringify({ from: fromIdx, to: dest, cid }) }).catch(() => {});
       }
     }
   };
@@ -1858,7 +1863,7 @@ $('#npqueue').addEventListener('pointerdown', e => {
   };
   const end = () => {
     if (!wrap) return;
-    const w = wrap, r = row, k = w.dataset.key, qi = +w.dataset.qidx, d = dx, ax = axis;
+    const w = wrap, r = row, k = w.dataset.key, qi = +w.dataset.qidx, cid = w.dataset.cid || undefined, d = dx, ax = axis;
     wrap = null; row = null; dx = 0; axis = '';
     w.classList.remove('swiping', 'swiping-l', 'swiping-r'); r.style.removeProperty('--sx');
     if (ax !== 'h' || !S.q?.ids) return;
@@ -1866,16 +1871,18 @@ $('#npqueue').addEventListener('pointerdown', e => {
     if (d < -72) {
       w.classList.add('removing'); w.style.height = `${w.offsetHeight}px`; w.style.opacity = '0';
       requestAnimationFrame(() => { w.style.height = '0px'; });
-      S.q.ids.splice(qi, 1);
-      if (!wsCmd('play', { key: k, mode: 'remove' })) api('/api/play', { method: 'POST', body: JSON.stringify({ key: k, mode: 'remove' }) }).catch(() => {});
+      S.q.ids.splice(qi, 1); if (S.q.cids) S.q.cids.splice(qi, 1);
+      if (!wsCmd('play', { key: k, mode: 'remove', cid })) api('/api/play', { method: 'POST', body: JSON.stringify({ key: k, mode: 'remove', cid }) }).catch(() => {});
       setTimeout(() => renderQueue(true), 220);
       toast('Removed from Up next');
     } else if (d > 72 && qi > S.q.index + 1) {
       const to = S.q.index + 1;
       const [m] = S.q.ids.splice(qi, 1);
       if (m !== undefined) {
-        S.q.ids.splice(to, 0, m); renderQueue(true);
-        if (!wsCmd('queue', { from: qi, to })) api('/api/queue/reorder', { method: 'POST', body: JSON.stringify({ from: qi, to }) }).catch(() => {});
+        S.q.ids.splice(to, 0, m);
+        if (S.q.cids) { const [mc] = S.q.cids.splice(qi, 1); if (mc !== undefined) S.q.cids.splice(to, 0, mc); }
+        renderQueue(true);
+        if (!wsCmd('queue', { from: qi, to, cid })) api('/api/queue/reorder', { method: 'POST', body: JSON.stringify({ from: qi, to, cid }) }).catch(() => {});
         toast('Moved to play next');
       }
     }
@@ -1935,7 +1942,8 @@ on($('#sheetacts'), 'click', '.sheet-btn', (_, b) => {
     control('favorite', next ? 1 : 0, k);
     return toast(next ? 'Added to Favorites' : 'Removed from Favorites');
   }
-  if (!wsCmd('play', { key: k, mode: act })) api('/api/play', { method: 'POST', body: JSON.stringify({ key: k, mode: act }) }).catch(() => {});
+  const cid = row?.dataset.cid || undefined;
+  if (!wsCmd('play', { key: k, mode: act, cid })) api('/api/play', { method: 'POST', body: JSON.stringify({ key: k, mode: act, cid }) }).catch(() => {});
   toast(act === 'next' ? 'Playing next' : act === 'later' ? 'Added to end of queue' : 'Removed');
 });
 function runCatalog(mode, cat) {
@@ -2364,7 +2372,7 @@ function openAlbum(a, nested = false, anim = 'push') {
   const ar = libIdx.artistsAll.find(x => x.n.toLowerCase() === (a.aa || '').toLowerCase());
   heroSetup(a.al, a.aa, `${a.y ? a.y + ' · ' : ''}${plural(keys.length, 'song')} · ${keys.length === 1 ? fmtT(meta(keys[0])?.d || 0) : fmtDur(keys.reduce((s, k) => s + (meta(k)?.d || 0), 0))}`, keys[0], ar ? () => openArtist(ar, true) : null);
   detailCtx = null; $('#detailplay').onclick = () => keys.length && playKey(keys[0], keys, a.al);
-  $('#detailshuffle').onclick = () => { if (!keys.length) return; control('shuffle', 1); playKey(keys[0], keys, a.al); };
+  $('#detailshuffle').onclick = () => { if (!keys.length) return; playKey(keys[0], keys, a.al, null, null, true); };
   renderDetailTracks(keys, true, a.aa || ''); openDetail('album', a, nested, prevTitle, anim);
 }
 function openPlaylist(p, anim = 'push') {
@@ -2373,7 +2381,7 @@ function openPlaylist(p, anim = 'push') {
   const mKeys = p.ca ? null : (() => { const s = new Set(), out = []; for (const id of p.t) { const m = lib.tracks[id]; if (!m) continue; const sig = normStr(m.al) || id; if (!s.has(sig)) { s.add(sig); out.push(`${p.i}|${id}`); if (out.length === 4) break; } } return out; })();
   heroSetup(nm, p.s ? 'Smart playlist' : 'Playlist', `${plural(keys.length, 'song')} · ${dur}`, p.ca ? `${p.i}|__playlist__` : keys[0], null, mKeys);
   detailCtx = `pl:${p.i}`; $('#detailplay').onclick = () => keys.length && playKey(keys[0], [], nm, detailCtx);
-  $('#detailshuffle').onclick = () => { if (!keys.length) return; playKey(keys[0], [], nm, `pl:${p.i}:shuffle`); };
+  $('#detailshuffle').onclick = () => { if (!keys.length) return; playKey(keys[0], [], nm, `pl:${p.i}:shuffle`, null, true); };
   renderDetailTracks(keys, false); openDetail('playlist', p, false, prevTitle, anim);
 }
 function openArtist(a, nested = false, anim = 'push') {
@@ -2383,7 +2391,7 @@ function openArtist(a, nested = false, anim = 'push') {
   detailAlbums = [...mp.values()].sort((x, y) => x.y - y.y); detailKeys = a.keys.filter(k => !ghost(meta(k))); detailCtx = null;
   heroSetup(a.n, 'Artist', `${plural(detailAlbums.length, 'album')} · ${plural(detailKeys.length, 'song')}`, a.keys[0]);
   $('#detailplay').onclick = () => detailKeys.length && playKey(detailKeys[0], detailKeys, a.n);
-  $('#detailshuffle').onclick = () => { if (!detailKeys.length) return; const s = detailKeys.slice().sort(() => Math.random() - .5); playKey(s[0], s, a.n); };
+  $('#detailshuffle').onclick = () => { if (!detailKeys.length) return; playKey(detailKeys[0], detailKeys, a.n, null, null, true); };
   $('#detailbody').innerHTML = `<div class="sechead">Albums</div><div class="album-grid">${detailAlbums.map((al, i) => albCell(al, i)).join('')}</div><div class="sechead">Songs</div><div class="rows flat-list">${detailKeys.map(songRow).join('')}</div>`;
   openDetail('artist', a, nested, prevTitle, anim); markPlayingRows(true);
 }

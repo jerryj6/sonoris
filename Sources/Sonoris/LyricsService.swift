@@ -47,7 +47,7 @@ actor LyricsService {
         return d
     }()
 
-    func lyrics(trackID: String, title: String, artist: String, album: String, duration: Double, demoMode: Bool) async -> LyricsPayload {
+    func lyrics(trackID: String, storeID: String? = nil, title: String, artist: String, album: String, duration: Double, demoMode: Bool) async -> LyricsPayload {
         if demoMode { return Self.demoLyrics(trackID: trackID, title: title) }
         let key = "\(artist.lowercased().trimmingCharacters(in: .whitespaces))|\(title.lowercased().trimmingCharacters(in: .whitespaces))"
         if let hit = memCache[key] {
@@ -65,7 +65,7 @@ actor LyricsService {
             return res
         }
         let task = Task<LyricsPayload, Never> {
-            await self.resolve(trackID: trackID, title: title, artist: artist, album: album, duration: duration)
+            await self.resolve(trackID: trackID, storeID: storeID, title: title, artist: artist, album: album, duration: duration)
         }
         inFlight[key] = task
         let result = await task.value
@@ -84,12 +84,17 @@ actor LyricsService {
         return s
     }
 
-    private func resolve(trackID: String, title: String, artist: String, album: String, duration: Double) async -> LyricsPayload {
+    private func resolve(trackID: String, storeID: String?, title: String, artist: String, album: String, duration: Double) async -> LyricsPayload {
         let cleanTitle = Self.cleanTitle(title)
         let cleanArtist = Self.cleanArtist(artist)
-        // Race Tier 1 (Apple Music syllable) and Tier 2 (LRCLIB line-synced) in parallel for instant fallback
+        // Race Tier 1 (Apple Music syllable using direct Adam ID when known) and Tier 2 (LRCLIB line-synced) in parallel
         async let tier1: LyricsPayload? = {
+            let directID = (storeID?.isEmpty == false) ? storeID : nil
+            if let directID, let am = await self.fetchAppleMusicLyrics(adamID: directID, trackID: trackID), !am.lines.isEmpty {
+                return am
+            }
             guard let adamID = await self.resolveAdamID(title: cleanTitle, artist: cleanArtist, duration: duration) else { return nil }
+            if adamID == directID { return nil }
             return await self.fetchAppleMusicLyrics(adamID: adamID, trackID: trackID)
         }()
         async let tier2: LyricsPayload? = self.fetchLRCLib(trackID: trackID, title: cleanTitle, artist: cleanArtist, album: album, duration: duration)
