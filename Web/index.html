@@ -103,10 +103,14 @@
                 <button type="button" id="npnext" class="np-skip" aria-label="Next"><svg><use href="#i-next"/></svg></button>
                 <button type="button" id="nprepeat" class="np-mini-t" aria-label="Repeat"><svg width="19" height="19"><use href="#i-repeat"/></svg><b id="nprepeatbadge" hidden>1</b></button>
               </div>
-              <div class="np-volume">
+              <div class="np-volume" id="npvolrow">
                 <button type="button" id="npmute" class="vol-btn" aria-label="Mute"><svg viewBox="0 0 24 24" width="16" height="16"><path d="M4 9v6h4l5 4V5L8 9z" fill="currentColor"/></svg></button>
                 <div class="liquid-slider-shell" id="npvol-shell"><canvas class="liquid-gl" aria-hidden="true"></canvas><input type="range" id="npvol" min="0" max="100" value="50" aria-label="Volume"></div>
                 <svg viewBox="0 0 24 24" width="16" height="16" class="vol-ic" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9z" fill="currentColor"/><path d="M16 8a5 5 0 0 1 0 8M18.5 5.5a9 9 0 0 1 0 13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+                <div class="np-stream-strip" id="npstreamstrip" hidden>
+                  <button type="button" id="npstreammute" class="nq-chip" aria-label="Mute phone audio">Mute</button>
+                  <div class="np-stream-meta"><span class="np-stream-badge" id="npstreambadge">24-bit ALAC</span><span class="np-stream-hint">Use iPhone volume buttons</span></div>
+                </div>
               </div>
             </div>
           </div>
@@ -221,6 +225,14 @@
             <div class="eq-target-row">
               <div class="eq-target-head"><span class="eq-panel-lab">Output tuning</span><span class="eq-target-note" id="eqtargetnote">Auto</span></div>
               <div class="seg eq-target-seg" id="eqtargetseg" role="radiogroup" aria-label="Output acoustic tuning"><canvas class="liquid-gl seg-gl" aria-hidden="true"></canvas><div class="seg-thumb"></div><button type="button" role="radio" aria-checked="true" data-target="auto" class="on">Auto</button><button type="button" role="radio" aria-checked="false" data-target="airpods">AirPods</button><button type="button" role="radio" aria-checked="false" data-target="speaker">Speaker</button><button type="button" role="radio" aria-checked="false" data-target="iphone">iPhone</button></div>
+              <div class="eq-dev-target" id="eqdevtargetrow" hidden>
+                <span class="eq-dev-lab">This device (when Auto)</span>
+                <div class="eq-dev-pills" id="eqdevpills" role="radiogroup" aria-label="This device Auto EQ profile">
+                  <button type="button" class="nq-chip" data-dt="airpods">AirPods</button>
+                  <button type="button" class="nq-chip" data-dt="iphone">Phone speaker</button>
+                  <button type="button" class="nq-chip" data-dt="reference">Flat</button>
+                </div>
+              </div>
             </div>
           </div>
           <div class="flat-list eq-card eq-curve-sec">

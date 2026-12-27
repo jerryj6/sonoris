@@ -125,6 +125,7 @@ final class RelayCore: ObservableObject {
     @Published var devices: [DeviceRecord] = []
     @Published var accentHex: String = UserDefaults.standard.string(forKey: "sonorisAccentHex") ?? "#E83B4A"
     @Published var themeMode: String = UserDefaults.standard.string(forKey: "sonorisThemeMode") ?? "system"
+    @Published var activeStreamSummary = ""
 
     func setTheme(theme: String?, accent: String?) {
         if let t = theme, ["system", "light", "dark"].contains(t), t != themeMode {
@@ -163,6 +164,14 @@ final class RelayCore: ObservableObject {
     var eqOutputTarget: EQOutputTarget {
         get { EQOutputTarget(rawValue: UserDefaults.standard.string(forKey: "sonorisEQOutputTarget") ?? "auto") ?? .auto }
         set { UserDefaults.standard.set(newValue.rawValue, forKey: "sonorisEQOutputTarget") }
+    }
+    var deviceEQTargets: [String: String] {
+        get { UserDefaults.standard.dictionary(forKey: "sonorisDeviceEQTargets") as? [String: String] ?? [:] }
+        set { UserDefaults.standard.set(newValue, forKey: "sonorisDeviceEQTargets") }
+    }
+    func eqTarget(forDeviceID id: String) -> EQOutputTarget {
+        if let raw = deviceEQTargets[id], let t = EQOutputTarget(rawValue: raw), t != .auto { return t }
+        return .airpods
     }
     var autoMixMode: String {
         get { UserDefaults.standard.string(forKey: "sonorisAutoMixMode") ?? "off" }
@@ -249,6 +258,7 @@ final class RelayCore: ObservableObject {
         AudioStreamer.shared.onClientCountChanged = { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
+                self.activeStreamSummary = AudioStreamer.shared.activeCodecLabel
                 if self.eqOutputTarget == .auto {
                     if let t = self.snapshot.track, self.eqAutoEnabled {
                         await self.runSmartAutoEQ(for: t)
@@ -984,6 +994,7 @@ final class RelayCore: ObservableObject {
             queue = PlayQueue(label: label, ids: demoIDs, cids: demoIDs, index: idx, active: true)
             qVer &+= 1
             snapshot.state = .playing; snapshot.position = 0; snapshot.shuffle = isShufflePl
+            posTimestampMs = Date().timeIntervalSince1970 * 1000.0; playbackRate = 1.0
             if let tr = trackFromKey(startKey) { snapshot.track = tr; prefetchLyrics(for: tr) }
             pushState(force: true, includeQueue: true)
             return
@@ -1095,6 +1106,7 @@ final class RelayCore: ObservableObject {
                 ?? q.ids.firstIndex(of: key) ?? 0
             q.index = targetIdx; queue = q; qVer &+= 1
             snapshot.state = .playing; snapshot.position = 0
+            posTimestampMs = Date().timeIntervalSince1970 * 1000.0; playbackRate = 1.0
             if let tr = trackFromKey(q.ids[targetIdx]) { snapshot.track = tr; prefetchLyrics(for: tr) }
             pushState(force: true, includeQueue: true)
             return
@@ -1231,21 +1243,33 @@ final class RelayCore: ObservableObject {
 
     // MARK: - Optimistic-First Native Controls
 
+    private func syncDemoPosition(now: Date = Date()) {
+        guard isDemoMode, snapshot.state == .playing, posTimestampMs > 0 else { return }
+        let nowMs = now.timeIntervalSince1970 * 1000.0
+        let elapsed = max(0, (nowMs - posTimestampMs) / 1000.0)
+        let dur = snapshot.track?.duration ?? 200
+        snapshot.position = dur > 0 ? (snapshot.position + elapsed).truncatingRemainder(dividingBy: dur) : snapshot.position + elapsed
+        posTimestampMs = nowMs
+    }
+
     func control(_ action: String, value: Double?, key: String? = nil) async {
         let now = Date()
         switch action {
         case "playpause":
+            syncDemoPosition(now: now)
             let next: PlayState = snapshot.state == .playing ? .paused : .playing
             optState = next; stateGrace = now.addingTimeInterval(0.9); snapshot.state = next
             playbackRate = next == .playing ? 1.0 : 0.0; posTimestampMs = now.timeIntervalSince1970 * 1000.0
             pushState(force: true)
             if !isDemoMode { Task.detached { [music] in try? music.playpause() } }
         case "play":
+            syncDemoPosition(now: now)
             optState = .playing; stateGrace = now.addingTimeInterval(0.9); snapshot.state = .playing
             playbackRate = 1.0; posTimestampMs = now.timeIntervalSince1970 * 1000.0
             pushState(force: true)
             if !isDemoMode { Task.detached { [music] in try? music.play() } }
         case "pause":
+            syncDemoPosition(now: now)
             optState = .paused; stateGrace = now.addingTimeInterval(0.9); snapshot.state = .paused
             playbackRate = 0.0; posTimestampMs = now.timeIntervalSince1970 * 1000.0
             pushState(force: true)
@@ -1304,7 +1328,7 @@ final class RelayCore: ObservableObject {
             if isDemoMode {
                 if var q = queue, q.active, q.index + 1 < q.ids.count {
                     q.index += 1; queue = q; qVer &+= 1
-                    if let tr = trackFromKey(q.ids[q.index]) { snapshot.track = tr; snapshot.position = 0; prefetchLyrics(for: tr) }
+                    if let tr = trackFromKey(q.ids[q.index]) { snapshot.track = tr; snapshot.position = 0; posTimestampMs = now.timeIntervalSince1970 * 1000.0; playbackRate = snapshot.state == .playing ? 1.0 : 0.0; prefetchLyrics(for: tr) }
                     pushState(force: true, includeQueue: true)
                 }
             } else {
@@ -1312,6 +1336,7 @@ final class RelayCore: ObservableObject {
                 scheduleQueueSync(ensureOpen: false, delaysMs: [350, 900])
             }
         case "previous":
+            syncDemoPosition(now: now)
             if snapshot.position > 3.5 {
                 optPos = 0; seekGrace = now.addingTimeInterval(1.0); snapshot.position = 0; posTimestampMs = now.timeIntervalSince1970 * 1000.0
                 pushState(force: true)
@@ -1319,7 +1344,7 @@ final class RelayCore: ObservableObject {
             } else if isDemoMode {
                 if var q = queue, q.active, q.index > 0 {
                     q.index -= 1; queue = q; qVer &+= 1
-                    if let tr = trackFromKey(q.ids[q.index]) { snapshot.track = tr; snapshot.position = 0; prefetchLyrics(for: tr) }
+                    if let tr = trackFromKey(q.ids[q.index]) { snapshot.track = tr; snapshot.position = 0; posTimestampMs = now.timeIntervalSince1970 * 1000.0; playbackRate = snapshot.state == .playing ? 1.0 : 0.0; prefetchLyrics(for: tr) }
                     pushState(force: true, includeQueue: true)
                 }
             } else {
@@ -1335,7 +1360,10 @@ final class RelayCore: ObservableObject {
     private func resolvedEQTarget() -> EQOutputTarget {
         let pref = eqOutputTarget
         if pref != .auto { return pref }
-        if (AudioStreamer.shared.stats()["clients"] as? Int ?? 0) > 0 { return .iphone }
+        if let streamDID = AudioStreamer.shared.activeStreamingDeviceIDs.first {
+            return eqTarget(forDeviceID: streamDID)
+        }
+        if AudioStreamer.shared.activeClientCount > 0 { return .airpods }
         if let data = cachedAirPlay.data(using: .utf8),
            let arr = try? JSONDecoder().decode([AirPlayDeviceInfo].self, from: data),
            let sel = arr.first(where: { $0.selected }) {
@@ -1353,7 +1381,8 @@ final class RelayCore: ObservableObject {
             "enabled": eq.enabled, "preamp": eq.preamp, "bands": eq.bands,
             "preset": eq.preset, "profileName": eq.profileName,
             "autoEQ": eqAutoEnabled, "autoReason": eq.autoReason,
-            "outputTarget": eqOutputTarget.rawValue, "resolvedTarget": res.rawValue
+            "outputTarget": eqOutputTarget.rawValue, "resolvedTarget": res.rawValue,
+            "deviceTargets": deviceEQTargets
         ]
         if includeProfiles { d["profiles"] = cachedProfilesObj }
         return (try? JSONSerialization.data(withJSONObject: d)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
@@ -1373,12 +1402,18 @@ final class RelayCore: ObservableObject {
         }
     }
 
-    func applyEQ(enabled: Bool? = nil, preamp: Double? = nil, band: (Int, Double)? = nil, profileID: String? = nil, autoEQ: Bool? = nil, fallbackID: String? = nil, outputTarget: String? = nil, action: String? = nil) async {
+    func applyEQ(enabled: Bool? = nil, preamp: Double? = nil, band: (Int, Double)? = nil, profileID: String? = nil, autoEQ: Bool? = nil, fallbackID: String? = nil, outputTarget: String? = nil, deviceID: String? = nil, deviceTarget: String? = nil, action: String? = nil) async {
         if let autoEQ { eqAutoEnabled = autoEQ; eq.autoEQ = autoEQ }
         if let fallbackID { eqFallbackID = fallbackID }
         var recomputeProfile = false
         if let ot = outputTarget, let parsed = EQOutputTarget(rawValue: ot) {
             eqOutputTarget = parsed
+            recomputeProfile = true
+        }
+        if let did = deviceID, !did.isEmpty, let dt = deviceTarget, let parsed = EQOutputTarget(rawValue: dt), parsed != .auto {
+            var map = deviceEQTargets
+            map[did] = parsed.rawValue
+            deviceEQTargets = map
             recomputeProfile = true
         }
         if action == "flatten" {
@@ -1392,6 +1427,10 @@ final class RelayCore: ObservableObject {
             let comp = EQCatalog.composed(profile: p, target: target)
             eq.preset = p.id; eq.profileName = p.name; eq.preamp = comp.preamp; eq.bands = comp.bands; eq.enabled = true; eqActiveProfileID = p.id
             if profileID != nil { eqManualOverrideID = snapshot.track?.id ?? ""; eq.autoReason = "Manual: \(p.name) (\(target.shortLabel))" }
+            else if recomputeProfile {
+                let base = eq.autoReason.components(separatedBy: " · ").first ?? p.name
+                eq.autoReason = "\(base) · \(target.shortLabel)"
+            }
             if !isDemoMode {
                 let pr = comp.preamp, bs = comp.bands
                 Task.detached { [music] in try? music.writeManual(preamp: pr, bands: bs); try? music.setEQEnabled(true, ensureManual: true) }
@@ -1642,6 +1681,7 @@ final class RelayCore: ObservableObject {
         if let raw = Self.buildCompactLibraryJSON(tracks: tracks, libOrder: libOrder, playlists: playlists, ver: libVer) { cachedLibRaw = raw; cachedLibGzip = Gzip.compressBest(raw) }
         let firstTr = Track(id: "1538003843", playlistID: "library", name: "Levitating", artist: "Dua Lipa", album: "Future Nostalgia", albumArtist: "Dua Lipa", genre: "Pop", duration: 203.8, trackNumber: 5, discNumber: 1, favorited: true)
         snapshot = PlayerSnapshot(connected: true, state: .playing, position: 68, volume: 72, mute: false, shuffle: false, repeat: .off, track: firstTr, eqEnabled: true)
+        posTimestampMs = Date().timeIntervalSince1970 * 1000.0; playbackRate = 1.0
         let demoKeys = libOrder.map { "library|\($0)" }
         queue = PlayQueue(label: "Library", ids: demoKeys, cids: demoKeys, index: 0, active: true)
         let pop = EQCatalog.profile(id: "modern-pop")!

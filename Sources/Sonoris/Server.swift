@@ -106,7 +106,7 @@ final class RelayServer: @unchecked Sendable {
         return HTTPResponse(statusCode: .ok, headers: h, body: gz ?? raw)
     }
 
-    private func dispatchCommand(_ kind: String, _ o: [String: Any], core: RelayCore) async {
+    private func dispatchCommand(_ kind: String, _ o: [String: Any], core: RelayCore, deviceID: String? = nil) async {
         switch kind {
         case "control":
             if let a = o["action"] as? String {
@@ -133,7 +133,9 @@ final class RelayServer: @unchecked Sendable {
             let band: (Int, Double)? = (o["band"] as? NSNumber).flatMap { b in (o["value"] as? NSNumber).map { (b.intValue, $0.doubleValue) } }
             await core.applyEQ(enabled: (o["enabled"] as? NSNumber)?.boolValue, preamp: (o["preamp"] as? NSNumber)?.doubleValue, band: band,
                                profileID: (o["preset"] as? String) ?? (o["profileId"] as? String), autoEQ: (o["autoEQ"] as? NSNumber)?.boolValue,
-                               fallbackID: o["fallback"] as? String, outputTarget: o["outputTarget"] as? String, action: o["action"] as? String)
+                               fallbackID: o["fallback"] as? String, outputTarget: o["outputTarget"] as? String,
+                               deviceID: (o["deviceId"] as? String) ?? deviceID, deviceTarget: o["deviceTarget"] as? String,
+                               action: o["action"] as? String)
         case "automix":
             _ = await core.setAutoMix(mode: o["mode"] as? String, seconds: (o["seconds"] as? NSNumber)?.intValue)
         case "theme":
@@ -142,8 +144,8 @@ final class RelayServer: @unchecked Sendable {
         }
     }
 
-    func dispatchWSCommand(_ kind: String, _ o: [String: Any], core: RelayCore) async {
-        await dispatchCommand(kind, o, core: core)
+    func dispatchWSCommand(_ kind: String, _ o: [String: Any], core: RelayCore, deviceID: String? = nil) async {
+        await dispatchCommand(kind, o, core: core, deviceID: deviceID)
     }
 
     private func handle(_ req: HTTPRequest, publicFiles: Set<String>) async throws -> HTTPResponse {
@@ -221,7 +223,7 @@ final class RelayServer: @unchecked Sendable {
             return jsonRes(await core.autoMixJSON(), req: req)
         case "/api/eq":
             if req.method == .POST, let o = try? JSONSerialization.jsonObject(with: await req.bodyData) as? [String: Any] {
-                await dispatchCommand("eq", o, core: core)
+                await dispatchCommand("eq", o, core: core, deviceID: deviceID)
             }
             return jsonRes(await core.eqJSON(includeProfiles: true), req: req)
         case "/api/search":
@@ -320,7 +322,7 @@ struct RelayWSHandler: WSMessageHandler {
                     let c = (o["c"] as? NSNumber)?.int64Value ?? 0
                     cont.yield(.text("{\"t\":\"pong\",\"ts\":\(nowMs),\"c\":\(c)}"))
                 case "cmd":
-                    await server.dispatchWSCommand(o["kind"] as? String ?? "", o, core: core)
+                    await server.dispatchWSCommand(o["kind"] as? String ?? "", o, core: core, deviceID: deviceID)
                 default: break
                 }
             }

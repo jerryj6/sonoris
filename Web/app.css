@@ -241,8 +241,13 @@ img { -webkit-user-drag: none; }
 .np-play[data-gl="true"]::before { display: none; }
 .np-play[data-gl="true"] svg { opacity: 0; }
 .np-play[data-gl="true"] .np-play-gl { display: block; }
-.np-volume { display: flex; align-items: center; gap: 8px; }
+.np-volume { display: flex; align-items: center; gap: 8px; min-height: 36px; }
 .np-volume .liquid-slider-shell { height: 32px; }
+.np-volume.is-ios-stream #npmute, .np-volume.is-ios-stream #npvol-shell, .np-volume.is-ios-stream .vol-ic { display: none; }
+.np-stream-strip { flex: 1; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 2px 4px; min-height: 36px; }
+.np-stream-meta { display: flex; align-items: center; gap: 8px; min-width: 0; justify-content: flex-end; }
+.np-stream-badge { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; font-weight: 650; color: var(--accent-text); background: var(--accentsoft); padding: 3px 8px; border-radius: 9999px; white-space: nowrap; }
+.np-stream-hint { font-size: 12px; font-weight: 500; color: var(--sub); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .vol-btn, .vol-ic { width: 36px; height: 36px; display: flex; align-items: center; justify-content: center; color: var(--sub); flex: none; margin-left: -8px; }
 .vol-ic { width: 22px; margin-left: 0; }
 .vol-btn.muted { color: var(--accent-text); }
@@ -505,6 +510,10 @@ img { -webkit-user-drag: none; }
 .eq-target-note { font-size: 12px; font-weight: 500; color: var(--sub); }
 .eq-target-seg { width: 100%; display: flex; }
 .eq-target-seg button { flex: 1; padding: 0 8px; }
+.eq-dev-target { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding-top: 4px; }
+.eq-dev-lab { font-size: 12px; color: var(--sub); font-weight: 500; }
+.eq-dev-pills { display: flex; gap: 5px; flex-wrap: wrap; }
+.eq-dev-pills .nq-chip { height: 28px; padding: 0 10px; font-size: 11.5px; }
 .eq-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; }
 .eq-panel-lab { font-size: 13.5px; font-weight: 600; color: var(--sub); }
 .eq-tool-btns { display: flex; gap: 6px; }

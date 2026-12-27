@@ -432,29 +432,45 @@ struct MenuContent: View {
                 }
             }
 
-            // Volume
-            HStack(spacing: 8) {
-                Button {
-                    Task { await core.control("mute", value: core.snapshot.mute ? 0 : 1) }
-                } label: {
-                    Image(systemName: volumeSymbol(core.snapshot.volume, muted: core.snapshot.mute))
-                        .font(.system(size: 11))
+            // Volume (or honest lossless stream lock status when Mac is muted for iPhone playback)
+            if !core.activeStreamSummary.isEmpty {
+                HStack(spacing: 6) {
+                    Image(systemName: "waveform.badge.mic")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(accent)
+                    Text("\(core.activeStreamSummary) · Mac muted")
+                        .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(.secondary)
-                        .frame(width: 18)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
                 }
-                .buttonStyle(.plain)
-                Slider(
-                    value: Binding(
-                        get: { Double(core.snapshot.mute ? 0 : core.snapshot.volume) },
-                        set: { v in Task { await core.control("volume", value: v) } }
-                    ),
-                    in: 0...100
-                )
-                .controlSize(.small)
-                .tint(accent)
-                Image(systemName: "speaker.wave.3.fill")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.tertiary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(.quaternary.opacity(0.55), in: Capsule())
+            } else {
+                HStack(spacing: 8) {
+                    Button {
+                        Task { await core.control("mute", value: core.snapshot.mute ? 0 : 1) }
+                    } label: {
+                        Image(systemName: volumeSymbol(core.snapshot.volume, muted: core.snapshot.mute))
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 18)
+                    }
+                    .buttonStyle(.plain)
+                    Slider(
+                        value: Binding(
+                            get: { Double(core.snapshot.mute ? 0 : core.snapshot.volume) },
+                            set: { v in Task { await core.control("volume", value: v) } }
+                        ),
+                        in: 0...100
+                    )
+                    .controlSize(.small)
+                    .tint(accent)
+                    Image(systemName: "speaker.wave.3.fill")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.tertiary)
+                }
             }
 
             // Compact pairing / permission strip
@@ -950,22 +966,38 @@ struct MainWindow: View {
                     }
                     .padding(.top, 4)
 
-                    HStack(spacing: 8) {
-                        Button { Task { await core.control("mute", value: core.snapshot.mute ? 0 : 1) } } label: {
-                            Image(systemName: volumeSymbol(core.snapshot.volume, muted: core.snapshot.mute))
-                                .font(.system(size: 12)).foregroundStyle(.secondary).frame(width: 20)
+                    if !core.activeStreamSummary.isEmpty {
+                        HStack(spacing: 8) {
+                            Image(systemName: "waveform")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(accent)
+                            Text("Streaming \(core.activeStreamSummary) to device · Mac speakers muted")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            Spacer(minLength: 0)
                         }
-                        .buttonStyle(.plain)
-                        Slider(
-                            value: Binding(
-                                get: { Double(core.snapshot.mute ? 0 : core.snapshot.volume) },
-                                set: { v in Task { await core.control("volume", value: v) } }
-                            ),
-                            in: 0...100
-                        )
-                        .controlSize(.small)
-                        .tint(accent)
-                        Image(systemName: "speaker.wave.3.fill").font(.system(size: 11)).foregroundStyle(.tertiary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(.quaternary.opacity(0.55), in: Capsule())
+                    } else {
+                        HStack(spacing: 8) {
+                            Button { Task { await core.control("mute", value: core.snapshot.mute ? 0 : 1) } } label: {
+                                Image(systemName: volumeSymbol(core.snapshot.volume, muted: core.snapshot.mute))
+                                    .font(.system(size: 12)).foregroundStyle(.secondary).frame(width: 20)
+                            }
+                            .buttonStyle(.plain)
+                            Slider(
+                                value: Binding(
+                                    get: { Double(core.snapshot.mute ? 0 : core.snapshot.volume) },
+                                    set: { v in Task { await core.control("volume", value: v) } }
+                                ),
+                                in: 0...100
+                            )
+                            .controlSize(.small)
+                            .tint(accent)
+                            Image(systemName: "speaker.wave.3.fill").font(.system(size: 11)).foregroundStyle(.tertiary)
+                        }
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)

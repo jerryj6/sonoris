@@ -1099,6 +1099,12 @@ document.addEventListener('error', e => {
 
 /* ============ WebSocket Transport ============ */
 let ws = null, backoff = 450, wsOpen = false, pingT = null;
+let clockOffsetMs = 0, bestPingRTT = Infinity, lastPingRTT = 0, clockSynced = false;
+function sendClockPing() {
+  if (wsOpen && ws?.readyState === 1) {
+    try { ws.send(JSON.stringify({ t: 'ping', c: Date.now() })); } catch {}
+  }
+}
 function wsCmd(kind, payload) {
   if (wsOpen && ws?.readyState === 1) {
     try { ws.send(JSON.stringify({ t: 'cmd', kind, ...payload })); return true; } catch {}
@@ -1112,11 +1118,13 @@ function connect() {
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
   ws = new WebSocket(`${proto}://${location.host}/ws?key=${encodeURIComponent(KEY)}&did=${encodeURIComponent(DEVICE_ID)}&pwa=${IS_PWA() ? '1' : '0'}`);
   ws.onopen = () => {
-    wsOpen = true; backoff = 450;
+    wsOpen = true; backoff = 450; bestPingRTT = Infinity;
     $('#connbar').hidden = true; $('#sbstatus').textContent = 'Connected';
     wsCmd('theme', { theme: themePref, accent: normHex(accentPref) || '#E83B4A' });
+    sendClockPing();
+    setTimeout(sendClockPing, 450);
     clearInterval(pingT);
-    pingT = setInterval(() => { if (wsOpen) try { ws.send('{"t":"ping"}'); } catch {} }, 20000);
+    pingT = setInterval(sendClockPing, 15000);
   };
   ws.onmessage = e => {
     if (typeof e.data !== 'string') return;
@@ -1135,6 +1143,18 @@ function connect() {
       if (!lib.loaded || (m.libVer && m.libVer !== lib.ver)) loadLibrary(false, m.libVer);
       saveBootSnapshot();
     } else if (m.t === 'hello') { if (!lib.loaded || m.libVer !== lib.ver) loadLibrary(false, m.libVer); }
+    else if (m.t === 'pong' && m.ts && m.c) {
+      const now = Date.now(), rtt = Math.max(0, now - m.c);
+      lastPingRTT = rtt;
+      const sample = m.ts - (m.c + rtt * 0.5);
+      if (!clockSynced || rtt <= bestPingRTT * 1.15) {
+        clockOffsetMs = clockSynced ? (clockOffsetMs * 0.65 + sample * 0.35) : sample;
+        bestPingRTT = Math.min(bestPingRTT, rtt);
+        clockSynced = true;
+      } else {
+        bestPingRTT = bestPingRTT * 1.08 + 2;
+      }
+    }
     else if (m.t === 'state') { onState(m); saveBootSnapshot(); }
     else if (m.t === 'lyrics' && m.lyrics) { onLyricsPayload(m.lyrics); }
     else if (m.t === 'library') { if (m.ver !== lib.ver) loadLibrary(false, m.ver); }
@@ -1181,21 +1201,30 @@ let lastTrackKey = '', playLock = 0, trackLock = 0, seekLock = 0, volLock = 0, s
 let posAnchorPos = 0, posAnchorAt = performance.now();
 let activeRows = [];
 const currentPosMs = () => {
-  const base = posAnchorPos + (S.s.state === 'playing' && !scrubbing ? Math.max(0, (performance.now() - posAnchorAt) / 1000) : 0);
+  const rate = (S.s.state === 'playing' && !scrubbing) ? (S.s.rate ?? 1) : 0;
+  const base = posAnchorPos + (rate > 0 ? Math.max(0, (performance.now() - posAnchorAt) / 1000) * rate : 0);
   if (streamOn) {
-    const streamLag = window.__sonorisStreamStats?.leadMs > 0 ? Math.min(2.0, window.__sonorisStreamStats.leadMs / 1000) : 0.12;
-    return Math.max(0, Math.min((S.tr?.d || 9999), base - streamLag)) * 1000;
+    const leadSec = window.__sonorisStreamStats?.leadMs > 0 ? Math.min(2.2, window.__sonorisStreamStats.leadMs / 1000) : 0.25;
+    return Math.max(0, Math.min((S.tr?.d || 9999), base - leadSec - 0.04)) * 1000;
   }
-  const leadComp = (S.s.state === 'playing' && !scrubbing) ? 0.22 : 0;
-  return Math.max(0, Math.min((S.tr?.d || 9999), base + leadComp)) * 1000;
+  const perceptual = rate > 0 ? 0.03 : 0;
+  return Math.max(0, Math.min((S.tr?.d || 9999), base + perceptual)) * 1000;
 };
+window.__sonorisClock = () => ({ clockOffsetMs: Math.round(clockOffsetMs), bestPingRTT, lastPingRTT, clockSynced, posMs: Math.round(currentPosMs()) });
 
 function onState(m) {
   const prevState = S.s.state, inc = m.s || S.s;
   if (Date.now() < playLock) inc.state = S.s.state;
   if (Date.now() < seekLock) inc.pos = S.s.pos;
   S.s = inc;
-  posAnchorPos = S.s.pos || 0; posAnchorAt = performance.now();
+  const rate = inc.state === 'playing' ? (inc.rate ?? 1) : 0;
+  let syncedPos = inc.pos || 0;
+  if (rate > 0 && inc.posTs && Date.now() >= seekLock) {
+    const serverNow = clockSynced ? (Date.now() + clockOffsetMs) : (m.serverTs || Date.now());
+    const ageSec = Math.max(0, Math.min(1.5, (serverNow - inc.posTs) / 1000));
+    syncedPos = Math.min(m.tr?.d || S.tr?.d || 9999, syncedPos + ageSec * rate);
+  }
+  posAnchorPos = syncedPos; posAnchorAt = performance.now(); S.s.pos = syncedPos;
   if (Date.now() < trackLock && S.tr) {
     if (m.tr && (m.tr.id === S.tr.id || m.tr.n === S.tr.n)) { trackLock = 0; S.tr = m.tr; }
   } else S.tr = m.tr;
@@ -1344,9 +1373,21 @@ function renderPlayer() {
   const fb = $('#npfav'); fb.innerHTML = IC.heart(!!t?.fav); fb.classList.toggle('on', !!t?.fav); fb.style.visibility = t ? 'visible' : 'hidden';
   const dispMute = streamOn ? (localMute || localVol === 0) : (s.mute || s.vol === 0);
   const dispVol = streamOn ? (localMute ? 0 : localVol) : (s.mute ? 0 : s.vol);
+  const iosNativeAudio = streamOn && IS_IOS() && !streamGain;
+  const volRow = $('#npvolrow'), strip = $('#npstreamstrip');
+  if (volRow && strip) {
+    volRow.classList.toggle('is-ios-stream', iosNativeAudio);
+    strip.hidden = !iosNativeAudio;
+    if (iosNativeAudio) {
+      const sm = $('#npstreammute');
+      if (sm) { sm.textContent = localMute ? 'Unmute' : 'Mute'; sm.classList.toggle('on', localMute); }
+      const sb = $('#npstreambadge');
+      if (sb) sb.textContent = window.__sonorisStreamStats?.label || '24-bit Lossless';
+    }
+  }
   $('#npmute').innerHTML = IC.speaker(dispMute); $('#npmute').classList.toggle('muted', streamOn ? localMute : !!s.mute);
-  const v = $('#npvol'); if (!held(v) && Date.now() > volLock) { v.value = dispVol; setFill(v); volGL?.sync(); }
-  if (!posT) posT = setInterval(() => { if (scrubbing) return; if (S.s.state === 'playing' && S.tr) S.s.pos = Math.min(S.s.pos + 0.25, S.tr.d + 1); renderSeek(); }, 250);
+  const v = $('#npvol'); if (!iosNativeAudio && !held(v) && Date.now() > volLock) { v.value = dispVol; setFill(v); volGL?.sync(); }
+  if (!posT) posT = setInterval(() => { if (scrubbing) return; if (S.s.state === 'playing' && S.tr) S.s.pos = currentPosMs() / 1000; renderSeek(); }, 250);
   renderSeek(); syncAutoMixUI(); updateAirPlayBtn(); updateMediaSession(t);
 }
 function renderPlayIcons() {
@@ -1492,12 +1533,14 @@ $('#npfav').onclick = () => {
 $('#npmute').onclick = () => {
   if (streamOn) {
     localMute = !localMute; applyLocalStreamVol();
-    $('#npmute').innerHTML = IC.speaker(localMute || localVol === 0); $('#npmute').classList.toggle('muted', localMute);
-    const v = $('#npvol'); v.value = localMute ? 0 : localVol; setFill(v); volGL?.sync();
+    renderPlayer();
     return;
   }
   S.s.mute = !S.s.mute; $('#npmute').innerHTML = IC.speaker(S.s.mute); $('#npmute').classList.toggle('muted', S.s.mute); control('mute', S.s.mute ? 1 : 0);
 };
+$('#npstreammute')?.addEventListener('click', () => {
+  localMute = !localMute; applyLocalStreamVol(); renderPlayer();
+});
 $('#npmore').onclick = () => S.tr && openSheet({ dataset: { key: tkeyOf(S.tr) } });
 $('#npeqpill').onclick = () => switchTab('eq');
 $('#npsub').onclick = () => {
@@ -2531,9 +2574,15 @@ function renderEQ() {
   $('#eqactivebadge').textContent = ap?.name || eqState.profileName || 'Custom';
   $('#eqactivedesc').textContent = ap?.description || 'Custom 10-band curve';
   const tgt = eqState.outputTarget || 'auto', resolved = eqState.resolvedTarget || 'airpods';
+  const devTgt = eqState.deviceTargets?.[DEVICE_ID] || 'airpods';
   const tgtLabels = { airpods: 'AirPods hi-fi', speaker: 'Speaker bass-balanced', iphone: 'iPhone max loudness', reference: 'Reference flat' };
   const tn = $('#eqtargetnote');
   if (tn) tn.textContent = tgt === 'auto' ? `Auto · ${tgtLabels[resolved] || 'AirPods hi-fi'}` : (tgtLabels[tgt] || tgt);
+  const devRow = $('#eqdevtargetrow');
+  if (devRow) {
+    devRow.hidden = !(tgt === 'auto' && (streamOn || IS_IOS()));
+    devRow.querySelectorAll('button[data-dt]').forEach(b => b.classList.toggle('on', b.dataset.dt === devTgt));
+  }
   syncSeg($('#eqtargetseg'), tgt, 'target');
   $('#eqcount').textContent = filtered.length;
   const sig = `${eqCatFilter}|${profs.map(p => p.id).join(',')}`;
@@ -2567,7 +2616,14 @@ $('#eqon').addEventListener('change', e => { S.s.eq = e.target.checked; if (eqSt
 $('#autoeqon').addEventListener('change', e => { if (eqState) eqState.autoEQ = e.target.checked; eqSend({ autoEQ: e.target.checked }); toast(e.target.checked ? 'Smart Auto-EQ on' : 'Smart Auto-EQ off'); });
 on($('#eqtargetseg'), 'click', 'button[data-target]', (_, b) => {
   const t = b.dataset.target; if (eqState) eqState.outputTarget = t;
-  syncSeg($('#eqtargetseg'), t, 'target'); eqSend({ outputTarget: t });
+  syncSeg($('#eqtargetseg'), t, 'target'); eqSend({ outputTarget: t }); renderEQ();
+});
+on($('#eqdevpills'), 'click', 'button[data-dt]', (_, b) => {
+  const dt = b.dataset.dt;
+  if (eqState) { eqState.deviceTargets = { ...(eqState.deviceTargets || {}), [DEVICE_ID]: dt }; }
+  eqSend({ deviceId: DEVICE_ID, deviceTarget: dt });
+  renderEQ();
+  toast(`This device Auto-EQ: ${b.textContent}`);
 });
 
 /* ============ Settings, AutoMix, Devices & Outputs ============ */
@@ -2913,11 +2969,6 @@ function kickLyricsLoop() {
 
 function setLyricsOpen(open) {
   lyricsOpen = !!open;
-  if (lyricsOpen) {
-    updateLyricsHeader(S.tr);
-    if (lyricsData && lyricsData.trackId === S.tr?.id) renderLyrics();
-    else fetchLyricsNow();
-  }
   $('#view-now')?.classList.toggle('lyrics-open', lyricsOpen);
   $('#lyricslayer').hidden = !lyricsOpen;
   $('#nplyricsbtn')?.classList.toggle('on', lyricsOpen);
@@ -2925,8 +2976,15 @@ function setLyricsOpen(open) {
   document.body.classList.toggle('lyrics-mobile', lyricsOpen);
   orbGLs.forEach(o => { o.markDirty(); LiquidGL.kick(o); });
   if (lyricsOpen) {
+    updateLyricsHeader(S.tr);
+    if (lyricsData && lyricsData.trackId === S.tr?.id) {
+      // Layer is now visible, so sc.clientHeight and targetEl.offsetTop are real -> instant frame-1 snap-scroll & unblur!
+      renderLyrics();
+    } else {
+      fetchLyricsNow();
+    }
     renderSeek(true);
-    requestAnimationFrame(() => { LiquidGL.resizeAll(); renderSeek(true); });
+    requestAnimationFrame(() => { LiquidGL.resizeAll(); renderSeek(true); if (lyricsEls.length) updateLyricsFrame(true); });
     kickLyricsLoop();
   } else {
     if (lyricsRAF) { cancelAnimationFrame(lyricsRAF); lyricsRAF = 0; }
@@ -3415,7 +3473,10 @@ function renderAP(list) {
   const selfIc = isMob
     ? '<svg viewBox="0 0 24 24" width="18" height="18"><rect x="6" y="2.5" width="12" height="19" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M10 18.5h4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>'
     : '<svg viewBox="0 0 24 24" width="18" height="18"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a13.5 13.5 0 0 1 0 18M12 3a13.5 13.5 0 0 0 0 18" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>';
-  const html = `<button type="button" class="ap-row ${streamOn ? 'sel' : ''}" data-stream="phone"><span class="ap-ic">${selfIc}</span><span class="ap-meta"><span class="ap-name">${SELF_LABEL()}</span><span class="ap-sub">${esc(streamMeta.permissionOK ? 'Stream audio from your Mac' : 'Allow Screen Recording on Mac')}</span></span><span class="ap-chk">${IC.check}</span></button>`
+  const selfSub = streamOn
+    ? `${window.__sonorisStreamStats?.label || '24-bit Lossless'} · ${{ airpods: 'AirPods hi-fi', speaker: 'Speaker', iphone: 'Phone speaker', reference: 'Flat' }[eqState?.deviceTargets?.[DEVICE_ID] || 'airpods'] || 'AirPods hi-fi'}`
+    : (streamMeta.permissionOK ? 'Stream 24-bit lossless from your Mac' : 'Allow Screen Recording on Mac');
+  const html = `<button type="button" class="ap-row ${streamOn ? 'sel' : ''}" data-stream="phone"><span class="ap-ic">${selfIc}</span><span class="ap-meta"><span class="ap-name">${SELF_LABEL()}</span><span class="ap-sub">${esc(selfSub)}</span></span><span class="ap-chk">${IC.check}</span></button>`
     + apList.map(d => `<button type="button" class="ap-row ${!streamOn && d.selected ? 'sel' : ''}" data-ap="${esc(d.name)}"><span class="ap-ic">${apIcon(d.kind)}</span><span class="ap-meta"><span class="ap-name">${esc(d.name)}</span><span class="ap-sub">${esc(d.kind)}${d.available ? '' : ' · unavailable'}</span></span><span class="ap-chk">${IC.check}</span></button>`).join('');
   ['#airplaysettings', '#airplaymodalbody'].forEach(sel => { const el = $(sel); if (el) el.innerHTML = html; });
 }
