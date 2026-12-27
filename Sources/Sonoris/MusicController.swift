@@ -223,27 +223,51 @@ final class MusicController: @unchecked Sendable {
     }
 
     private static let fastHandlersScript = """
-    on playLibTrack(tid)
-        tell application "Music" to play (first track of library playlist 1 whose persistent ID is tid) once false
+    on playLibTrack(tid, onceFlag)
+        tell application "Music"
+            try
+                play (first track of library playlist 1 whose persistent ID is tid) once onceFlag
+            on error
+                repeat with p in user playlists
+                    try
+                        set t to (first track of p whose persistent ID is tid)
+                        play t once onceFlag
+                        return
+                    end try
+                end repeat
+            end try
+        end tell
     end playLibTrack
-    on playPlaylistTrack(pid, tid)
+    on playPlaylistTrack(pid, tid, onceFlag)
         tell application "Music"
             try
                 set pl to (first playlist whose persistent ID is pid)
                 set t to (first track of pl whose persistent ID is tid)
-                try
-                    set curPID to persistent ID of current playlist
-                on error
-                    set curPID to ""
-                end try
-                if curPID is not pid then
+                if not onceFlag then
                     try
-                        set view of front browser window to pl
+                        set curPID to persistent ID of current playlist
+                    on error
+                        set curPID to ""
                     end try
+                    if curPID is not pid then
+                        try
+                            set view of front browser window to pl
+                        end try
+                    end if
                 end if
-                play t once false
+                play t once onceFlag
             on error
-                play (first track of library playlist 1 whose persistent ID is tid) once false
+                try
+                    play (first track of library playlist 1 whose persistent ID is tid) once onceFlag
+                on error
+                    repeat with p in user playlists
+                        try
+                            set t to (first track of p whose persistent ID is tid)
+                            play t once onceFlag
+                            return
+                        end try
+                    end repeat
+                end try
             end try
         end tell
     end playPlaylistTrack
@@ -536,13 +560,14 @@ final class MusicController: @unchecked Sendable {
             """)
     }
 
-    func playTrack(id: String, inPlaylist pl: String) throws {
+    func playTrack(id: String, inPlaylist pl: String, once: Bool = false) throws {
         let sid = id.replacingOccurrences(of: "\"", with: "")
+        let onceArg = NSAppleEventDescriptor(boolean: once)
         if pl.isEmpty || pl == "library" {
-            _ = try `as`.callHandler("playLibTrack", args: [NSAppleEventDescriptor(string: sid)], inSource: Self.fastHandlersScript)
+            _ = try `as`.callHandler("playLibTrack", args: [NSAppleEventDescriptor(string: sid), onceArg], inSource: Self.fastHandlersScript)
         } else {
             let sp = pl.replacingOccurrences(of: "\"", with: "")
-            _ = try `as`.callHandler("playPlaylistTrack", args: [NSAppleEventDescriptor(string: sp), NSAppleEventDescriptor(string: sid)], inSource: Self.fastHandlersScript)
+            _ = try `as`.callHandler("playPlaylistTrack", args: [NSAppleEventDescriptor(string: sp), NSAppleEventDescriptor(string: sid), onceArg], inSource: Self.fastHandlersScript)
         }
     }
 
@@ -794,6 +819,7 @@ final class MusicController: @unchecked Sendable {
 
     struct NativeQueueSnapshot: Sendable {
         var sourceLabel: String
+        var hasManualQueue: Bool
         var rows: [(title: String, artist: String)]
         var autoMixOn: Bool?
     }
@@ -810,6 +836,7 @@ final class MusicController: @unchecked Sendable {
                 .map { $0 != 0 }
 
             var sourceLabel = ""
+            var hasManualQueue = false
             let rawRows = (ax(tbl, kAXRowsAttribute) as? [AXUIElement]) ?? []
             var parsed: [(String, String)] = []
             parsed.reserveCapacity(min(rawRows.count, 50))
@@ -820,7 +847,10 @@ final class MusicController: @unchecked Sendable {
                 if !p.isData {
                     let hdr = p.header.lowercased()
                     if hdr == "history" { inHistory = true; continue }
-                    else if !hdr.isEmpty { inHistory = false }
+                    else if !hdr.isEmpty {
+                        inHistory = false
+                        if hdr == "queue" { hasManualQueue = true }
+                    }
                     if !inHistory && sourceLabel.isEmpty && !p.fromLabel.isEmpty {
                         sourceLabel = p.fromLabel
                     }
@@ -830,23 +860,17 @@ final class MusicController: @unchecked Sendable {
                 if parsed.count >= 50 { break }
                 if !p.title.isEmpty && !p.artist.isEmpty { parsed.append((p.title, p.artist)) }
             }
-            return NativeQueueSnapshot(sourceLabel: sourceLabel, rows: parsed, autoMixOn: mixVal)
+            return NativeQueueSnapshot(sourceLabel: sourceLabel, hasManualQueue: hasManualQueue, rows: parsed, autoMixOn: mixVal)
         }
     }
 
-    /// Removes a specific row element from `Queue` or `Continue Playing`, falling back to `More -> Remove from Queue` if custom action is ignored.
+    /// Removes a specific row element from `Queue` or `Continue Playing` using ONLY Music.app's silent AX custom action (never pops an L101 menu).
     @discardableResult
     private func removeRowElement(_ row: AXUIElement, in tbl: AXUIElement, window w: AXUIElement) -> Bool {
         let prev = topQueueSigs(in: tbl)
         if let remAct = axActs(row).first(where: { $0.contains("Remove") }),
            AXUIElementPerformAction(row, remAct as CFString) == .success {
-            if waitForQueueChange(in: tbl, from: prev, timeout: 0.45) != prev { return true }
-        }
-        if let moreBtn = findAX(row, maxDepth: 4, pred: { self.axStr($0, kAXIdentifierAttribute) == "actionButton" }) {
-            if pressMoreMenuItem(moreBtn: moreBtn, window: w, titles: ["Remove from Queue"]) {
-                _ = waitForQueueChange(in: tbl, from: prev, timeout: 0.7)
-                return true
-            }
+            if waitForQueueChange(in: tbl, from: prev, timeout: 0.55) != prev { return true }
         }
         return false
     }

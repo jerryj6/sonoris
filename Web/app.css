@@ -896,7 +896,7 @@ body:has(.now-shell.focus) #toast { bottom: calc(126px + var(--tab-bottom)); }
   text-wrap: pretty;
   color: #ffffff; opacity: .48;
   transform-origin: left center;
-  transition: transform .42s cubic-bezier(.22, 1, .36, 1), filter .42s ease, opacity .42s ease;
+  transition: transform .26s cubic-bezier(.22, 1, .36, 1), filter .24s ease, opacity .24s ease;
   will-change: transform, opacity;
   cursor: pointer;
 }

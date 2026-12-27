@@ -47,17 +47,26 @@ actor LyricsService {
         return d
     }()
 
+    private static func isPoisonedZeroTimestampCache(_ p: LyricsPayload) -> Bool {
+        guard p.sync == "line" || p.sync == "syllable", !p.lines.isEmpty else { return false }
+        return p.lines.allSatisfy { $0.s <= 0 }
+    }
+
     func lyrics(trackID: String, storeID: String? = nil, title: String, artist: String, album: String, duration: Double, demoMode: Bool) async -> LyricsPayload {
         if demoMode { return Self.demoLyrics(trackID: trackID, title: title) }
         let key = "\(artist.lowercased().trimmingCharacters(in: .whitespaces))|\(title.lowercased().trimmingCharacters(in: .whitespaces))"
-        if let hit = memCache[key] {
+        if let hit = memCache[key], !Self.isPoisonedZeroTimestampCache(hit) {
             var copy = hit; copy.trackId = trackID; return copy
         }
         let diskURL = cacheDir.appendingPathComponent("\(Self.hashHex(key)).json")
         if let d = try? Data(contentsOf: diskURL), var hit = try? JSONDecoder().decode(LyricsPayload.self, from: d) {
-            hit.trackId = trackID
-            memCache[key] = hit
-            return hit
+            if Self.isPoisonedZeroTimestampCache(hit) {
+                try? FileManager.default.removeItem(at: diskURL)
+            } else {
+                hit.trackId = trackID
+                memCache[key] = hit
+                return hit
+            }
         }
         if let existing = inFlight[key] {
             var res = await existing.value
@@ -87,20 +96,25 @@ actor LyricsService {
     private func resolve(trackID: String, storeID: String?, title: String, artist: String, album: String, duration: Double) async -> LyricsPayload {
         let cleanTitle = Self.cleanTitle(title)
         let cleanArtist = Self.cleanArtist(artist)
-        // Race Tier 1 (Apple Music syllable using direct Adam ID when known) and Tier 2 (LRCLIB line-synced) in parallel
+        // Race Tier 1 (Apple Music syllable/line using direct Adam ID when known) and Tier 2 (LRCLIB line-synced) in parallel
         async let tier1: LyricsPayload? = {
             let directID = (storeID?.isEmpty == false) ? storeID : nil
             if let directID, let am = await self.fetchAppleMusicLyrics(adamID: directID, trackID: trackID), !am.lines.isEmpty {
                 return am
             }
-            guard let adamID = await self.resolveAdamID(title: cleanTitle, artist: cleanArtist, duration: duration) else { return nil }
+            guard let adamID = await self.resolveAdamID(title: cleanTitle, artist: cleanArtist, album: album, duration: duration) else { return nil }
             if adamID == directID { return nil }
             return await self.fetchAppleMusicLyrics(adamID: adamID, trackID: trackID)
         }()
         async let tier2: LyricsPayload? = self.fetchLRCLib(trackID: trackID, title: cleanTitle, artist: cleanArtist, album: album, duration: duration)
 
-        if let am = await tier1, !am.lines.isEmpty { return am }
-        if let lrc = await tier2, !lrc.lines.isEmpty { return lrc }
+        let amRes = await tier1
+        let lrcRes = await tier2
+        // Prefer synced lyrics over unsynced plain lyrics across tiers!
+        if let am = amRes, !am.lines.isEmpty, am.sync == "syllable" || am.sync == "line" { return am }
+        if let lrc = lrcRes, !lrc.lines.isEmpty, lrc.sync == "line" { return lrc }
+        if let am = amRes, !am.lines.isEmpty { return am }
+        if let lrc = lrcRes, !lrc.lines.isEmpty { return lrc }
         // Tier 3: Local embedded lyrics in Music.app
         if let local = await Task.detached(operation: { MusicController.shared.currentTrackLyrics() }).value, !local.isEmpty {
             let lines = local.components(separatedBy: .newlines)
@@ -112,26 +126,27 @@ actor LyricsService {
         return LyricsPayload(trackId: trackID, sync: "none", source: "none", lines: [])
     }
 
-    private func resolveAdamID(title: String, artist: String, duration: Double) async -> String? {
-        let ck = "\(artist.lowercased())|\(title.lowercased())"
+    private func resolveAdamID(title: String, artist: String, album: String, duration: Double) async -> String? {
+        let ck = "\(artist.lowercased())|\(title.lowercased())|\(Int(duration.rounded()))"
         if let hit = adamCache[ck] { return hit }
         guard var c = URLComponents(string: "https://itunes.apple.com/search") else { return nil }
         c.queryItems = [
             .init(name: "term", value: "\(artist) \(title)"),
             .init(name: "entity", value: "song"),
             .init(name: "media", value: "music"),
-            .init(name: "limit", value: "8")
+            .init(name: "limit", value: "10")
         ]
         guard let url = c.url, let (data, _) = try? await session.data(from: url),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let results = obj["results"] as? [[String: Any]], !results.isEmpty else { return nil }
-        let targetArtist = Self.normCompare(artist), targetTitle = Self.normCompare(title)
+        let targetArtist = Self.normCompare(artist), targetTitle = Self.normCompare(title), targetAlbum = Self.normCompare(album)
         var bestID: String?
         var bestScore = -1000
         for r in results {
             guard let tid = (r["trackId"] as? NSNumber)?.stringValue, !tid.isEmpty else { continue }
             let rArtist = Self.normCompare(r["artistName"] as? String ?? "")
             let rTitle = Self.normCompare(Self.cleanTitle(r["trackName"] as? String ?? ""))
+            let rAlbum = Self.normCompare(r["collectionName"] as? String ?? "")
             let rDur = ((r["trackTimeMillis"] as? NSNumber)?.doubleValue ?? 0) / 1000.0
             var score = 0
             if !targetArtist.isEmpty {
@@ -144,13 +159,19 @@ actor LyricsService {
                 else if rTitle.contains(targetTitle) || targetTitle.contains(rTitle) { score += 20 }
                 else { score -= 30 }
             }
+            if !targetAlbum.isEmpty && !rAlbum.isEmpty {
+                if rAlbum == targetAlbum || rAlbum.contains(targetAlbum) || targetAlbum.contains(rAlbum) { score += 20 }
+            }
             if duration > 10 && rDur > 10 {
                 let diff = abs(rDur - duration)
-                if diff < 3 { score += 25 } else if diff < 8 { score += 12 } else if diff > 25 { score -= 25 }
+                if diff <= 1.8 { score += 40 }
+                else if diff <= 4.0 { score += 16 }
+                else if diff > 15.0 { score -= 85 }
+                else if diff > 5.5 { score -= 35 }
             }
             if score > bestScore { bestScore = score; bestID = tid }
         }
-        guard bestScore >= 25, let id = bestID else { return nil }
+        guard bestScore >= 40, let id = bestID else { return nil }
         if adamCache.count > 256 { adamCache.removeAll() }
         adamCache[ck] = id
         return id
@@ -224,56 +245,110 @@ actor LyricsService {
             ))
         }
         guard !lines.isEmpty else { return nil }
+        let hasValidTimestamps = lines.contains { $0.s > 0 }
+        let isStatic = kind.contains("static") || kind.contains("unsync") || !hasValidTimestamps
+        if isStatic {
+            let plainLines = lines.map { LyricLine(s: 0, e: 0, text: $0.text, words: nil, bg: nil, bgText: $0.bgText, right: $0.right) }
+            return LyricsPayload(trackId: trackID, sync: "plain", source: "apple-music", lines: plainLines)
+        }
         let hasWords = lines.contains { ($0.words?.count ?? 0) > 1 }
         return LyricsPayload(trackId: trackID, sync: hasWords ? "syllable" : "line", source: "apple-music", lines: lines)
     }
 
     private func fetchLRCLib(trackID: String, title: String, artist: String, album: String, duration: Double) async -> LyricsPayload? {
-        guard var c = URLComponents(string: "https://lrclib.net/api/get") else { return nil }
-        var q: [URLQueryItem] = [.init(name: "artist_name", value: artist), .init(name: "track_name", value: title)]
-        if !album.isEmpty { q.append(.init(name: "album_name", value: album)) }
-        if duration > 10 { q.append(.init(name: "duration", value: String(Int(duration.rounded())))) }
-        c.queryItems = q
-        guard let url = c.url else { return nil }
+        func payloadFromObj(_ obj: [String: Any], maxDurDelta: Double) -> LyricsPayload? {
+            let rDur = (obj["duration"] as? NSNumber)?.doubleValue ?? 0
+            if duration > 10 && rDur > 10 && abs(rDur - duration) > maxDurDelta { return nil }
+            if let synced = obj["syncedLyrics"] as? String, !synced.isEmpty {
+                let lines = Self.parseLRC(synced)
+                if !lines.isEmpty && lines.contains(where: { $0.s > 0 }) {
+                    return LyricsPayload(trackId: trackID, sync: "line", source: "lrclib", lines: lines)
+                }
+            }
+            if let plain = obj["plainLyrics"] as? String, !plain.isEmpty {
+                let lines = plain.components(separatedBy: .newlines)
+                    .map { $0.trimmingCharacters(in: .whitespaces) }
+                    .filter { !$0.isEmpty }
+                    .map { LyricLine(s: 0, e: 0, text: $0, words: nil, bg: nil, bgText: nil, right: false) }
+                if !lines.isEmpty { return LyricsPayload(trackId: trackID, sync: "plain", source: "lrclib", lines: lines) }
+            }
+            return nil
+        }
+
+        if var c = URLComponents(string: "https://lrclib.net/api/get") {
+            var q: [URLQueryItem] = [.init(name: "artist_name", value: artist), .init(name: "track_name", value: title)]
+            if !album.isEmpty { q.append(.init(name: "album_name", value: album)) }
+            if duration > 10 { q.append(.init(name: "duration", value: String(Int(duration.rounded())))) }
+            c.queryItems = q
+            if let url = c.url {
+                var req = URLRequest(url: url)
+                req.setValue("Sonoris/1.7 (https://github.com/jerryj6/sonoris)", forHTTPHeaderField: "User-Agent")
+                if let (data, resp) = try? await session.data(for: req),
+                   (resp as? HTTPURLResponse)?.statusCode == 200,
+                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   let p = payloadFromObj(obj, maxDurDelta: 4.5), p.sync == "line" {
+                    return p
+                }
+            }
+        }
+        // Fallback: /api/search picking the closest duration-matched synced LRC (avoids 3-10s edit/version shifts).
+        guard var sc = URLComponents(string: "https://lrclib.net/api/search") else { return nil }
+        sc.queryItems = [.init(name: "artist_name", value: artist), .init(name: "track_name", value: title)]
+        guard let url = sc.url else { return nil }
         var req = URLRequest(url: url)
-        req.setValue("Sonoris/1.4 (https://github.com/jerryj6/sonoris)", forHTTPHeaderField: "User-Agent")
+        req.setValue("Sonoris/1.7 (https://github.com/jerryj6/sonoris)", forHTTPHeaderField: "User-Agent")
         guard let (data, resp) = try? await session.data(for: req),
               (resp as? HTTPURLResponse)?.statusCode == 200,
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
-        if let synced = obj["syncedLyrics"] as? String, !synced.isEmpty {
-            let lines = Self.parseLRC(synced)
-            if !lines.isEmpty { return LyricsPayload(trackId: trackID, sync: "line", source: "lrclib", lines: lines) }
+              let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]], !arr.isEmpty else { return nil }
+        let sorted = arr.sorted { a, b in
+            let da = abs(((a["duration"] as? NSNumber)?.doubleValue ?? 0) - duration)
+            let db = abs(((b["duration"] as? NSNumber)?.doubleValue ?? 0) - duration)
+            let sa = (a["syncedLyrics"] as? String)?.isEmpty == false
+            let sb = (b["syncedLyrics"] as? String)?.isEmpty == false
+            if sa != sb { return sa }
+            return da < db
         }
-        if let plain = obj["plainLyrics"] as? String, !plain.isEmpty {
-            let lines = plain.components(separatedBy: .newlines)
-                .map { $0.trimmingCharacters(in: .whitespaces) }
-                .filter { !$0.isEmpty }
-                .map { LyricLine(s: 0, e: 0, text: $0, words: nil, bg: nil, bgText: nil, right: false) }
-            if !lines.isEmpty { return LyricsPayload(trackId: trackID, sync: "plain", source: "lrclib", lines: lines) }
+        for obj in sorted.prefix(4) {
+            if let p = payloadFromObj(obj, maxDurDelta: 4.5), p.sync == "line" { return p }
+        }
+        for obj in sorted.prefix(2) {
+            if let p = payloadFromObj(obj, maxDurDelta: 8.0) { return p }
         }
         return nil
     }
 
     private static func parseLRC(_ lrc: String) -> [LyricLine] {
         var raw: [(Int, String)] = []
-        let rx = try? NSRegularExpression(pattern: #"^\[(\d+):(\d+)(?:\.(\d+))?\]\s*(.*)$"#)
+        var offsetMs = 0
+        let offRx = try? NSRegularExpression(pattern: #"^\[offset:\s*([+-]?\d+)\s*\]$"#, options: .caseInsensitive)
+        let tagRx = try? NSRegularExpression(pattern: #"\[(\d+):(\d+)(?:\.(\d+))?\]"#)
         for line in lrc.components(separatedBy: .newlines) {
             let s = line.trimmingCharacters(in: .whitespaces)
-            guard let m = rx?.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)),
-                  let r1 = Range(m.range(at: 1), in: s), let r2 = Range(m.range(at: 2), in: s),
-                  let r4 = Range(m.range(at: 4), in: s) else { continue }
-            let mins = Int(s[r1]) ?? 0
-            let secs = Int(s[r2]) ?? 0
-            var fracMs = 0
-            if let r3 = Range(m.range(at: 3), in: s) {
-                let f = String(s[r3])
-                if f.count == 2 { fracMs = (Int(f) ?? 0) * 10 }
-                else if f.count >= 3 { fracMs = Int(f.prefix(3)) ?? 0 }
-                else if f.count == 1 { fracMs = (Int(f) ?? 0) * 100 }
+            if s.isEmpty { continue }
+            let nsRange = NSRange(s.startIndex..., in: s)
+            if let om = offRx?.firstMatch(in: s, range: nsRange), let r1 = Range(om.range(at: 1), in: s), let v = Int(s[r1]) {
+                offsetMs = max(-10_000, min(10_000, v))
+                continue
             }
-            let text = String(s[r4]).trimmingCharacters(in: .whitespaces)
+            guard let matches = tagRx?.matches(in: s, range: nsRange), !matches.isEmpty else { continue }
+            guard let lastEnd = Range(matches.last!.range, in: s)?.upperBound else { continue }
+            let text = String(s[lastEnd...]).trimmingCharacters(in: .whitespaces)
             if text.isEmpty { continue }
-            raw.append((mins * 60_000 + secs * 1000 + fracMs, text))
+            for m in matches {
+                guard let r1 = Range(m.range(at: 1), in: s), let r2 = Range(m.range(at: 2), in: s) else { continue }
+                let mins = Int(s[r1]) ?? 0
+                let secs = Int(s[r2]) ?? 0
+                var fracMs = 0
+                if let r3 = Range(m.range(at: 3), in: s) {
+                    let f = String(s[r3])
+                    if f.count == 2 { fracMs = (Int(f) ?? 0) * 10 }
+                    else if f.count >= 3 { fracMs = Int(f.prefix(3)) ?? 0 }
+                    else if f.count == 1 { fracMs = (Int(f) ?? 0) * 100 }
+                }
+                // Standard LRC [offset:+N]: positive shifts lyrics earlier (subtract offsetMs).
+                let ts = max(0, mins * 60_000 + secs * 1000 + fracMs - offsetMs)
+                raw.append((ts, text))
+            }
         }
         raw.sort { $0.0 < $1.0 }
         return raw.enumerated().map { idx, item in

@@ -209,6 +209,13 @@ final class RelayCore: ObservableObject {
     private var activePreview: CatalogMeta?
     private var queue: PlayQueue?
     private var queueContextLabel = ""
+    private var queueConducting = false
+    private var conductorExpectedTrackID = ""
+    private var conductorTransitionGrace = Date.distantPast
+    private var conductorAdvanceLock = Date.distantPast
+    private var conductorWasPlaying = false
+    private var preShuffleUpcoming: [String]? = nil
+    private var posCalibTask: Task<Void, Never>?
     private var posTimestampMs: Double = 0
     private var playbackRate: Double = 0
     private var currentStoreID = ""
@@ -563,9 +570,30 @@ final class RelayCore: ObservableObject {
             let psStr = (info["Player State"] as? String ?? "").lowercased()
             let newState: PlayState = psStr == "playing" ? .playing : (psStr == "paused" ? .paused : .stopped)
             let now = Date()
+            if newState == .playing { conductorWasPlaying = true }
+            else if newState == .paused { conductorWasPlaying = false }
+
+            // Conductor auto-advance: when a `once true` or cleared-queue track ends, Music.app immediately fires Stopped.
+            if queueConducting && newState == .stopped && conductorWasPlaying && now >= conductorAdvanceLock && now >= stateGrace {
+                advanceConductor(direction: 1)
+                return
+            }
+
             if now >= stateGrace { snapshot.state = newState; playbackRate = newState == .playing ? 1.0 : 0.0 }
-            if let pidNum = info["PersistentID"] as? NSNumber {
+            if newState == .stopped && !queueConducting {
+                snapshot.track = nil
+                snapshot.position = 0; posTimestampMs = now.timeIntervalSince1970 * 1000.0; playbackRate = 0.0
+                clearLyricsState(broadcast: true)
+                pushState(force: true, includeQueue: false)
+            } else if let pidNum = info["PersistentID"] as? NSNumber {
                 let hexID = String(format: "%016llX", pidNum.uint64Value)
+                // If user manually picked a different track directly inside Music.app on Mac, yield Conductor back to native mirror.
+                if queueConducting && now >= conductorTransitionGrace && !conductorExpectedTrackID.isEmpty && hexID != conductorExpectedTrackID {
+                    queueConducting = false
+                    conductorExpectedTrackID = ""
+                    queueContextLabel = ""
+                    preShuffleUpcoming = nil
+                }
                 if now >= trackGrace, snapshot.track?.id != hexID {
                     if let m = tracks[hexID] {
                         let pl = snapshot.track?.playlistID ?? "library"
@@ -585,8 +613,10 @@ final class RelayCore: ObservableObject {
                                                favorited: tracks[hexID]?.fav ?? false)
                         snapshot.position = 0; posTimestampMs = now.timeIntervalSince1970 * 1000.0
                     }
+                    if let t = snapshot.track { prefetchLyrics(for: t) }
                     pushState(force: true, includeQueue: false)
-                    scheduleQueueSync(ensureOpen: false, delaysMs: [180, 650])
+                    schedulePosCalibration()
+                    if !queueConducting { scheduleQueueSync(ensureOpen: false, delaysMs: [180, 650]) }
                 } else {
                     pushState(force: true, includeQueue: false)
                 }
@@ -597,6 +627,82 @@ final class RelayCore: ObservableObject {
         guard Date().timeIntervalSince(lastPushWake) >= 0.08 else { return }
         lastPushWake = Date()
         wakePoll(full: true)
+    }
+
+    /// Rapid post-transition clock calibration so lyrics lock tightly even on cloud-buffered Apple Music tracks.
+    private func schedulePosCalibration() {
+        guard !isDemoMode else { return }
+        posCalibTask?.cancel()
+        posCalibTask = Task { [weak self] in
+            for delayNs: UInt64 in [380_000_000, 750_000_000] {
+                try? await Task.sleep(nanoseconds: delayNs)
+                if Task.isCancelled { return }
+                guard let self, self.music.isRunning() else { return }
+                let f = await Task.detached { self.music.fastPoll() }.value
+                if Task.isCancelled { return }
+                if f.connected && f.state == .playing && !f.trackID.isEmpty && f.trackID == self.snapshot.track?.id {
+                    self.snapshot.position = f.position
+                    self.posTimestampMs = f.posTsMs
+                    self.playbackRate = 1.0
+                    self.seekGrace = Date.distantPast
+                    self.pushState(force: true, includeQueue: false)
+                }
+            }
+        }
+    }
+
+    private func clearLyricsState(broadcast: Bool) {
+        lyricsTask?.cancel()
+        let had = !currentLyricsTrackID.isEmpty
+        currentLyricsTrackID = ""
+        currentLyricsJSON = "{\"trackId\":\"\",\"sync\":\"none\",\"source\":\"none\",\"lines\":[]}"
+        if broadcast && had {
+            let msg = "{\"t\":\"lyrics\",\"lyrics\":\(currentLyricsJSON)}"
+            Task { await self.hub.broadcast(msg) }
+        }
+    }
+
+    /// Computes an honest Up Next context label: returns a playlist or album name ONLY if upcoming tracks genuinely belong to it; otherwise "" ("Playing next").
+    private func computeQueueLabel(nativeSource: String = "", hasManualQueue: Bool = false, upcomingIDs: [String], currentTrack: Track?, explicitContext: String = "") -> String {
+        guard !upcomingIDs.isEmpty else { return "" }
+        let sampleKeys = Array(upcomingIDs.prefix(12))
+        let libIDs: [String] = sampleKeys.compactMap { k in
+            guard !k.hasPrefix("cat|") else { return nil }
+            let (_, tid) = splitKey(k)
+            return tracks[tid] != nil ? tid : nil
+        }
+
+        // 1. Verify playlist match (if Music.app or explicit context names a playlist AND upcoming tracks belong to it)
+        let candidatePlName = !explicitContext.isEmpty ? explicitContext : (!hasManualQueue ? nativeSource : "")
+        if !candidatePlName.isEmpty && !libIDs.isEmpty {
+            if let pl = playlists.first(where: { $0.n.caseInsensitiveCompare(candidatePlName) == .orderedSame }) {
+                let plSet = Set(pl.t)
+                if libIDs.allSatisfy({ plSet.contains($0) }) { return pl.n }
+            }
+        }
+        // Also check if current track's playlist owns all upcoming tracks
+        if !hasManualQueue, let curPlID = currentTrack?.playlistID, !curPlID.isEmpty, curPlID != "library", !libIDs.isEmpty,
+           let pl = playlists.first(where: { $0.i == curPlID }) {
+            let plSet = Set(pl.t)
+            if libIDs.allSatisfy({ plSet.contains($0) }) { return pl.n }
+        }
+
+        // 2. Verify album match: ALL upcoming tracks (and current track if present) must share the exact same non-empty album
+        if !libIDs.isEmpty {
+            let albums = libIDs.compactMap { tracks[$0]?.al.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            if albums.count == libIDs.count, let firstAl = albums.first {
+                let normFirst = firstAl.lowercased()
+                let upcomingSameAlbum = albums.allSatisfy { $0.lowercased() == normFirst }
+                let curMatches = currentTrack.map { $0.album.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == normFirst } ?? true
+                if upcomingSameAlbum && curMatches { return firstAl }
+            }
+        }
+
+        // 3. If Music.app explicitly reported a non-empty `From <X>` with no manual queue override and we have catalog-only upcoming tracks
+        if !hasManualQueue && !nativeSource.isEmpty && libIDs.isEmpty {
+            return nativeSource
+        }
+        return ""
     }
 
     private func rebuildTrackMatchIndex() {
@@ -631,12 +737,12 @@ final class RelayCore: ObservableObject {
         return nil
     }
 
-    /// Reads Music.app's real `Continue Playing` queue via sanctioned Accessibility and broadcasts 1:1 parity.
+    /// Reads Music.app's real `Continue Playing` queue via sanctioned Accessibility and broadcasts 1:1 parity (skipped while Conductor owns custom queue).
     func syncQueueFromMusic(ensureOpen: Bool = false) async {
-        guard !isDemoMode, music.isRunning() else { return }
+        guard !isDemoMode, !queueConducting, music.isRunning() else { return }
         let native = await Task.detached { self.music.readContinuePlayingQueue(ensureOpen: ensureOpen) }.value
         lastQueuePollAt = Date()
-        guard let native else { return }
+        guard !queueConducting, let native else { return }
 
         if let mixOn = native.autoMixOn {
             if mixOn && autoMixMode == "off" { autoMixMode = "automix" }
@@ -664,7 +770,8 @@ final class RelayCore: ObservableObject {
                 cids.append("ax:\(idx)")
             }
         }
-        let label = !native.sourceLabel.isEmpty ? native.sourceLabel : (!queueContextLabel.isEmpty ? queueContextLabel : (curTrack?.album ?? ""))
+        let upcoming = curKey.isEmpty ? ids : Array(ids.dropFirst())
+        let label = computeQueueLabel(nativeSource: native.sourceLabel, hasManualQueue: native.hasManualQueue, upcomingIDs: upcoming, currentTrack: curTrack, explicitContext: native.hasManualQueue ? "" : queueContextLabel)
         let newQueue: PlayQueue? = ids.isEmpty ? nil : PlayQueue(label: label, ids: ids, cids: cids, index: 0, active: true)
         if newQueue != queue {
             queue = newQueue
@@ -759,9 +866,35 @@ final class RelayCore: ObservableObject {
         if !snap.connected && musicRunning { automationDenied = true; automationOK = false }
         if snap.connected { automationDenied = false; automationOK = true }
         let prevTrackID = snapshot.track?.id ?? ""
+        let prevPos = snapshot.position
         let prevShuffle = snapshot.shuffle
         applyGraceWindows(&snap)
-        if Date() >= seekGrace { posTimestampMs = capturedPosTsMs }
+        let now = Date()
+
+        // Conductor: detect end-of-track (Stopped or tail <= 0.25s) and yield if user picked a different track on Mac.
+        if queueConducting {
+            if snap.state == .playing { conductorWasPlaying = true }
+            else if snap.state == .paused { conductorWasPlaying = false }
+            let curIDCheck = snap.track?.id ?? ""
+            if !curIDCheck.isEmpty && !conductorExpectedTrackID.isEmpty && curIDCheck != conductorExpectedTrackID && now >= conductorTransitionGrace {
+                queueConducting = false; conductorExpectedTrackID = ""; queueContextLabel = ""; preShuffleUpcoming = nil
+            } else if snap.state == .stopped && conductorWasPlaying && now >= conductorAdvanceLock && now >= stateGrace {
+                advanceConductor(direction: 1)
+                return 0.5
+            } else if snap.state == .playing, let tr = snap.track, tr.duration > 5, (tr.duration - snap.position) <= 0.25, now >= conductorAdvanceLock {
+                advanceConductor(direction: 1)
+                return 0.5
+            }
+        }
+
+        // Guard against Music.app crossfade/AutoMix reporting the outgoing track's end-position for 1 poll on track change.
+        if let cur = snap.track, !prevTrackID.isEmpty, cur.id != prevTrackID, prevPos > 15, snap.position > 15 {
+            snap.position = 0
+            capturedPosTsMs = now.timeIntervalSince1970 * 1000.0
+            schedulePosCalibration()
+        }
+
+        if now >= seekGrace { posTimestampMs = capturedPosTsMs }
         playbackRate = snap.state == .playing ? 1.0 : 0.0
         if let tid = snap.track?.id, let sid = tracks[tid]?.sid, !sid.isEmpty { currentStoreID = sid }
 
@@ -773,22 +906,31 @@ final class RelayCore: ObservableObject {
         }
 
         // Sync live favorite flips performed directly inside Music.app on the Mac
-        if let cur = snap.track, let existing = tracks[cur.id], existing.fav != cur.favorited, Date() >= stateGrace, Date() >= favGrace {
+        if let cur = snap.track, let existing = tracks[cur.id], existing.fav != cur.favorited, now >= stateGrace, now >= favGrace {
             applyFavoriteDelta(trackID: cur.id, favorited: cur.favorited)
         }
 
-        let nextDelay: TimeInterval = snap.state == .playing ? 2.0 : (clientCount > 0 ? 4.5 : (musicRunning ? 15.0 : 30.0))
+        var nextDelay: TimeInterval = snap.state == .playing ? 2.0 : (clientCount > 0 ? 4.5 : (musicRunning ? 15.0 : 30.0))
+        if queueConducting && snap.state == .playing, let tr = snap.track, tr.duration > 5 {
+            let rem = tr.duration - snap.position
+            if rem <= 1.4 { nextDelay = 0.16 }
+            else if rem <= 4.5 { nextDelay = 0.38 }
+        }
         snapshot = snap
-        if Date().timeIntervalSince(lastNetRefresh) > 20 { lastNetRefresh = Date(); refreshNetworkEndpoints() }
+        if now.timeIntervalSince(lastNetRefresh) > 20 { lastNetRefresh = now; refreshNetworkEndpoints() }
         let curID = snap.track?.id ?? ""
         if curID != lastArtworkID { lastArtworkID = curID; prefetchArtwork() }
-        if let t = snap.track, t.id != currentLyricsTrackID { prefetchLyrics(for: t) }
+        if let t = snap.track {
+            if t.id != currentLyricsTrackID { prefetchLyrics(for: t) }
+        } else if !currentLyricsTrackID.isEmpty {
+            clearLyricsState(broadcast: true)
+        }
         if let t = snap.track, t.id != lastAutoEQTrackID {
             lastAutoEQTrackID = t.id; eqManualOverrideID = ""
             if eqAutoEnabled { Task { [weak self] in await self?.runSmartAutoEQ(for: t) } }
         }
-        // Keep queue 1:1 synced with Music.app whenever track/shuffle changes or every 6s when clients are connected.
-        if musicRunning && (curID != prevTrackID || snap.shuffle != prevShuffle || (clientCount > 0 && Date().timeIntervalSince(lastQueuePollAt) > 6.0) || queue == nil) {
+        // Keep queue 1:1 synced with Music.app whenever native (non-conducting) track/shuffle changes or every 6s when clients are connected.
+        if !queueConducting && musicRunning && (curID != prevTrackID || snap.shuffle != prevShuffle || (clientCount > 0 && now.timeIntervalSince(lastQueuePollAt) > 6.0) || queue == nil) {
             Task { [weak self] in await self?.syncQueueFromMusic(ensureOpen: false) }
         }
         let online = await hub.activeDeviceIDs
@@ -1029,10 +1171,13 @@ final class RelayCore: ObservableObject {
         }
         pushState(force: true, includeQueue: false)
 
-        // Playlists: clear any stale manual queue so Continue Playing starts fresh, then play playlist natively in Music.app.
+        // Playlists: native Music.app playback (zero L101 popups, 1:1 native Continue Playing mirror).
         if let ctx = cleanCtx, ctx.hasPrefix("pl:") {
             let pid = String(ctx.dropFirst(3))
             if playlists.contains(where: { $0.i == pid }) {
+                queueConducting = false
+                conductorExpectedTrackID = ""
+                preShuffleUpcoming = nil
                 let isFirstOrShuffle = isShufflePl || (finalIDs.first == key)
                 let (_, tid) = splitKey(key)
                 Task { [weak self] in
@@ -1044,11 +1189,12 @@ final class RelayCore: ObservableObject {
                             try? music.playPlaylist(id: pid, shuffled: isShufflePl)
                         } else {
                             try? music.setShuffle(false)
-                            try? music.playTrack(id: tid, inPlaylist: pid)
+                            try? music.playTrack(id: tid, inPlaylist: pid, once: false)
                         }
                     }.value
                     self.needsFullPoll = true
                     self.wakePoll(full: true)
+                    self.schedulePosCalibration()
                     self.scheduleQueueSync(ensureOpen: true, delaysMs: [250, 900, 1800])
                     try? await Task.sleep(nanoseconds: 900_000_000)
                     self.needsFullPoll = true
@@ -1058,48 +1204,58 @@ final class RelayCore: ObservableObject {
             }
         }
 
-        // Albums / Artists / Songs / Search: clear stale queue, start target track, and natively populate multi-track album/artist contexts.
-        let orderedRest: [String]
-        if isShufflePl && finalIDs.count > 1 {
-            let shuffled = finalIDs.shuffled()
-            orderedRest = Array(shuffled.dropFirst().prefix(24))
-            let startK = shuffled[0]
-            let (pl, id) = splitKey(startK)
+        // Multi-track Albums / Artists / Shuffled selections: instant zero-popup Sonoris Conductor (`playTrack(..., once: true)`).
+        let now = Date()
+        if finalIDs.count > 1 {
+            let ordered: [String]
+            let startIdx: Int
+            if isShufflePl {
+                ordered = finalIDs.shuffled()
+                startIdx = 0
+            } else {
+                ordered = finalIDs
+                startIdx = max(0, finalIDs.firstIndex(of: key) ?? 0)
+            }
+            let startKey = ordered[startIdx]
+            let upcoming = Array(ordered.dropFirst(startIdx + 1))
+            let startTrack = trackFromKey(startKey)
+            let verifiedLabel = computeQueueLabel(upcomingIDs: upcoming, currentTrack: startTrack, explicitContext: label)
+            queueConducting = true
+            conductorWasPlaying = true
+            preShuffleUpcoming = nil
+            queue = PlayQueue(label: verifiedLabel, ids: ordered, cids: ordered, index: startIdx, active: true)
+            qVer &+= 1
+            snapshot.state = .playing; snapshot.position = 0; snapshot.shuffle = isShufflePl
+            posTimestampMs = now.timeIntervalSince1970 * 1000.0; playbackRate = 1.0
+            if let tr = startTrack {
+                snapshot.track = tr; optTrack = tr; trackGrace = now.addingTimeInterval(2.4)
+                conductorExpectedTrackID = tr.id; conductorTransitionGrace = now.addingTimeInterval(3.5)
+                prefetchLyrics(for: tr)
+            }
+            pushState(force: true, includeQueue: true)
+            let (pl, id) = splitKey(startKey)
             Task { [weak self] in
                 guard let self else { return }
                 await Task.detached { [music = self.music, op = self.queueOp] in
                     music.ensureRunning()
                     guard op.isCurrent(myGen) else { return }
                     _ = music.clearNativeQueue()
-                    try? music.setShuffle(true)
-                    try? music.playTrack(id: id, inPlaylist: pl)
-                    if finalIDs.count <= 40 {
-                        usleep(350_000)
-                        guard op.isCurrent(myGen) else { return }
-                        music.performBackgroundBatch {
-                            _ = music.clearNativeQueue()
-                            for k in orderedRest {
-                                guard op.isCurrent(myGen) else { return }
-                                let parts = k.split(separator: "|", maxSplits: 1)
-                                let (rpl, rid) = parts.count == 2 ? (String(parts[0]), String(parts[1])) : ("library", k)
-                                _ = music.insertLibraryTrackIntoNativeQueue(id: rid, inPlaylist: rpl, playNext: false)
-                            }
-                        }
-                    }
+                    try? music.setShuffle(false)
+                    try? music.playTrack(id: id, inPlaylist: pl, once: true)
                 }.value
                 guard self.queueOp.isCurrent(myGen) else { return }
                 self.needsFullPoll = true
                 self.wakePoll(full: true)
-                await self.syncQueueFromMusic(ensureOpen: true)
+                self.schedulePosCalibration()
             }
             return
         }
 
+        // Single track: native playback, clear stale queue silently.
+        queueConducting = false
+        conductorExpectedTrackID = ""
+        preShuffleUpcoming = nil
         let (pl, id) = splitKey(key)
-        let startIdx = finalIDs.firstIndex(of: key) ?? 0
-        let remainingAlbumTracks = (cleanCtx == nil && finalIDs.count > 1 && finalIDs.count <= 40)
-            ? Array(finalIDs.dropFirst(startIdx + 1).prefix(24))
-            : []
         Task { [weak self] in
             guard let self else { return }
             await Task.detached { [music = self.music, op = self.queueOp] in
@@ -1107,40 +1263,123 @@ final class RelayCore: ObservableObject {
                 guard op.isCurrent(myGen) else { return }
                 _ = music.clearNativeQueue()
                 try? music.setShuffle(false)
-                try? music.playTrack(id: id, inPlaylist: pl)
-                if !remainingAlbumTracks.isEmpty {
-                    usleep(350_000)
-                    guard op.isCurrent(myGen) else { return }
-                    music.performBackgroundBatch {
-                        _ = music.clearNativeQueue()
-                        for k in remainingAlbumTracks {
-                            guard op.isCurrent(myGen) else { return }
-                            let parts = k.split(separator: "|", maxSplits: 1)
-                            let (rpl, rid) = parts.count == 2 ? (String(parts[0]), String(parts[1])) : ("library", k)
-                            _ = music.insertLibraryTrackIntoNativeQueue(id: rid, inPlaylist: rpl, playNext: false)
-                        }
-                    }
-                }
+                try? music.playTrack(id: id, inPlaylist: pl, once: false)
             }.value
             guard self.queueOp.isCurrent(myGen) else { return }
             self.needsFullPoll = true
             self.wakePoll(full: true)
+            self.schedulePosCalibration()
             self.scheduleQueueSync(ensureOpen: true, delaysMs: [250, 850])
         }
     }
 
-    /// Native jump to any upcoming row inside Music.app's real `Continue Playing` queue.
+    /// Transitions smoothly from native Music.app mirror to Zero-Popup Conductor without interrupting current playback.
+    private func engageConductorFromCurrentQueue() {
+        guard !queueConducting else { return }
+        let now = Date()
+        queueConducting = true
+        conductorExpectedTrackID = snapshot.track?.id ?? ""
+        conductorTransitionGrace = now.addingTimeInterval(2.2)
+        conductorWasPlaying = snapshot.state == .playing
+        if queue == nil, let tr = snapshot.track {
+            let curKey = "\(tr.playlistID.isEmpty ? "library" : tr.playlistID)|\(tr.id)"
+            queue = PlayQueue(label: "", ids: [curKey], cids: [curKey], index: 0, active: true)
+        }
+        // Silently clear Music.app's Continue Playing queue (AX Clear button, zero L101 popup, current song keeps playing uninterrupted).
+        if !isDemoMode {
+            Task.detached { [music = self.music] in _ = music.clearNativeQueue() }
+        }
+    }
+
+    /// Advances or jumps the Zero-Popup Conductor to the exact target index via pure AppleScript `playTrack(..., once: true)`.
+    private func advanceConductor(direction: Int) {
+        guard var q = queue, q.active, !q.ids.isEmpty else {
+            queueConducting = false; conductorWasPlaying = false
+            snapshot.state = .stopped; snapshot.track = nil; snapshot.position = 0
+            clearLyricsState(broadcast: true); pushState(force: true, includeQueue: true)
+            return
+        }
+        if direction > 0 && snapshot.repeat == .one {
+            advanceConductor(toIndex: q.index)
+            return
+        }
+        var nextIdx = q.index + direction
+        if nextIdx >= q.ids.count {
+            if snapshot.repeat == .all { nextIdx = 0 }
+            else {
+                // Clean end of queue
+                queueConducting = false; conductorWasPlaying = false; conductorExpectedTrackID = ""
+                q.ids = []; q.cids = []; q.index = 0; q.active = false; q.label = ""
+                queue = nil; qVer &+= 1
+                snapshot.state = .stopped; snapshot.track = nil; snapshot.position = 0; playbackRate = 0
+                clearLyricsState(broadcast: true)
+                pushState(force: true, includeQueue: true)
+                return
+            }
+        } else if nextIdx < 0 {
+            nextIdx = 0
+        }
+        advanceConductor(toIndex: nextIdx)
+    }
+
+    private func advanceConductor(toIndex targetIdx: Int) {
+        guard var q = queue, q.active, q.ids.indices.contains(targetIdx) else { return }
+        let now = Date()
+        conductorAdvanceLock = now.addingTimeInterval(1.6)
+        conductorTransitionGrace = now.addingTimeInterval(3.2)
+        conductorWasPlaying = true
+        q.index = targetIdx
+        let key = q.ids[targetIdx]
+        let tr = trackFromKey(key)
+        let upcoming = Array(q.ids.dropFirst(targetIdx + 1))
+        q.label = computeQueueLabel(upcomingIDs: upcoming, currentTrack: tr, explicitContext: q.label)
+        queue = q
+        qVer &+= 1
+        optState = .playing; stateGrace = now.addingTimeInterval(1.8)
+        optPos = 0; seekGrace = now.addingTimeInterval(1.4)
+        snapshot.state = .playing; snapshot.position = 0
+        posTimestampMs = now.timeIntervalSince1970 * 1000.0; playbackRate = 1.0
+        if let tr {
+            snapshot.track = tr; optTrack = tr; trackGrace = now.addingTimeInterval(2.4)
+            conductorExpectedTrackID = tr.id
+            prefetchLyrics(for: tr)
+        }
+        pushState(force: true, includeQueue: true)
+        if !isDemoMode {
+            let (pl, id) = splitKey(key)
+            if key.hasPrefix("cat|"), let cat = catalogMeta[key], !cat.url.isEmpty {
+                Task.detached { [music = self.music] in _ = music.performCatalogAction(url: cat.url, trackName: cat.n, action: .play) }
+            } else {
+                Task { [weak self] in
+                    guard let self else { return }
+                    await Task.detached { [music = self.music] in
+                        music.ensureRunning()
+                        try? music.playTrack(id: id, inPlaylist: pl, once: true)
+                    }.value
+                    self.needsFullPoll = true
+                    self.wakePoll(full: true)
+                    self.schedulePosCalibration()
+                }
+            }
+        }
+    }
+
+    /// Jumps to any upcoming row in the queue (zero-popup Conductor when active, silent AX Name:Remove + Next when native).
     func queueJump(index: Int?, key: String, cid: String? = nil) {
         queueOp.bump()
-        if isDemoMode {
-            guard var q = queue, q.active, !q.ids.isEmpty else { play(key: key, label: "", ids: [key]); return }
+        if isDemoMode || queueConducting {
+            guard let q = queue, q.active, !q.ids.isEmpty else { play(key: key, label: "", ids: [key]); return }
             let targetIdx = (index.flatMap { q.ids.indices.contains($0) && q.ids[$0] == key ? $0 : nil })
                 ?? q.ids.firstIndex(of: key) ?? 0
-            q.index = targetIdx; queue = q; qVer &+= 1
-            snapshot.state = .playing; snapshot.position = 0
-            posTimestampMs = Date().timeIntervalSince1970 * 1000.0; playbackRate = 1.0
-            if let tr = trackFromKey(q.ids[targetIdx]) { snapshot.track = tr; prefetchLyrics(for: tr) }
-            pushState(force: true, includeQueue: true)
+            if isDemoMode {
+                var mq = q; mq.index = targetIdx; queue = mq; qVer &+= 1
+                snapshot.state = .playing; snapshot.position = 0
+                posTimestampMs = Date().timeIntervalSince1970 * 1000.0; playbackRate = 1.0
+                if let tr = trackFromKey(mq.ids[targetIdx]) { snapshot.track = tr; prefetchLyrics(for: tr) }
+                pushState(force: true, includeQueue: true)
+            } else {
+                advanceConductor(toIndex: targetIdx)
+            }
             return
         }
         let upcomingIdx: Int? = {
@@ -1150,15 +1389,18 @@ final class RelayCore: ObservableObject {
             return nil
         }()
         if let upcomingIdx, upcomingIdx >= 0 {
-            optState = .playing; stateGrace = Date().addingTimeInterval(1.4)
-            optPos = 0; seekGrace = Date().addingTimeInterval(1.2)
-            if let tr = trackFromKey(key) { snapshot.track = tr; optTrack = tr; trackGrace = Date().addingTimeInterval(1.8); prefetchLyrics(for: tr) }
+            let now = Date()
+            optState = .playing; stateGrace = now.addingTimeInterval(1.4)
+            optPos = 0; seekGrace = now.addingTimeInterval(1.2)
+            snapshot.position = 0; posTimestampMs = now.timeIntervalSince1970 * 1000.0
+            if let tr = trackFromKey(key) { snapshot.track = tr; optTrack = tr; trackGrace = now.addingTimeInterval(1.8); prefetchLyrics(for: tr) }
             pushState(force: true, includeQueue: false)
             Task { [weak self] in
                 guard let self else { return }
                 await Task.detached { [music = self.music] in _ = music.jumpNativeQueueRow(at: upcomingIdx) }.value
                 self.needsFullPoll = true
                 self.wakePoll(full: true)
+                self.schedulePosCalibration()
                 self.scheduleQueueSync(ensureOpen: true, delaysMs: [220, 700])
             }
         } else {
@@ -1166,24 +1408,11 @@ final class RelayCore: ObservableObject {
         }
     }
 
-    /// Inserts a library or catalog track natively into Music.app's real `Continue Playing` queue.
+    /// Inserts a track into Up Next instantly with ZERO L101 popup menus.
     func queueInsert(_ key: String, next: Bool, catalog: CatalogMeta? = nil) {
         queueOp.bump()
         if let catalog, key.hasPrefix("cat|") { catalogMeta[key] = catalog }
-        if isDemoMode {
-            syncDemoPosition()
-            guard var q = queue, q.active else { play(key: key, label: "", ids: [key], catalog: catalog); return }
-            if let ex = q.ids.firstIndex(of: key) {
-                if ex == q.index { return }
-                q.ids.remove(at: ex); if q.cids.indices.contains(ex) { q.cids.remove(at: ex) }
-                if ex < q.index { q.index -= 1 }
-            }
-            let pos = next ? min(q.index + 1, q.ids.count) : q.ids.count
-            q.ids.insert(key, at: pos); q.cids.insert(key, at: min(pos, q.cids.count))
-            queue = q; qVer &+= 1; pushState(force: true, includeQueue: true)
-            return
-        }
-        if key.hasPrefix("cat|"), let cat = catalog ?? catalogMeta[key], !cat.url.isEmpty {
+        if !isDemoMode && key.hasPrefix("cat|"), let cat = catalog ?? catalogMeta[key], !cat.url.isEmpty, !queueConducting {
             let act: CatalogAction = next ? .playNext : .addToQueue
             Task { [weak self] in
                 guard let self else { return }
@@ -1192,25 +1421,31 @@ final class RelayCore: ObservableObject {
             }
             return
         }
-        let (pl, id) = splitKey(key)
-        Task { [weak self] in
-            guard let self else { return }
-            await Task.detached { [music = self.music] in
-                music.ensureRunning()
-                _ = music.insertLibraryTrackIntoNativeQueue(id: id, inPlaylist: pl, playNext: next)
-            }.value
-            await self.syncQueueFromMusic(ensureOpen: true)
-            self.scheduleQueueSync(ensureOpen: true, delaysMs: [350, 950])
+        if isDemoMode { syncDemoPosition() }
+        if !isDemoMode { engageConductorFromCurrentQueue() }
+        guard var q = queue, q.active else { play(key: key, label: "", ids: [key], catalog: catalog); return }
+        if let ex = q.ids.firstIndex(of: key) {
+            if ex == q.index { return }
+            q.ids.remove(at: ex); if q.cids.indices.contains(ex) { q.cids.remove(at: ex) }
+            if ex < q.index { q.index -= 1 }
         }
+        let pos = next ? min(q.index + 1, q.ids.count) : q.ids.count
+        q.ids.insert(key, at: pos); q.cids.insert(key, at: min(pos, q.cids.count))
+        let upcoming = Array(q.ids.dropFirst(q.index + 1))
+        q.label = computeQueueLabel(upcomingIDs: upcoming, currentTrack: snapshot.track, explicitContext: q.label)
+        queue = q; qVer &+= 1; pushState(force: true, includeQueue: true)
     }
 
+    /// Removes a track from Up Next cleanly with ZERO L101 popup menus.
     func queueRemove(_ key: String, cid: String? = nil) {
         queueOp.bump()
-        if isDemoMode {
-            syncDemoPosition()
+        if isDemoMode || queueConducting {
+            if isDemoMode { syncDemoPosition() }
             guard var q = queue, q.active, let ex = q.ids.firstIndex(of: key), ex != q.index else { return }
             q.ids.remove(at: ex); if q.cids.indices.contains(ex) { q.cids.remove(at: ex) }
             if ex < q.index { q.index -= 1 }
+            let upcoming = Array(q.ids.dropFirst(q.index + 1))
+            q.label = computeQueueLabel(upcomingIDs: upcoming, currentTrack: snapshot.track, explicitContext: q.label)
             queue = q; qVer &+= 1; pushState(force: true, includeQueue: true)
             return
         }
@@ -1222,84 +1457,74 @@ final class RelayCore: ObservableObject {
         if let upcomingIdx, upcomingIdx >= 0 {
             Task { [weak self] in
                 guard let self else { return }
-                await Task.detached { [music = self.music] in _ = music.removeNativeQueueRow(at: upcomingIdx) }.value
-                await self.syncQueueFromMusic(ensureOpen: true)
+                let removed = await Task.detached { [music = self.music] in music.removeNativeQueueRow(at: upcomingIdx) }.value
+                if removed {
+                    await self.syncQueueFromMusic(ensureOpen: true)
+                } else {
+                    // Pure fallback to Conductor instead of popping an L101 context menu.
+                    self.engageConductorFromCurrentQueue()
+                    if var q = self.queue, q.ids.indices.contains(q.index + 1 + upcomingIdx) {
+                        let rmAt = q.index + 1 + upcomingIdx
+                        q.ids.remove(at: rmAt); if q.cids.indices.contains(rmAt) { q.cids.remove(at: rmAt) }
+                        q.label = self.computeQueueLabel(upcomingIDs: Array(q.ids.dropFirst(q.index + 1)), currentTrack: self.snapshot.track, explicitContext: q.label)
+                        self.queue = q; self.qVer &+= 1; self.pushState(force: true, includeQueue: true)
+                    }
+                }
             }
         }
     }
 
+    /// True instant in-place drag reorder at ANY queue position (ZERO L101 popups, NEVER converts into Play Next or remakes the queue).
     func queueReorder(from: Int, to: Int, cid: String? = nil, afterCid: String? = nil) {
         queueOp.bump()
         guard var q = queue, q.active, q.ids.indices.contains(from), q.ids.indices.contains(to), from != to, from != q.index else { return }
-        if isDemoMode {
-            syncDemoPosition()
-            let item = q.ids.remove(at: from); q.ids.insert(item, at: to)
-            if q.cids.indices.contains(from) { let c = q.cids.remove(at: from); q.cids.insert(c, at: min(to, q.cids.count)) }
-            if from < q.index && to >= q.index { q.index -= 1 } else if from > q.index && to <= q.index { q.index += 1 }
-            queue = q; qVer &+= 1; pushState(force: true, includeQueue: true)
-            return
-        }
-        let uFrom = max(0, from - q.index - 1)
-        let uTo = max(0, to - q.index - 1)
-        guard uFrom != uTo else { return }
-        Task { [weak self] in
-            guard let self else { return }
-            await Task.detached { [music = self.music] in _ = music.moveNativeQueueRow(from: uFrom, to: uTo) }.value
-            await self.syncQueueFromMusic(ensureOpen: true)
-        }
+        if isDemoMode { syncDemoPosition() }
+        else { engageConductorFromCurrentQueue() }
+        // Re-fetch q in case engageConductorFromCurrentQueue normalized it
+        if let curQ = queue { q = curQ }
+        guard q.ids.indices.contains(from), q.ids.indices.contains(to), from != q.index else { return }
+        let item = q.ids.remove(at: from); q.ids.insert(item, at: to)
+        if q.cids.indices.contains(from) { let c = q.cids.remove(at: from); q.cids.insert(c, at: min(to, q.cids.count)) }
+        if from < q.index && to >= q.index { q.index -= 1 } else if from > q.index && to <= q.index { q.index += 1 }
+        let upcoming = Array(q.ids.dropFirst(q.index + 1))
+        q.label = computeQueueLabel(upcomingIDs: upcoming, currentTrack: snapshot.track, explicitContext: q.label)
+        queue = q; qVer &+= 1; pushState(force: true, includeQueue: true)
     }
 
     func clearQueue() {
         queueOp.bump()
-        if isDemoMode {
-            syncDemoPosition()
-            if let q = queue, q.active, q.ids.indices.contains(q.index), snapshot.track != nil {
-                let curCID = q.cids.indices.contains(q.index) ? [q.cids[q.index]] : []
-                queue = PlayQueue(label: "", ids: [q.ids[q.index]], cids: curCID, index: 0, active: true)
-            } else { queue = nil }
-            qVer &+= 1; pushState(force: true, includeQueue: true)
-            return
+        queueContextLabel = ""
+        preShuffleUpcoming = nil
+        if isDemoMode { syncDemoPosition() }
+        if let q = queue, q.active, q.ids.indices.contains(q.index), snapshot.track != nil {
+            let curCID = q.cids.indices.contains(q.index) ? [q.cids[q.index]] : ["cur"]
+            queue = PlayQueue(label: "", ids: [q.ids[q.index]], cids: curCID, index: 0, active: true)
+        } else {
+            queue = nil
+            queueConducting = false
         }
-        Task { [weak self] in
-            guard let self else { return }
-            await Task.detached { [music = self.music] in _ = music.clearNativeQueue() }.value
-            await self.syncQueueFromMusic(ensureOpen: true)
+        qVer &+= 1; pushState(force: true, includeQueue: true)
+        if !isDemoMode {
+            Task { [weak self] in
+                guard let self else { return }
+                await Task.detached { [music = self.music] in _ = music.clearNativeQueue() }.value
+                if !self.queueConducting { await self.syncQueueFromMusic(ensureOpen: true) }
+            }
         }
     }
 
-    /// Restores upcoming tracks after a Clear Queue Undo WITHOUT restarting the currently playing song.
+    /// Restores upcoming tracks after a Clear Queue Undo instantly with ZERO L101 popups and WITHOUT restarting the current song.
     func restoreQueue(ids: [String], label: String) {
-        let myGen = queueOp.bump()
+        queueOp.bump()
         let curKey = snapshot.track.map { "\($0.playlistID.isEmpty ? "library" : $0.playlistID)|\($0.id)" } ?? ""
         let upcoming = ids.filter { !$0.isEmpty && $0 != curKey }
-        if !label.isEmpty { queueContextLabel = label }
-        if isDemoMode {
-            syncDemoPosition()
-            let finalIDs = curKey.isEmpty ? upcoming : ([curKey] + upcoming)
-            queue = finalIDs.isEmpty ? nil : PlayQueue(label: label, ids: finalIDs, cids: finalIDs, index: 0, active: true)
-            qVer &+= 1
-            pushState(force: true, includeQueue: true)
-            return
-        }
-        let toAppend = Array(upcoming.prefix(24))
-        guard !toAppend.isEmpty else { return }
-        Task { [weak self] in
-            guard let self else { return }
-            await Task.detached { [music = self.music, op = self.queueOp] in
-                music.ensureRunning()
-                music.performBackgroundBatch {
-                    for k in toAppend {
-                        guard op.isCurrent(myGen) else { return }
-                        if k.hasPrefix("cat|") { continue }
-                        let parts = k.split(separator: "|", maxSplits: 1)
-                        let (pl, id) = parts.count == 2 ? (String(parts[0]), String(parts[1])) : ("library", k)
-                        _ = music.insertLibraryTrackIntoNativeQueue(id: id, inPlaylist: pl, playNext: false)
-                    }
-                }
-            }.value
-            guard self.queueOp.isCurrent(myGen) else { return }
-            await self.syncQueueFromMusic(ensureOpen: true)
-        }
+        if isDemoMode { syncDemoPosition() }
+        else if !upcoming.isEmpty { engageConductorFromCurrentQueue() }
+        let finalIDs = curKey.isEmpty ? upcoming : ([curKey] + upcoming)
+        let verifiedLabel = computeQueueLabel(upcomingIDs: upcoming, currentTrack: snapshot.track, explicitContext: label)
+        queue = finalIDs.isEmpty ? nil : PlayQueue(label: verifiedLabel, ids: finalIDs, cids: finalIDs, index: 0, active: true)
+        qVer &+= 1
+        pushState(force: true, includeQueue: true)
     }
 
     func autoMixJSON() -> String { "{\"mode\":\"\(autoMixMode)\",\"seconds\":\(crossfadeSec)}" }
@@ -1367,7 +1592,7 @@ final class RelayCore: ObservableObject {
             let s = (value ?? 0) != 0
             optShuffle = s; shuffleGrace = now.addingTimeInterval(1.8)
             snapshot.shuffle = s; pushState(force: true)
-            if !isDemoMode {
+            if !isDemoMode && !queueConducting {
                 Task { [weak self] in
                     guard let self else { return }
                     await Task.detached { [music = self.music] in try? music.setShuffle(s) }.value
@@ -1375,11 +1600,21 @@ final class RelayCore: ObservableObject {
                     self.wakePoll(full: true)
                     self.scheduleQueueSync(ensureOpen: true, delaysMs: [300, 900])
                 }
-            } else if var q = queue, q.active, q.ids.count > 2 {
-                let cur = q.ids[q.index]
-                var rest = q.ids.enumerated().filter { $0.offset != q.index }.map(\.element)
-                if s { rest.shuffle() }
-                q.ids = [cur] + rest; q.cids = q.ids; q.index = 0
+            } else if var q = queue, q.active, q.ids.count > q.index + 2 {
+                let prefix = Array(q.ids[...q.index])
+                let upcoming = Array(q.ids[(q.index + 1)...])
+                var newUp: [String]
+                if s {
+                    if preShuffleUpcoming == nil { preShuffleUpcoming = upcoming }
+                    newUp = upcoming.shuffled()
+                } else if let saved = preShuffleUpcoming {
+                    let upSet = Set(upcoming)
+                    newUp = saved.filter { upSet.contains($0) } + upcoming.filter { !Set(saved).contains($0) }
+                    preShuffleUpcoming = nil
+                } else {
+                    newUp = upcoming
+                }
+                q.ids = prefix + newUp; q.cids = q.ids
                 queue = q; qVer &+= 1; pushState(force: true, includeQueue: true)
             }
         case "repeat":
@@ -1400,15 +1635,18 @@ final class RelayCore: ObservableObject {
                 }
             }
         case "next":
-            optPos = 0; seekGrace = now.addingTimeInterval(1.0)
+            optPos = 0; seekGrace = now.addingTimeInterval(1.0); snapshot.position = 0; posTimestampMs = now.timeIntervalSince1970 * 1000.0
             if isDemoMode {
                 if var q = queue, q.active, q.index + 1 < q.ids.count {
                     q.index += 1; queue = q; qVer &+= 1
                     if let tr = trackFromKey(q.ids[q.index]) { snapshot.track = tr; snapshot.position = 0; posTimestampMs = now.timeIntervalSince1970 * 1000.0; playbackRate = snapshot.state == .playing ? 1.0 : 0.0; prefetchLyrics(for: tr) }
                     pushState(force: true, includeQueue: true)
                 }
+            } else if queueConducting {
+                advanceConductor(direction: 1)
             } else {
                 Task.detached { [music] in try? music.next() }
+                schedulePosCalibration()
                 scheduleQueueSync(ensureOpen: false, delaysMs: [350, 900])
             }
         case "previous":
@@ -1423,8 +1661,17 @@ final class RelayCore: ObservableObject {
                     if let tr = trackFromKey(q.ids[q.index]) { snapshot.track = tr; snapshot.position = 0; posTimestampMs = now.timeIntervalSince1970 * 1000.0; playbackRate = snapshot.state == .playing ? 1.0 : 0.0; prefetchLyrics(for: tr) }
                     pushState(force: true, includeQueue: true)
                 }
+            } else if queueConducting {
+                if let q = queue, q.index > 0 { advanceConductor(direction: -1) }
+                else {
+                    optPos = 0; seekGrace = now.addingTimeInterval(1.0); snapshot.position = 0; posTimestampMs = now.timeIntervalSince1970 * 1000.0
+                    pushState(force: true)
+                    Task.detached { [music] in try? music.seek(0) }
+                }
             } else {
+                optPos = 0; seekGrace = now.addingTimeInterval(1.0); snapshot.position = 0; posTimestampMs = now.timeIntervalSince1970 * 1000.0
                 Task.detached { [music] in try? music.previous() }
+                schedulePosCalibration()
                 scheduleQueueSync(ensureOpen: false, delaysMs: [350, 900])
             }
         default: break
