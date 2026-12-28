@@ -111,7 +111,7 @@
                 <div class="liquid-slider-shell" id="npvol-shell"><canvas class="liquid-gl" aria-hidden="true"></canvas><input type="range" id="npvol" min="0" max="100" value="50" aria-label="Volume"></div>
                 <button type="button" id="npvolup" class="vol-btn vol-ic-btn" aria-label="Volume up"><svg viewBox="0 0 24 24" width="16" height="16"><path d="M4 9v6h4l5 4V5L8 9z" fill="currentColor"/><path d="M16 8a5 5 0 0 1 0 8M18.5 5.5a9 9 0 0 1 0 13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button>
                 <div class="np-stream-strip" id="npstreamstrip" hidden>
-                  <button type="button" id="npstreammute" class="nq-chip" aria-label="Mute phone audio">Mute</button>
+                  <button type="button" id="npstreammute" class="nq-chip" aria-label="Mute phone audio"><svg viewBox="0 0 24 24" width="14" height="14"><path d="M4 9v6h4l5 4V5L8 9z" fill="currentColor"/></svg><span>Mute</span></button>
                   <span class="np-stream-badge" id="npstreambadge">24-bit ALAC · 48 kHz</span>
                 </div>
               </div>
@@ -278,12 +278,12 @@
                       <div class="dj-vfader-col">
                         <div class="dj-ch-vu"><i id="djvuA"></i></div>
                         <div class="dj-vfader" id="djfaderA" data-fader="faderA"><div class="dj-vf-fill"></div><div class="dj-vf-thumb"></div></div>
-                        <button type="button" class="dj-pfl-btn" id="djpflA">A</button>
+                        <button type="button" class="dj-pfl-btn" id="djpflA" title="Cue Channel A to Headphones">CUE A</button>
                       </div>
                       <div class="dj-vfader-col">
                         <div class="dj-ch-vu"><i id="djvuB"></i></div>
                         <div class="dj-vfader" id="djfaderB" data-fader="faderB"><div class="dj-vf-fill"></div><div class="dj-vf-thumb"></div></div>
-                        <button type="button" class="dj-pfl-btn" id="djpflB">B</button>
+                        <button type="button" class="dj-pfl-btn" id="djpflB" title="Cue Channel B to Headphones">CUE B</button>
                       </div>
                     </div>
                     <div class="dj-strip">
@@ -470,10 +470,20 @@
           <div id="searchpanel" hidden>
             <div id="searchrecent" class="recent-chips" hidden></div>
             <div id="searchresults"></div>
-            <div id="searchempty" class="empty" hidden><p>No matches found.</p></div>
+            <div id="searchempty" class="empty" hidden>
+              <div class="empty-glyph"><svg width="36" height="36"><use href="#i-search"/></svg></div>
+              <div class="empty-title">No Results</div>
+              <p>Check spelling or try another artist, album, or song.</p>
+              <button type="button" class="pill-btn sm tinted empty-cta" id="searchclearcta">Clear search</button>
+            </div>
           </div>
           <div id="libsections"></div>
-          <div id="lib-empty" class="empty" hidden><div class="empty-glyph"><svg width="42" height="42"><use href="#i-note"/></svg></div><p>Your Music library is empty. Search above to play or queue from Apple Music.</p></div>
+          <div id="lib-empty" class="empty" hidden>
+            <div class="empty-glyph"><svg width="42" height="42"><use href="#i-note"/></svg></div>
+            <div class="empty-title">No Library Music</div>
+            <p>Search above to play or queue any track from Apple Music.</p>
+            <button type="button" class="pill-btn sm tinted empty-cta" id="libsearchcta">Search Apple Music</button>
+          </div>
         </div>
       </section>
 
@@ -536,21 +546,22 @@
             <div class="eq-param-box" id="eqparambox">
               <div class="eq-param-pills" id="eqparampills"></div>
               <div class="eq-param-editor" id="eqparameditor">
-                <div class="eq-param-row">
-                  <div class="eq-param-types" id="eqparamtypes">
-                    <button type="button" class="nq-chip" data-bt="peak">Peak</button>
-                    <button type="button" class="nq-chip" data-bt="lowShelf">Low</button>
-                    <button type="button" class="nq-chip" data-bt="highShelf">High</button>
-                    <button type="button" class="nq-chip" data-bt="highPass">HPF</button>
-                    <button type="button" class="nq-chip" data-bt="lowPass">LPF</button>
-                  </div>
+                <div class="eq-param-head">
+                  <span class="eq-param-bandlab" id="eqpbandlab">Band 1</span>
                   <div class="eq-param-inline-acts">
                     <button type="button" class="nq-chip" id="eqptoggle">On</button>
                     <button type="button" class="nq-chip warn" id="eqprem">Del</button>
                   </div>
                 </div>
+                <div class="eq-param-types" id="eqparamtypes">
+                  <button type="button" class="nq-chip" data-bt="peak">Peak</button>
+                  <button type="button" class="nq-chip" data-bt="lowShelf">Low</button>
+                  <button type="button" class="nq-chip" data-bt="highShelf">High</button>
+                  <button type="button" class="nq-chip" data-bt="highPass">HPF</button>
+                  <button type="button" class="nq-chip" data-bt="lowPass">LPF</button>
+                </div>
                 <div class="eq-param-row"><span class="eq-pre-lab">Freq</span><input type="range" id="eqpfreq" min="0" max="1000" step="1" value="500" aria-label="Band frequency"><span class="eq-pre-val" id="eqpfreqv">1.0 kHz</span></div>
-                <div class="eq-param-row"><span class="eq-pre-lab">Gain</span><input type="range" class="eq-bipolar" id="eqpgain" min="-15" max="15" step="0.5" value="0" aria-label="Band gain"><span class="eq-pre-val" id="eqpgainv">0.0 dB</span></div>
+                <div class="eq-param-row"><span class="eq-pre-lab">Gain</span><div class="eq-bipolar-wrap"><input type="range" class="eq-bipolar" id="eqpgain" min="-15" max="15" step="0.5" value="0" aria-label="Band gain"></div><span class="eq-pre-val" id="eqpgainv">0.0 dB</span></div>
                 <div class="eq-param-row"><span class="eq-pre-lab">Q</span><input type="range" id="eqpq" min="0.3" max="12" step="0.1" value="1.4" aria-label="Band Q width"><span class="eq-pre-val" id="eqpqv">1.4</span></div>
               </div>
             </div>
@@ -607,8 +618,8 @@
                 <div class="diag-body">
                   <div class="diag-chart-wrap">
                     <div class="diag-chart-head">
-                      <span>60s high-res telemetry (250 ms)</span>
-                      <span class="diag-legend"><i style="background:var(--accent)"></i>Lead <i style="background:#f59e0b"></i>Gap <i style="background:#10b981"></i>RTT <i style="background:var(--destructive)"></i>Blips</span>
+                      <span>60s telemetry (250 ms)</span>
+                      <span class="diag-legend"><i style="background:#3b82f6"></i>Lead <i style="background:#f59e0b"></i>Gap <i style="background:#10b981"></i>RTT <i style="background:var(--destructive)"></i>Blips</span>
                     </div>
                     <svg id="diagchart" viewBox="0 0 320 112" aria-label="Live stream telemetry graph"></svg>
                   </div>

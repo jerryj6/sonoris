@@ -2438,8 +2438,9 @@ final class RelayCore: ObservableObject {
         let demoKeys = libOrder.map { "library|\($0)" }
         queue = PlayQueue(label: "Library", ids: demoKeys, cids: demoKeys, index: 0, active: true)
         let pop = EQCatalog.profile(id: "modern-pop")!
-        let popComp = EQCatalog.composedParametric(profile: pop, target: .airpods)
-        eq = EQState(enabled: true, preamp: popComp.preamp, bands: popComp.bands10, preset: pop.id, profileName: pop.name, autoEQ: true, autoReason: "Matched Pop · AirPods hi-fi")
+        let demoTarget = resolvedEQTarget()
+        let popComp = EQCatalog.composedParametric(profile: pop, target: demoTarget)
+        eq = EQState(enabled: true, preamp: popComp.preamp, bands: popComp.bands10, preset: pop.id, profileName: pop.name, autoEQ: true, autoReason: "Matched Pop · \(demoTarget.shortLabel)")
         parametricBands = popComp.parametric
         prefetchLyrics(for: firstTr)
         Task { self.currentArtwork = (await self.sizedArtwork(trackID: "1538003843", playlist: "library", width: 600)).flatMap(NSImage.init(data:)); await self.refreshAirPlayCache() }

@@ -936,8 +936,10 @@ function applyAppearance() {
   const inkIsDark = relLum > 0.36;
   const inkRgb = inkIsDark ? [17, 17, 20] : [255, 255, 255];
   const bgRef = dark ? [20, 20, 23] : [245, 245, 247];
+  const softA = 0.14;
+  const bgSoft = [0, 1, 2].map(i => Math.round([R, G, B][i] * softA + bgRef[i] * (1 - softA)));
   const accUI = tuneHSL([R, G, B], bgRef, 3.05, dark ? 1 : -1);
-  const accText = tuneHSL([R, G, B], bgRef, 4.5, dark ? 1 : -1);
+  const accText = tuneHSL([R, G, B], bgSoft, 4.75, dark ? 1 : -1);
   const accFill = crOf([R, G, B], inkRgb) >= 4.5
     ? hex
     : tuneHSL([R, G, B], inkRgb, 4.55, inkIsDark ? 1 : -1);
@@ -957,6 +959,8 @@ function applyAppearance() {
   if ($('#accentwheelring')) $('#accentwheelring').style.boxShadow = `inset 0 0 0 2px ${hex}`;
   wsCmd('theme', { theme: themePref, accent: hex });
   LiquidGL.kickAll(true);
+  if (eqState) renderEQCanvas();
+  if (djOpen && typeof drawDJXY === 'function') drawDJXY(djState?.filterX || 0, djState?.filterY || 0, !!djState?.filterActive, true);
 }
 let activeViewEl = null;
 function syncThemeColor() {
@@ -967,13 +971,13 @@ function syncThemeColor() {
 }
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyAppearance);
 
-function syncSeg(seg, val, attr) {
+function syncSeg(seg, val, attr, anim = true) {
   if (!seg) return;
   const btns = [...seg.querySelectorAll('button')], t = btns.find(b => b.dataset[attr] === val) || btns[0];
   btns.forEach(b => { const on = b === t; b.classList.toggle('on', on); if (b.getAttribute('role') === 'radio') b.setAttribute('aria-checked', on ? 'true' : 'false'); });
   const th = seg.querySelector('.seg-thumb');
   if (th && t?.offsetWidth) { th.style.width = t.offsetWidth + 'px'; th.style.transform = `translateX(${t.offsetLeft - 2}px)`; }
-  segWidgets.get(seg)?.sync(true);
+  segWidgets.get(seg)?.sync(anim);
 }
 const bindDialog = dlg => {
   if (!dlg || 'closedBy' in HTMLDialogElement.prototype) return;
@@ -996,7 +1000,7 @@ function showAuth(msg) {
   setAuthErr('');
   $('#authkey').classList.toggle('mode-key', authMode === 'key');
   $('#authmsg').textContent = msg || (authMode === 'pin' ? 'Enter the 6-digit PIN from the Sonoris menu bar app on your Mac.' : 'Paste the access key from the Sonoris menu bar app.');
-  requestAnimationFrame(() => { syncSeg($('#authmode'), authMode, 'mode'); LiquidGL.resizeAll(); });
+  requestAnimationFrame(() => { syncSeg($('#authmode'), authMode, 'mode', false); LiquidGL.resizeAll(); });
 }
 function setAuthMode(mode) {
   authMode = mode; syncSeg($('#authmode'), authMode, 'mode'); setAuthErr('');
@@ -1013,19 +1017,22 @@ $('#authform').addEventListener('submit', async e => {
   e.preventDefault(); const val = $('#authkey').value.trim(); if (!val) return;
   setAuthErr('');
   const btn = $('#authform button[type=submit]');
-  if (authMode === 'pin') {
-    btn.disabled = true; btn.textContent = 'Connecting…';
-    try {
+  btn.disabled = true; btn.textContent = 'Connecting…';
+  try {
+    if (authMode === 'pin') {
       const r = await fetch('/api/pair', { method: 'POST', headers: { 'Content-Type': 'application/json', ...authHeaders() }, body: JSON.stringify({ code: val, deviceId: DEVICE_ID, pwa: IS_PWA() }) });
       if (!r.ok) return setAuthErr('Invalid pairing PIN. Check your Mac menu bar.');
       const d = await r.json(); if (d.key) { KEY = d.key; localStorage.setItem('sonoris_key', KEY); boot(); }
-    } catch { setAuthErr('Could not reach your Mac.'); }
-    finally { btn.disabled = false; btn.textContent = 'Connect'; }
-  } else {
-    DEVICE_ID = crypto.randomUUID ? crypto.randomUUID() : 'd-' + Math.random().toString(36).slice(2) + Date.now().toString(36);
-    localStorage.setItem('sonoris_dev_id', DEVICE_ID);
-    KEY = val; localStorage.setItem('sonoris_key', KEY); boot();
-  }
+    } else {
+      const testID = crypto.randomUUID ? crypto.randomUUID() : 'd-' + Math.random().toString(36).slice(2) + Date.now().toString(36);
+      const r = await fetch(`/api/ping?key=${encodeURIComponent(val)}`, { headers: { 'X-Sonoris-Key': val, 'X-Device-Id': testID } });
+      if (!r.ok) return setAuthErr('Invalid access key. Check your Mac menu bar.');
+      DEVICE_ID = testID;
+      localStorage.setItem('sonoris_dev_id', DEVICE_ID);
+      KEY = val; localStorage.setItem('sonoris_key', KEY); boot();
+    }
+  } catch { setAuthErr('Could not reach your Mac.'); }
+  finally { btn.disabled = false; btn.textContent = 'Connect'; }
 });
 
 /* ============ State & Library Model ============ */
@@ -1034,6 +1041,7 @@ const lib = { tracks: {}, library: [], playlists: [], ver: '', loaded: false };
 let libIdx = { all: [], lib: [], albumsAll: [], albumsLib: [], artistsAll: [], artistsLib: [], recent: [], byNameArtist: new Map(), byName: new Map() };
 let libScope = localStorage.getItem('sonoris_lib_scope') || 'library';
 let eqState = null, eqCatFilter = 'All';
+let djOpen = false, djManual = false, djState = null;
 let lastCat = [], lastAlbums = [], lastArtists = [];
 
 const splitK = k => { const i = (k || '').indexOf('|'); return i > 0 ? [k.slice(0, i), k.slice(i + 1)] : ['library', k || '']; };
@@ -1386,7 +1394,8 @@ function renderPlayer() {
   $('#npshuffle').classList.toggle('on', sh);
   $('#nprepeat').classList.toggle('on', rp);
   $('#nprepeatbadge').hidden = !one;
-  const fb = $('#npfav'); fb.innerHTML = IC.heart(!!t?.fav); fb.classList.toggle('on', !!t?.fav); fb.style.visibility = t ? 'visible' : 'hidden';
+  const fb = $('#npfav'); fb.innerHTML = IC.heart(!!t?.fav); fb.classList.toggle('on', !!t?.fav); fb.hidden = !t; fb.style.visibility = '';
+  if ($('#npmore')) $('#npmore').hidden = !t;
   const dispMute = streamOn ? (localMute || localVol === 0) : (s.mute || s.vol === 0);
   const dispVol = streamOn ? (localMute ? 0 : localVol) : (s.mute ? 0 : s.vol);
   const iosNativeAudio = streamOn && IS_IOS() && !streamGain;
@@ -1396,7 +1405,10 @@ function renderPlayer() {
     strip.hidden = !iosNativeAudio;
     if (iosNativeAudio) {
       const sm = $('#npstreammute');
-      if (sm) { sm.textContent = localMute ? 'Unmute' : 'Mute'; sm.classList.toggle('on', localMute); }
+      if (sm) {
+        sm.innerHTML = `${IC.speaker(localMute)}<span>${localMute ? 'Unmute' : 'Mute'}</span>`;
+        sm.classList.toggle('on', localMute);
+      }
       const sb = $('#npstreambadge');
       if (sb) {
         const lbl = window.__sonorisStreamStats?.label || '24-bit ALAC';
@@ -2396,7 +2408,9 @@ const plArt = (p, sz = 96) => {
 let favKeys = [];
 function renderHome() {
   const has = Object.keys(lib.tracks).length > 0;
-  $('#lib-empty').hidden = !(lib.loaded && !has); if (!lib.loaded && !has) return;
+  $('#lib-empty').hidden = !(lib.loaded && !has);
+  if ($('#libedit')) $('#libedit').hidden = lib.loaded && !has;
+  if (!lib.loaded && !has) return;
   const favPl = lib.playlists.find(p => p.n.toLowerCase().includes('favorite'));
   favKeys = favPl ? favPl.t.slice(0, 12).map(id => `${favPl.i}|${id}`) : [];
   let html = '';
@@ -2536,6 +2550,8 @@ $('#searchinput').addEventListener('focus', () => { setSearchMode(true); $('#sea
 $('#searchinput').addEventListener('input', () => { const empty = !$('#searchinput').value; $('#searchclear').hidden = empty; setSearchMode(true); clearTimeout(searchT); searchT = setTimeout(runSearch, 180); });
 $('#searchinput').addEventListener('keydown', e => { if (e.key === 'Enter') { clearTimeout(searchT); saveRecentS($('#searchinput').value); $('#searchinput').blur(); runSearch(); } });
 $('#searchclear').onclick = () => { clearTimeout(searchT); $('#searchinput').value = ''; $('#searchclear').hidden = true; runSearch(); $('#searchinput').focus(); };
+$('#searchclearcta')?.addEventListener('click', () => $('#searchclear').click());
+$('#libsearchcta')?.addEventListener('click', () => { setSearchMode(true); $('#searchinput').focus(); });
 $('#searchcancel').onclick = () => { clearTimeout(searchT); catAbort?.abort(); $('#searchinput').value = ''; $('#searchclear').hidden = true; $('#searchresults').innerHTML = ''; $('#searchempty').hidden = true; setSearchMode(false); $('#searchinput').blur(); };
 $('#libscroll').addEventListener('touchstart', () => document.activeElement === $('#searchinput') && $('#searchinput').blur(), { passive: true });
 
@@ -2784,7 +2800,7 @@ function renderEQCanvas() {
     x: m.xOfF(b.freq),
     y: m.yOfDB((b.type === 'highPass' || b.type === 'lowPass') ? 0 : b.gain),
   }));
-  // Draw unselected first, selected on top
+  // Draw unselected as crisp clean dots (zero badge collision even with 13+ bands!), selected as numbered halo on top
   for (let pass = 0; pass < 2; pass++) {
     for (const pt of eqNodePts) {
       const sel = pt.i === selParamIdx;
@@ -2792,26 +2808,33 @@ function renderEQCanvas() {
       const b = pb[pt.i];
       const bypassed = b.enabled === false;
       c.save();
-      c.globalAlpha = bypassed ? 0.36 : 1;
+      c.globalAlpha = bypassed ? 0.34 : 1;
       if (sel) {
         c.beginPath();
         c.arc(pt.x, pt.y, eqDragIdx === pt.i ? 15 : 12.5, 0, Math.PI * 2);
         c.fillStyle = `rgba(${ar},${ag},${ab},0.22)`;
         c.fill();
+        c.beginPath();
+        c.arc(pt.x, pt.y, 8.5, 0, Math.PI * 2);
+        c.fillStyle = acc;
+        c.fill();
+        c.strokeStyle = '#ffffff';
+        c.lineWidth = 2;
+        c.stroke();
+        c.fillStyle = '#ffffff';
+        c.font = '700 9.5px -apple-system, sans-serif';
+        c.textAlign = 'center';
+        c.textBaseline = 'middle';
+        c.fillText(String(pt.i + 1), pt.x, pt.y + 0.5);
+      } else {
+        c.beginPath();
+        c.arc(pt.x, pt.y, 4.2, 0, Math.PI * 2);
+        c.fillStyle = dark ? '#1c1d22' : '#ffffff';
+        c.fill();
+        c.strokeStyle = acc;
+        c.lineWidth = 1.8;
+        c.stroke();
       }
-      const r = sel ? 8.5 : 6.2;
-      c.beginPath();
-      c.arc(pt.x, pt.y, r, 0, Math.PI * 2);
-      c.fillStyle = sel ? acc : (dark ? '#1c1d22' : '#ffffff');
-      c.fill();
-      c.strokeStyle = sel ? (dark ? '#ffffff' : '#ffffff') : acc;
-      c.lineWidth = sel ? 2 : 1.75;
-      c.stroke();
-      c.fillStyle = sel ? '#ffffff' : (dark ? '#f5f5f7' : '#111114');
-      c.font = sel ? '700 9.5px -apple-system, sans-serif' : '700 8px -apple-system, sans-serif';
-      c.textAlign = 'center';
-      c.textBaseline = 'middle';
-      c.fillText(String(pt.i + 1), pt.x, pt.y + 0.5);
       c.restore();
     }
   }
@@ -2828,6 +2851,8 @@ function renderParametricUI() {
   }
   const cur = pb[selParamIdx];
   if (!cur) return;
+  const btNames = { peak: 'Peak', lowShelf: 'Low Shelf', highShelf: 'High Shelf', highPass: 'High-Pass', lowPass: 'Low-Pass' };
+  if ($('#eqpbandlab')) $('#eqpbandlab').textContent = `Band ${selParamIdx + 1} · ${btNames[cur.type || 'peak'] || 'Peak'}`;
   $$('#eqparamtypes button').forEach(b => b.classList.toggle('on', b.dataset.bt === (cur.type || 'peak')));
   const fSl = $('#eqpfreq'), gSl = $('#eqpgain'), qSl = $('#eqpq');
   if (fSl && !held(fSl)) { fSl.value = freqToSlider(cur.freq); setFill(fSl); }
@@ -3107,13 +3132,13 @@ function renderDiagChart() {
   const gapPath = pathOf(p => yMs(p.gapMax));
   const rttPath = pathOf(p => yMs(p.rtt));
   const tgt = diagHiRes[n - 1]?.tgt || 0;
-  const tgtLine = tgt > 0 ? `<line x1="${padL}" y1="${yMs(tgt).toFixed(1)}" x2="${W - padR}" y2="${yMs(tgt).toFixed(1)}" stroke="var(--accent)" stroke-opacity=".42" stroke-dasharray="3 3"/>` : '';
+  const tgtLine = tgt > 0 ? `<line x1="${padL}" y1="${yMs(tgt).toFixed(1)}" x2="${W - padR}" y2="${yMs(tgt).toFixed(1)}" stroke="#3b82f6" stroke-opacity=".45" stroke-dasharray="3 3"/>` : '';
   const blipTicks = diagHiRes.map((p, i) => p.blipMs >= 40
     ? `<line x1="${xOf(i).toFixed(1)}" y1="${padT}" x2="${xOf(i).toFixed(1)}" y2="${padT + plotH}" stroke="var(--destructive)" stroke-width="1.8" stroke-opacity=".88"/>`
     : '').join('');
   const spanS = Math.max(1, Math.round(n * 0.25));
   const axis = `<text x="${padL}" y="${H - 4}" font-size="8" fill="currentColor" opacity=".5">-${spanS}s</text><text x="${W - padR}" y="${H - 4}" text-anchor="end" font-size="8" fill="currentColor" opacity=".5">now (${Math.round(maxMs)}ms)</text>`;
-  svg.innerHTML = `${grid}${tgtLine}${blipTicks}<path d="${leadEnv}" fill="var(--accent)" fill-opacity=".22"/><path d="${gapPath}" fill="none" stroke="#f59e0b" stroke-width="1.35" stroke-opacity=".88" stroke-linejoin="round"/><path d="${rttPath}" fill="none" stroke="#10b981" stroke-width="1.45" stroke-linejoin="round"/><path d="${leadMinPath}" fill="none" stroke="var(--accent)" stroke-width="1.85" stroke-linejoin="round"/>${axis}`;
+  svg.innerHTML = `${grid}${tgtLine}${blipTicks}<path d="${leadEnv}" fill="#3b82f6" fill-opacity=".20"/><path d="${gapPath}" fill="none" stroke="#f59e0b" stroke-width="1.35" stroke-opacity=".88" stroke-linejoin="round"/><path d="${rttPath}" fill="none" stroke="#10b981" stroke-width="1.45" stroke-linejoin="round"/><path d="${leadMinPath}" fill="none" stroke="#3b82f6" stroke-width="1.85" stroke-linejoin="round"/>${axis}`;
 }
 
 function copyTextReliable(text) {
@@ -3379,13 +3404,14 @@ function renderLyrics() {
   lyricsUserScrollUntil = 0;
   const sc = $('#lyrscroll');
   if (sc) { sc.classList.remove('user-scrolling'); sc.scrollTop = 0; }
+  const emptyLyricsHTML = (title, sub) => `<div class="lyr-empty"><div class="lyr-empty-glyph">${svgIcon('i-lyrics', 38)}</div><div class="lyr-empty-title">${esc(title)}</div><div>${esc(sub)}</div></div>`;
   if (!S.tr) {
-    box.innerHTML = '<div class="lyr-empty">Nothing playing.</div>';
+    box.innerHTML = emptyLyricsHTML('Nothing Playing', 'Pick a song in Library to view live lyrics.');
     return;
   }
   const p = lyricsData;
   if (!p || !Array.isArray(p.lines) || !p.lines.length || p.sync === 'none') {
-    box.innerHTML = '<div class="lyr-empty">No lyrics available for this song.</div>';
+    box.innerHTML = emptyLyricsHTML('No Lyrics Available', 'Synced or plain lyrics weren’t found for this track.');
     return;
   }
   const hasRealTs = p.lines.some(ln => (ln.s || 0) > 0);
@@ -4215,7 +4241,6 @@ mountSeg($('#authmode'), b => setAuthMode(b.dataset.mode));
 mountSeg($('#themeseg'), b => { themePref = b.dataset.theme; localStorage.setItem('sonoris_theme', themePref); applyAppearance(); });
 mountSeg($('#automixseg'), b => setAutoMix({ mode: b.dataset.am }));
 /* ============ Pro 3-Zone Hardware Landscape DJ Station & Interactive DJ Academy ============ */
-let djOpen = false, djManual = false, djState = null;
 let djLatch = false, djVinylModeA = true, djWavePalette = 'rgb', djMixTab = 'eq', djPadModeB = 'cue', djSmpEdit = false;
 let djPadUploadTarget = -1, djTapTimes = [], djCueBHeld = false;
 let djAngleA = 0, djAngleB = 0, djSlipAngleB = 0, djAnimRAF = 0, djLastFrameAt = 0;
@@ -4238,27 +4263,27 @@ const DJ_PITCH_RANGES = [0.08, 0.16, 0.50];
 
 const DJ_DRILLS = [
   {
-    col: 'djcol-mix', mtab: 'eq', title: '1. The Club Bass-Swap',
+    col: 'djcol-mix', mtab: 'eq', title: 'The Club Bass-Swap',
     msg: 'Tap FRZ 4B, cut Deck B LOW down, slide Crossfader center, then swap Deck A LOW down & Deck B LOW to 12:00.',
     check: st => !!(st?.deckB?.loaded && Math.abs(st.crossfader ?? -1) < 0.45 && (st.eqLoA < 0.25 || st.killLoA) && (st.eqLoB >= 0.42 && !st.killLoB)),
   },
   {
-    col: 'djcol-mix', mtab: 'fx', title: '2. Post-Fader Echo Out',
-    msg: 'Tap ECHO A (or turn BEAT FX ON in 3/4 Echo) and pull Fader A down — listen to the tail ring cleanly!',
+    col: 'djcol-mix', mtab: 'fx', title: 'Post-Fader Echo Out',
+    msg: 'Tap ECHO A (or turn BEAT FX ON in 3/4 Echo) and pull Fader A down — listen to the tail ring cleanly.',
     check: st => !!((st?.fxOn || st?.washOut) && (st.faderA ?? 1) < 0.35),
   },
   {
-    col: 'djcol-a', title: '3. Phrase-Locked Slip Roll',
+    col: 'djcol-a', title: 'Phrase-Locked Slip Roll',
     msg: 'Hold 1/4 or 1/8 on Deck A to trigger a clickless beat roll, then release seamlessly back onto the beat.',
     check: st => !!((st?.roll || 0) > 0),
   },
   {
-    col: 'djcol-b', pmode: 'cue', title: '4. Pioneer CDJ CUE & Hot Cues',
-    msg: 'Load or FRZ 4B on Deck B, tap Pad 1 to drop a Hot Cue, then tap CUE (or hold CUE + PLAY to latch!).',
+    col: 'djcol-b', pmode: 'cue', title: 'Pioneer CDJ CUE & Hot Cues',
+    msg: 'Load or FRZ 4B on Deck B, tap Pad 1 to drop a Hot Cue, then tap CUE (or hold CUE + PLAY to latch).',
     check: st => !!(st?.deckB?.loaded && (st.deckB.hotCues?.some(v => v >= 0) || st.deckB.playing)),
   },
   {
-    col: 'djcol-mix', mtab: 'stem', title: '5. Live Vocal Stem Mashup',
+    col: 'djcol-mix', mtab: 'stem', title: 'Live Vocal Stem Mashup',
     msg: 'Drag Deck A BAS/DRM stems down (or tap VOC FX on Deck A) to isolate the vocal over Deck B.',
     check: st => !!(st?.vocEchoA || (st?.stemBassA ?? 1) < 0.4 || (st?.stemDrumsA ?? 1) < 0.4),
   },
@@ -4503,10 +4528,14 @@ function drawDJWaveforms() {
         if (sx >= 0 && sx <= W) { c.fillStyle = 'rgba(251,146,60,0.85)'; c.fillRect(sx - 1, 0, 2, H); }
       }
     } else {
-      c.strokeStyle = 'rgba(251,146,60,0.20)'; c.lineWidth = 1;
+      c.strokeStyle = 'rgba(251,146,60,0.18)'; c.lineWidth = 1;
       c.beginPath(); c.moveTo(0, H * 0.5); c.lineTo(W, H * 0.5); c.stroke();
+      c.fillStyle = 'rgba(244,245,248,0.44)';
+      c.font = '600 10px -apple-system, BlinkMacSystemFont, sans-serif';
+      c.textAlign = 'center'; c.textBaseline = 'middle';
+      c.fillText('Tap LOAD or FRZ 4B to load Deck B', W * 0.5, H * 0.5);
     }
-    c.fillStyle = '#fb923c'; c.fillRect(playX - 1, 0, 2, H);
+    if (db?.loaded) { c.fillStyle = '#fb923c'; c.fillRect(playX - 1, 0, 2, H); }
   }
 
   // 3. Deck B Full-Track Overview Strip (#djwaveBov)
@@ -4594,7 +4623,9 @@ function drawDJXY(fx = 0, fy = 0, active = false, force = false) {
   const acc = normHex(accentPref) || '#e83b4a';
   c.strokeStyle = 'rgba(255,255,255,0.10)'; c.lineWidth = 1;
   c.beginPath(); c.moveTo(w * 0.5, 0); c.lineTo(w * 0.5, h); c.moveTo(0, h * 0.5); c.lineTo(w, h * 0.5); c.stroke();
-  const px = (fx * 0.5 + 0.5) * w, py = (1 - Math.max(0, Math.min(1, fy))) * h;
+  const pad = 10;
+  const px = pad + (fx * 0.5 + 0.5) * (w - pad * 2);
+  const py = pad + (1 - Math.max(0, Math.min(1, fy))) * (h - pad * 2);
   if (active || Math.abs(fx) > 0.02 || fy > 0.04) {
     const grd = c.createRadialGradient(px, py, 3, px, py, Math.max(w, h) * 0.42);
     grd.addColorStop(0, `rgba(${accentNorm.map(v => Math.round(v * 255)).join(',')}, .34)`);
@@ -4611,11 +4642,14 @@ function drawDJXY(fx = 0, fy = 0, active = false, force = false) {
 
 function buildDJSeqGrid() {
   const box = $('#djseq'); if (!box || box.childElementCount) return;
-  let html = '';
+  let html = '<span class="dj-seq-lab"></span>';
+  for (let s = 0; s < 16; s++) {
+    html += `<span class="dj-seq-num ${s % 4 === 0 ? 'beat' : ''} ${s > 0 && s % 4 === 0 ? 'bar-gap' : ''}">${s + 1}</span>`;
+  }
   for (let l = 0; l < 4; l++) {
     html += `<span class="dj-seq-lab">${DJ_SEQ_LANES[l]}</span>`;
     for (let s = 0; s < 16; s++) {
-      html += `<button type="button" class="dj-step ${s % 4 === 0 ? 'beat' : ''}" data-lane="${l}" data-step="${s}" aria-label="${DJ_SEQ_LANES[l]} step ${s + 1}"></button>`;
+      html += `<button type="button" class="dj-step ${s % 4 === 0 ? 'beat' : ''} ${s > 0 && s % 4 === 0 ? 'bar-gap' : ''}" data-lane="${l}" data-step="${s}" aria-label="${DJ_SEQ_LANES[l]} step ${s + 1}"></button>`;
     }
   }
   box.innerHTML = html;
@@ -4759,6 +4793,7 @@ function renderDJ() {
 
   // Deck B Full CDJ state
   const db = djState.deckB || { loaded: false };
+  $('#djcol-b')?.classList.toggle('is-empty', !db.loaded);
   if ($('#djdeckb-name')) $('#djdeckb-name').textContent = db.loaded ? db.name : 'Load or Freeze 4B';
   const keyB = $('#djkeyB');
   if (keyB) { keyB.hidden = !(db.loaded && db.key); if (db.key) keyB.textContent = db.key; }
@@ -4793,6 +4828,7 @@ function setDJMixTab(tab) {
   djMixTab = tab;
   $$('.dj-mtab').forEach(b => b.classList.toggle('on', b.dataset.mtab === tab));
   ['eq', 'stem', 'fx', 'xy'].forEach(t => { const el = $(`#djmp-${t}`); if (el) el.hidden = t !== tab; });
+  if ($('#djisomode')) $('#djisomode').hidden = tab !== 'eq';
   if (tab === 'xy') requestAnimationFrame(() => drawDJXY(djState?.filterX || 0, djState?.filterY || 0, !!djState?.filterActive, true));
 }
 
