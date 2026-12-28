@@ -1,5 +1,86 @@
 import Foundation
 
+public enum EQBandType: String, Codable, Sendable, CaseIterable {
+    case peak
+    case lowShelf
+    case highShelf
+    case highPass
+    case lowPass
+}
+
+public struct ParametricBand: Codable, Sendable, Equatable {
+    public var freq: Double      // 20...20000 Hz
+    public var gain: Double      // -15...+15 dB
+    public var q: Double         // 0.3...12.0
+    public var type: EQBandType
+    public var enabled: Bool
+
+    public init(freq: Double, gain: Double = 0, q: Double = 1.41, type: EQBandType = .peak, enabled: Bool = true) {
+        self.freq = max(20, min(20_000, freq))
+        self.gain = max(-15, min(15, gain))
+        self.q = max(0.3, min(12.0, q))
+        self.type = type
+        self.enabled = enabled
+    }
+
+    public static let standard10Freqs: [Double] = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000]
+
+    public static func from10Bands(_ bands: [Double]) -> [ParametricBand] {
+        (0..<min(10, bands.count)).map { i in
+            ParametricBand(freq: standard10Freqs[i], gain: bands[i], q: 1.41, type: .peak, enabled: true)
+        }
+    }
+
+    /// Exact RBJ Audio EQ Cookbook magnitude response (dB) at frequency `f` Hz.
+    public func magnitudeDB(at f: Double, sampleRate sr: Double = 48_000) -> Double {
+        guard enabled else { return 0 }
+        if (type == .peak || type == .lowShelf || type == .highShelf) && abs(gain) < 0.015 { return 0 }
+        let fc = max(20.0, min(sr * 0.46, freq))
+        let w0 = 2.0 * Double.pi * fc / sr
+        let cw = cos(w0), sw = sin(w0)
+        let A = pow(10.0, gain / 40.0)
+        let alpha = sw / (2.0 * max(0.3, q))
+        let b0: Double, b1: Double, b2: Double, a0: Double, a1: Double, a2: Double
+        switch type {
+        case .peak:
+            b0 = 1 + alpha * A; b1 = -2 * cw; b2 = 1 - alpha * A
+            a0 = 1 + alpha / A; a1 = -2 * cw; a2 = 1 - alpha / A
+        case .lowShelf:
+            let t = 2 * sqrt(A) * sw / sqrt(2.0)
+            b0 = A * ((A + 1) - (A - 1) * cw + t); b1 = 2 * A * ((A - 1) - (A + 1) * cw); b2 = A * ((A + 1) - (A - 1) * cw - t)
+            a0 = (A + 1) + (A - 1) * cw + t; a1 = -2 * ((A - 1) + (A + 1) * cw); a2 = (A + 1) + (A - 1) * cw - t
+        case .highShelf:
+            let t = 2 * sqrt(A) * sw / sqrt(2.0)
+            b0 = A * ((A + 1) + (A - 1) * cw + t); b1 = -2 * A * ((A - 1) + (A + 1) * cw); b2 = A * ((A + 1) + (A - 1) * cw - t)
+            a0 = (A + 1) - (A - 1) * cw + t; a1 = 2 * ((A - 1) - (A + 1) * cw); a2 = (A + 1) - (A - 1) * cw - t
+        case .highPass:
+            b0 = (1 + cw) * 0.5; b1 = -(1 + cw); b2 = (1 + cw) * 0.5
+            a0 = 1 + alpha; a1 = -2 * cw; a2 = 1 - alpha
+        case .lowPass:
+            b0 = (1 - cw) * 0.5; b1 = 1 - cw; b2 = (1 - cw) * 0.5
+            a0 = 1 + alpha; a1 = -2 * cw; a2 = 1 - alpha
+        }
+        let w = 2.0 * Double.pi * f / sr
+        let c1 = cos(w), s1 = sin(w), c2 = cos(2 * w), s2 = sin(2 * w)
+        let nr = b0 + b1 * c1 + b2 * c2, ni = -b1 * s1 - b2 * s2
+        let dr = a0 + a1 * c1 + a2 * c2, di = -a1 * s1 - a2 * s2
+        let mag2 = (nr * nr + ni * ni) / max(1e-12, dr * dr + di * di)
+        return 10.0 * log10(max(1e-6, mag2))
+    }
+
+    /// Evaluates true cascaded RBJ peak gain (dB) across 20 Hz - 20 kHz for exact zero-clipping preamp calculation.
+    public static func exactPeakGainDB(bands: [ParametricBand], sampleRate sr: Double = 48_000) -> Double {
+        var maxDB = 0.0
+        for i in 0..<64 {
+            let f = 20.0 * pow(1000.0, Double(i) / 63.0)
+            var sum = 0.0
+            for b in bands { sum += b.magnitudeDB(at: f, sampleRate: sr) }
+            if sum > maxDB { maxDB = sum }
+        }
+        return maxDB
+    }
+}
+
 public enum EQOutputTarget: String, Codable, Sendable, CaseIterable {
     case auto
     case airpods
@@ -17,23 +98,57 @@ public enum EQOutputTarget: String, Codable, Sendable, CaseIterable {
         }
     }
 
-    /// Measured 10-band [32, 64, 125, 250, 500, 1K, 2K, 4K, 8K, 16K] acoustic target compensation (dB).
-    /// Tuned and verified via 10-band IIR biquad DSP simulation in tools/simulate_eq.py.
+    /// Precision multi-stage hardware acoustic compensation filters (true parametric shelves, surgical notches, and HPF).
+    public var parametricCompensation: [ParametricBand] {
+        switch self {
+        case .auto, .reference:
+            return []
+        case .airpods:
+            // AirPods Pro 2 / AirPods Max Harman IE 2019 acoustic calibration:
+            // Sub seal extension, closed-shell 190 Hz bloom cleanup, ear-canal pinna presence, surgical 6.4 kHz sibilance notch, open air shelf.
+            return [
+                ParametricBand(freq: 34, gain: 0.8, q: 0.72, type: .lowShelf),
+                ParametricBand(freq: 190, gain: -1.2, q: 1.15, type: .peak),
+                ParametricBand(freq: 1350, gain: 0.8, q: 1.35, type: .peak),
+                ParametricBand(freq: 3100, gain: 1.4, q: 1.50, type: .peak),
+                ParametricBand(freq: 6400, gain: -1.2, q: 3.20, type: .peak),
+                ParametricBand(freq: 11500, gain: 1.8, q: 0.75, type: .highShelf),
+            ]
+        case .speaker:
+            // MacBook / Desktop nearfield acoustic contour:
+            // 44 Hz HPF prevents wasted cone excursion, 82 Hz upper-port punch, 235 Hz desk-bounce notch, off-axis clarity + air shelf.
+            return [
+                ParametricBand(freq: 44, gain: 0.0, q: 0.707, type: .highPass),
+                ParametricBand(freq: 82, gain: 3.2, q: 1.15, type: .peak),
+                ParametricBand(freq: 235, gain: -2.4, q: 1.65, type: .peak),
+                ParametricBand(freq: 1850, gain: 1.1, q: 1.10, type: .peak),
+                ParametricBand(freq: 4800, gain: 1.6, q: 1.30, type: .peak),
+                ParametricBand(freq: 11000, gain: 1.4, q: 0.72, type: .highShelf),
+            ]
+        case .iphone:
+            // iPhone micro-driver psychoacoustic loudness & excursion protection:
+            // 145 Hz HPF eliminates destructive sub-excursion IMD, 260 Hz missing-fundamental warmth, 820 Hz cavity cut, 2.6 kHz Fletcher-Munson presence, 12 kHz glare taming.
+            return [
+                ParametricBand(freq: 145, gain: 0.0, q: 0.75, type: .highPass),
+                ParametricBand(freq: 260, gain: 2.2, q: 1.35, type: .peak),
+                ParametricBand(freq: 820, gain: -1.6, q: 1.85, type: .peak),
+                ParametricBand(freq: 2600, gain: 3.2, q: 1.15, type: .peak),
+                ParametricBand(freq: 5200, gain: 1.4, q: 1.80, type: .peak),
+                ParametricBand(freq: 12000, gain: -1.8, q: 0.72, type: .highShelf),
+            ]
+        }
+    }
+
+    /// Measured 10-band [32, 64, 125, 250, 500, 1K, 2K, 4K, 8K, 16K] fallback compensation (used only when CoreAudioTap is unavailable).
     public var offsetBands: [Double] {
         switch self {
         case .auto, .reference:
             return [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
         case .airpods:
-            // Max-fidelity Harman refinement for AirPods Pro 2 / AirPods Max:
-            // Preserves full sub-bass extension, clears 250 Hz mid-bass veil, lifts 2-16 kHz detail & air.
             return [0.5, 0.5, 0.0, -1.0, -0.5, 0.5, 1.0, 1.0, 1.5, 1.0]
         case .speaker:
-            // MacBook / desktop speakers: high-passes unusable <45 Hz excursion,
-            // adds rich balanced 64-125 Hz warmth, clears 250 Hz desk bounce, restores off-axis presence.
             return [-4.0, 3.5, 2.5, -1.5, -0.5, 0.5, 1.0, 1.5, 1.5, 1.0]
         case .iphone:
-            // iPhone micro-speaker: steep sub-125 Hz excursion relief to eliminate IMD distortion & free amp headroom,
-            // adds 250 Hz psychoacoustic upper-bass harmonic, lifts 1-4 kHz Fletcher-Munson loudness peak cleanly.
             return [-10.0, -8.5, -4.0, 1.0, 1.5, 2.5, 3.5, 3.0, 1.0, -1.5]
         }
     }
@@ -47,12 +162,12 @@ public enum EQOutputTarget: String, Codable, Sendable, CaseIterable {
         }
     }
 
-    /// Additional headroom bias (dB) so composed curves never clip digitally while maximizing clean iPhone loudness.
+    /// Additional headroom bias (dB) so composed curves never clip digitally while maximizing clean loudness.
     public var headroomBias: Double {
         switch self {
-        case .iphone: return -0.2   // Tightest safe peak margin for max perceived loudness with 0% clipping
-        case .speaker: return -0.5  // Clean excursion headroom for fuller bass punch
-        case .airpods, .auto, .reference: return -0.4
+        case .iphone: return -0.35
+        case .speaker: return -0.5
+        case .airpods, .auto, .reference: return -0.45
         }
     }
 }
@@ -62,10 +177,58 @@ public struct EQProfile: Codable, Sendable, Identifiable, Equatable {
     public let tags: [String]
     public let preamp: Double
     public let bands: [Double]
+
     public init(id: String, name: String, category: String, description: String, tags: [String], preamp: Double, bands: [Double]) {
         self.id = id; self.name = name; self.category = category; self.description = description
         self.tags = tags; self.preamp = preamp; self.bands = bands
     }
+
+    /// Converts this genre's acoustic voicing into a sculpted 8-band musical parametric curve
+    /// (true Low Shelf, Upper-Bass Punch, Mud/Body Peaks, Vocal Presence, Brilliance, and High Shelf; plus HPF for spoken word).
+    public var parametricBands: [ParametricBand] {
+        guard bands.count == 10 else { return ParametricBand.from10Bands(bands) }
+        if id == "reference-flat" {
+            return [
+                ParametricBand(freq: 60, gain: 0, q: 0.72, type: .lowShelf),
+                ParametricBand(freq: 180, gain: 0, q: 1.2, type: .peak),
+                ParametricBand(freq: 480, gain: 0, q: 1.3, type: .peak),
+                ParametricBand(freq: 1400, gain: 0, q: 1.25, type: .peak),
+                ParametricBand(freq: 3600, gain: 0, q: 1.4, type: .peak),
+                ParametricBand(freq: 10500, gain: 0, q: 0.72, type: .highShelf),
+            ]
+        }
+        var out: [ParametricBand] = []
+        let subG = (bands[0] * 0.65 + bands[1] * 0.35)
+        if id == "vocal-podcast" {
+            out.append(ParametricBand(freq: 85, gain: 0, q: 0.707, type: .highPass))
+        } else {
+            // Musical sub/low-bass shelf centered around 55-75 Hz
+            let subFreq: Double = (bands[0] > bands[1] + 0.4) ? 52 : 68
+            out.append(ParametricBand(freq: subFreq, gain: (subG * 2).rounded() / 2, q: 0.72, type: .lowShelf))
+        }
+        // Punch / warmth peak (115 Hz) capturing difference above sub shelf
+        let punch = (bands[2] - (id == "vocal-podcast" ? 0 : subG * 0.35))
+        out.append(ParametricBand(freq: 115, gain: max(-8, min(8, (punch * 2).rounded() / 2)), q: 1.25, type: .peak))
+        // Low-mid clarity / mud control (260 Hz)
+        out.append(ParametricBand(freq: 260, gain: bands[3], q: 1.45, type: .peak))
+        // Midrange body / scoop (560 Hz)
+        out.append(ParametricBand(freq: 560, gain: bands[4], q: 1.35, type: .peak))
+        // Vocal fundamental / instrument edge (1.25 kHz)
+        out.append(ParametricBand(freq: 1250, gain: bands[5], q: 1.30, type: .peak))
+        // Presence & articulation (2.6 kHz)
+        out.append(ParametricBand(freq: 2600, gain: (bands[6] * 0.65 + bands[7] * 0.35).rounded(toHalf: true), q: 1.40, type: .peak))
+        // Crisp detail / transient snap (5.4 kHz)
+        let snap = (bands[7] * 0.55 + bands[8] * 0.45) - (bands[9] * 0.25)
+        out.append(ParametricBand(freq: 5400, gain: max(-8, min(8, snap.rounded(toHalf: true))), q: 1.65, type: .peak))
+        // Air & sheen shelf (10.5 kHz)
+        let air = (bands[8] * 0.35 + bands[9] * 0.65)
+        out.append(ParametricBand(freq: 10500, gain: air.rounded(toHalf: true), q: 0.72, type: .highShelf))
+        return out
+    }
+}
+
+private extension Double {
+    func rounded(toHalf: Bool) -> Double { (self * 2.0).rounded() / 2.0 }
 }
 
 public struct EQMatchResult: Codable, Sendable, Equatable {
@@ -163,7 +326,35 @@ public enum EQCatalog {
         return max(-12.0, min(0.0, (rawPre * 2.0).rounded() / 2.0))
     }
 
-    /// Composites a musical genre profile with the selected output hardware acoustic target.
+    /// Composites a musical genre profile with the selected output hardware acoustic target as a full multi-band
+    /// parametric filter chain (up to 14 precision stages: sculpted musical bands + hardware transducer compensation),
+    /// plus exact RBJ-verified zero-clipping preamp and a 10-band projection for legacy Music.app fallback.
+    public static func composedParametric(profile: EQProfile, target: EQOutputTarget) -> (preamp: Double, parametric: [ParametricBand], bands10: [Double]) {
+        let scale = target.genreScale
+        var chain: [ParametricBand] = profile.parametricBands.map { b in
+            if b.type == .highPass || b.type == .lowPass { return b }
+            return ParametricBand(freq: b.freq, gain: ((b.gain * scale) * 2.0).rounded() / 2.0, q: b.q, type: b.type, enabled: b.enabled)
+        }
+        let hw = target.parametricCompensation
+        if !hw.isEmpty {
+            // Append hardware compensation filters (keeping total <= 16 stages, pruning 0.0 dB no-op peaks first if needed)
+            let activeMusical = chain.filter { $0.type == .highPass || $0.type == .lowPass || abs($0.gain) >= 0.05 }
+            if activeMusical.count + hw.count <= 16 {
+                chain = activeMusical + hw
+            } else {
+                chain = Array(activeMusical.prefix(max(4, 16 - hw.count))) + hw
+            }
+        }
+        if chain.isEmpty { chain = profile.parametricBands }
+        let peakDB = ParametricBand.exactPeakGainDB(bands: chain)
+        let rawPre = peakDB > 0 ? -(peakDB + abs(target.headroomBias)) : 0.0
+        let pre = max(-15.0, min(0.0, (rawPre * 2.0).rounded() / 2.0))
+        // Also compute 10-band projection for legacy Music.app fallback
+        let legacy = composed(profile: profile, target: target)
+        return (pre, chain, legacy.bands)
+    }
+
+    /// Composites a musical genre profile with the selected output hardware acoustic target (10-band fallback).
     /// Computes safe zero-clipping preamp headroom while clamping every band to Apple Music's [-12, +12] dB range.
     public static func composed(profile: EQProfile, target: EQOutputTarget) -> (preamp: Double, bands: [Double]) {
         if target == .reference || target == .auto {

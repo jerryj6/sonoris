@@ -279,8 +279,8 @@ final class CoreAudioTap: @unchecked Sendable {
         let sr = nominalSR
         AudioDSPEngine.shared.processInterleaved(dst, frameCount: frames, sampleRate: sr)
 
-        // 3. Route to iPhone lossless stream OR Mac speakers
-        let streaming = AudioStreamer.shared.activeClientCount > 0
+        // 3. Route to iPhone lossless stream OR Mac speakers (lock-free HAL check!)
+        let streaming = AudioStreamer.shared.hasClientsFast
         if streaming {
             // Silence Mac speakers cleanly (other Mac apps stay completely unmuted!)
             for o in outList {

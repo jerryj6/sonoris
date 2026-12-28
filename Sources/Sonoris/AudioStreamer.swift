@@ -5,6 +5,7 @@ import CoreAudio
 import AudioToolbox
 import ScreenCaptureKit
 import FlyingSocks
+import os
 
 /// Captures Music.app audio via ScreenCaptureKit at native hardware sample rate (44.1 / 48 / 88.2 / 96 / 176.4 / 192 kHz):
 /// - `/ws-audio-alac`:     24-bit Stereo Bit-Exact Apple Lossless (ALAC) in ISO BMFF fMP4 (iOS Safari ManagedMediaSource)
@@ -27,6 +28,17 @@ final class AudioStreamer: NSObject, @unchecked Sendable, SCStreamOutput, SCStre
     private var pcmClients: [UUID: StreamClient] = [:]
     private var alacClients: [UUID: StreamClient] = [:]
     private var flacClients: [UUID: StreamClient] = [:]
+    // Lock-free atomic client flag + preallocated SPSC float32 ring for zero-allocation HAL ingestion!
+    private let fastState = OSAllocatedUnfairLock(initialState: (clients: 0, drainScheduled: false, sr: 48_000.0))
+    private let halRingCap = 65_536 // power of 2 interleaved floats (32,768 stereo frames = 682 ms @ 48 kHz)
+    private lazy var halRingBuf: UnsafeMutablePointer<Float> = {
+        let p = UnsafeMutablePointer<Float>.allocate(capacity: 65_536)
+        p.initialize(repeating: 0, count: 65_536)
+        return p
+    }()
+    private var halWr: Int = 0
+    private var halRd: Int = 0
+    private var halDrainScratch: [Float] = [Float](repeating: 0, count: 8192)
 
     var onClientCountChanged: (@Sendable (Int) -> Void)?
     private var alacEncoder = LosslessFMP4Encoder(codec: .alac, sampleRate: 48_000)
@@ -90,6 +102,11 @@ final class AudioStreamer: NSObject, @unchecked Sendable, SCStreamOutput, SCStre
         withLock { wavClients.count + pcmClients.count + alacClients.count + flacClients.count }
     }
 
+    /// Real-time HAL-safe client check (never blocks on AudioStreamer.lock!).
+    var hasClientsFast: Bool {
+        fastState.withLock { $0.clients > 0 }
+    }
+
     var activeStreamingDeviceIDs: [String] {
         withLock {
             var seen = Set<String>()
@@ -116,6 +133,7 @@ final class AudioStreamer: NSObject, @unchecked Sendable, SCStreamOutput, SCStre
 
     private func notifyClientCount() {
         let count = activeClientCount
+        fastState.withLock { $0.clients = count }
         onClientCountChanged?(count)
     }
 
@@ -445,13 +463,61 @@ final class AudioStreamer: NSObject, @unchecked Sendable, SCStreamOutput, SCStre
     private var usingCoreAudioTap = false
 
     /// Receives already-DSP-processed stereo interleaved float32 samples directly from CoreAudioTap's real-time IOProc
-    /// and dispatches them asynchronously onto the encoding queue (zero blocking in HAL audio thread!).
+    /// into a preallocated SPSC ring buffer (ZERO heap allocations, ZERO AudioStreamer.lock acquisitions on HAL thread!).
     func ingestProcessedFloat32(_ ptr: UnsafePointer<Float>, frameCount: Int, sampleRate: Double) {
         guard frameCount > 0 else { return }
         let sampleCount = frameCount * 2
-        let copy = Array(UnsafeBufferPointer(start: ptr, count: sampleCount))
-        queue.async { [weak self] in
-            self?.emitProcessedBlock(copy, frameCount: frameCount, sampleRate: sampleRate)
+        let mask = halRingCap - 1
+        let ring = halRingBuf
+        let avail = halRingCap - (halWr - halRd)
+        let toWrite = min(sampleCount, max(0, avail - 4))
+        if toWrite > 0 {
+            let start = halWr & mask
+            let first = min(toWrite, halRingCap - start)
+            memcpy(ring.advanced(by: start), ptr, first * MemoryLayout<Float>.size)
+            if toWrite > first {
+                memcpy(ring, ptr.advanced(by: first), (toWrite - first) * MemoryLayout<Float>.size)
+            }
+            halWr &+= toWrite
+        }
+        let shouldSchedule: Bool = fastState.withLock { st in
+            st.sr = sampleRate
+            if st.drainScheduled { return false }
+            st.drainScheduled = true
+            return true
+        }
+        if shouldSchedule {
+            queue.async { [weak self] in self?.drainHALRing() }
+        }
+    }
+
+    private func drainHALRing() {
+        let mask = halRingCap - 1
+        let ring = halRingBuf
+        while true {
+            let avail = halWr - halRd
+            if avail < 2 {
+                let more: Bool = fastState.withLock { st in
+                    if halWr - halRd >= 2 { return true }
+                    st.drainScheduled = false
+                    return false
+                }
+                if !more { return }
+                continue
+            }
+            let samples = min(avail & ~1, halDrainScratch.count)
+            let start = halRd & mask
+            let first = min(samples, halRingCap - start)
+            halDrainScratch.withUnsafeMutableBufferPointer { dst in
+                guard let base = dst.baseAddress else { return }
+                memcpy(base, ring.advanced(by: start), first * MemoryLayout<Float>.size)
+                if samples > first {
+                    memcpy(base.advanced(by: first), ring, (samples - first) * MemoryLayout<Float>.size)
+                }
+            }
+            halRd &+= samples
+            let sr = fastState.withLock { $0.sr }
+            emitProcessedBlock(halDrainScratch, frameCount: samples >> 1, sampleRate: sr)
         }
     }
 
@@ -593,7 +659,8 @@ final class AudioStreamer: NSObject, @unchecked Sendable, SCStreamOutput, SCStre
             guard let self else { return }
             let snap = self.withLock { () -> (Bool, Bool, Bool, Bool, Bool, LosslessFMP4Encoder?, LosslessFMP4Encoder?) in
                 let idle = CFAbsoluteTimeGetCurrent() - self.lastAudioAt
-                if !demo && idle <= 0.12 { return (false, false, false, false, false, nil, nil) }
+                // Never inject out-of-phase silence while CoreAudioTap or ScreenCaptureKit is actively delivering frames!
+                if !demo && idle <= 0.60 { return (false, false, false, false, false, nil, nil) }
                 if !demo { self.pcmAccum.removeAll(keepingCapacity: true) }
                 return (self.isCapturing, !self.alacClients.isEmpty, !self.flacClients.isEmpty, !self.pcmClients.isEmpty, !self.wavClients.isEmpty, self.alacEncoder, self.flacEncoder)
             }

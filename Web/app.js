@@ -137,98 +137,6 @@ const LiquidGL = (() => {
           b=overC(vec4(col,cv*ga),b);}
         gl_FragColor=vec4(clamp(b.rgb,0.,1.)*clamp(b.a,0.,1.),clamp(b.a,0.,1.));}`,
 
-    eqdeck: COMMON + `uniform vec2 size;uniform float xs[10],vals[10],press[10],vel[10];uniform float dark;uniform vec3 accent;
-      const float HALF_R=59.5;
-      vec4 scGrid(vec2 q){
-        float g0=1.-smoothstep(.35,1.0,abs(q.y));
-        float g6=1.-smoothstep(.3,1.0,min(abs(q.y-HALF_R*.5),abs(q.y+HALF_R*.5)));
-        float ga=max(g0*mix(.13,.16,dark),g6*mix(.055,.075,dark));
-        return ga>0.?vec4(mix(vec3(.12),vec3(.92),dark),ga):vec4(0.);}
-      vec4 scOne(vec2 q,float cx,float v){
-        vec4 c=scGrid(q);
-        float dx=q.x-cx;
-        if(abs(dx)>5.5)return c;
-        float rd=length(vec2(dx,max(abs(q.y)-HALF_R,0.)));
-        float tr=1.-smoothstep(1.85,2.75,rd);
-        if(tr<=0.)return c;
-        float py=(v-.5)*HALF_R*2.;
-        float lo=min(py,0.),hi=max(py,0.);
-        float segD=length(vec2(dx,max(lo-q.y,max(q.y-hi,0.))));
-        float fm=(1.-smoothstep(1.9,2.85,segD))*smoothstep(lo-1.,lo,q.y)*(1.-smoothstep(hi,hi+1.,q.y));
-        vec3 railC=mix(vec3(.65,.65,.70),vec3(.29,.30,.34),dark);
-        return overC(vec4(mix(railC,accent,fm),tr*mix(mix(.64,.60,dark),.98,fm)),c);}
-      vec4 sc(vec2 q){
-        vec4 c=scGrid(q);
-        vec3 railC=mix(vec3(.65,.65,.70),vec3(.29,.30,.34),dark);
-        for(int i=0;i<10;i++){
-          float dx=q.x-xs[i];
-          if(abs(dx)>5.5)continue;
-          float rd=length(vec2(dx,max(abs(q.y)-HALF_R,0.)));
-          float tr=1.-smoothstep(1.85,2.75,rd);
-          if(tr<=0.)continue;
-          float py=(vals[i]-.5)*HALF_R*2.;
-          float lo=min(py,0.),hi=max(py,0.);
-          float segD=length(vec2(dx,max(lo-q.y,max(q.y-hi,0.))));
-          float fm=(1.-smoothstep(1.9,2.85,segD))*smoothstep(lo-1.,lo,q.y)*(1.-smoothstep(hi,hi+1.,q.y));
-          c=overC(vec4(mix(railC,accent,fm),tr*mix(mix(.64,.60,dark),.98,fm)),c);}
-        return c;}
-      vec4 abOne(vec2 q,vec2 off,float cx,float v){
-        if(dot(off,off)<1e-6)return scOne(q,cx,v);
-        vec4 sum=vec4(0.);
-        for(int i=0;i<3;i++){float w=1.-float(i)*.33333334;vec4 t=scOne(q+w*off,cx,v);sum.r+=w*t.r*t.a;sum.g+=(1.-w)*t.g*t.a;sum.a+=t.a;}
-        for(int i=0;i<4;i++){float t0=float(i)*.33333334;vec4 t=scOne(q-t0*off,cx,v);sum.g+=(1.-t0)*t.g*t.a;sum.b+=t0*t.b*t.a;sum.a+=t.a;}
-        float a=sum.a*.14285715;vec3 rgb=clamp(sum.rgb*vec3(.5,.33333334,.5)/max(a,1e-4),0.,1.);return vec4(rgb,a);}
-      vec4 drawThumb(vec4 b,vec2 p,float cx,float v,float pr,float vl){
-        float py=(v-.5)*HALF_R*2.;
-        vec2 hs=mix(vec2(7.0,7.0),vec2(12.2,10.6),pr);
-        float st=min(abs(vl)*2.8,3.6)*pr;hs+=vec2(-st*.24,st);float rad=min(hs.x,hs.y);
-        vec2 l=p-vec2(cx,py);float d=rr(l,hs,rad);
-        if(d>20.)return b;
-        float shFade=1.-smoothstep(8.,18.,d);
-        float sh=exp(-max(rr(l-vec2(0.,-1.8),hs,rad),0.)*.34)*(1.-smoothstep(0.,1.,-d))*shFade;
-        b=overC(b,vec4(0.,0.,0.,sh*mix(mix(.09,.18,pr),mix(.24,.34,pr),dark)));
-        if(d<1.2){float ins=max(-d,0.);vec2 n=nrm(l,hs,rad);
-          vec3 col=vec3(1.);float ga=.99;float rim=1.-smoothstep(.2,1.3,ins);
-          if(pr>.01){
-            vec2 ln=l/max(hs,vec2(1.));float r2=clamp(dot(ln,ln),0.,1.2);
-            float dirSign=v>=.5?1.:-1.;
-            vec2 barrel=l*(.12+.18*r2)*pr;
-            vec2 menis=vec2(0.,(ln.x*ln.x-.38)*(4.2*dirSign-vl*2.4))*pr;
-            float inR=glassProf(ins,6.4,1./10.);float outR=glassProf(ins,-3.5,1./4.5);
-            vec2 off=n*glassProf(ins,4.6,1./9.5)*pr;
-            vec4 ri=abOne(p-n*inR*pr-barrel-menis,off,cx,v);
-            vec4 ro=scOne(p-n*outR*pr-menis*.45,cx,v);
-            vec4 ref=mix(ri,ro,smoothstep(3.2,0.,ins)*pr*.40);
-            ref.rgb=lumaBoost(ref.rgb,.28*pr);
-            vec3 gt=mix(vec3(.99,.995,1.),vec3(.88,.93,1.),dark);
-            vec3 glass=mix(gt,ref.rgb,ref.a);
-            float rs=ringSh(l,hs,rad,vec2(0.,-1.1),1.2,1.6)*pr;
-            glass=mix(glass,vec3(0.),rs*mix(.14,.28,dark));
-            float kf=kfLobe(ins,n,4.4,.18,.62,normalize(vec2(-.7,.7)))*pr;
-            glass=colorBias(glass,kf*.45)+vec3(rim*.18);
-            col=mix(vec3(1.),glass,pr*.97);
-            ga=mix(.99,clamp(mix(.14,.84,ref.a)+rim*.38+kf*.30+rs*.14,0.,1.),pr);
-          } else { col+=vec3(rim*mix(-.05,.04,dark)); }
-          float cv=1.-smoothstep(-.7,.7,d);
-          b=overC(vec4(col,cv*ga),b);}
-        return b;}
-      void main(){vec2 p=(uv-.5)*size;vec4 b=sc(p);
-        float bestX=xs[0],bestV=vals[0],bestP=press[0],bestVl=vel[0];
-        float bestDist=abs(p.x-xs[0]);
-        bool foundPress=false;
-        for(int i=0;i<10;i++){
-          float dx=abs(p.x-xs[i]);
-          if(press[i]>=.01&&dx<22.){
-            if(!foundPress||press[i]>bestP||(press[i]==bestP&&dx<bestDist)){
-              foundPress=true;bestDist=dx;bestX=xs[i];bestV=vals[i];bestP=press[i];bestVl=vel[i];
-            }
-          }else if(!foundPress&&dx<bestDist){
-            bestDist=dx;bestX=xs[i];bestV=vals[i];bestP=press[i];bestVl=vel[i];
-          }
-        }
-        if(bestDist<24.)b=drawThumb(b,p,bestX,bestV,bestP,bestVl);
-        gl_FragColor=vec4(clamp(b.rgb,0.,1.)*clamp(b.a,0.,1.),clamp(b.a,0.,1.));}`,
-
     switch: COMMON + `uniform vec2 size;uniform float val,press,dark,vel;uniform vec3 accent;
       vec4 sc(vec2 q){vec2 tb=vec2(30.,14.);float td=rr(q,tb,14.);float tm=1.-smoothstep(-.6,.6,td);
         if(tm<=0.)return vec4(0.);
@@ -701,65 +609,6 @@ function mountSlider(shell, input, opts = {}) {
   const reg = LiquidGL.register(w);
   if (reg) sliderWidgets.set(input, reg);
   return reg;
-}
-
-let eqDeckGL = null;
-function mountEQDeck(deckEl) {
-  const canvas = deckEl?.querySelector('#eqbands-gl'); if (!canvas) return null;
-  const inputs = [...deckEl.querySelectorAll('input[type=range]')];
-  if (inputs.length !== 10) return null;
-  const norm = sl => (+sl.value + 12) / 24;
-  const xs = new Float32Array(10), vals = new Float32Array(10), target = new Float32Array(10);
-  const vVel = new Float32Array(10), press = new Float32Array(10), pVel = new Float32Array(10);
-  const drag = new Uint8Array(10), velOut = new Float32Array(10);
-  inputs.forEach((sl, i) => { vals[i] = target[i] = norm(sl); });
-  const w = {
-    el: deckEl, canvas, prog: 'eqdeck', pad: [16, 0], fixedH: 164, width: 360, height: 164,
-    onResize() {
-      const dr = deckEl.getBoundingClientRect();
-      inputs.forEach((sl, i) => {
-        const b = sl.closest('.eq-band'), br = b.getBoundingClientRect();
-        xs[i] = (br.left - dr.left + br.width * 0.5) - dr.width * 0.5;
-      });
-    },
-    sync(i) {
-      if (i >= 0) target[i] = norm(inputs[i]);
-      else inputs.forEach((sl, k) => { target[k] = norm(sl); });
-      LiquidGL.kick(this);
-    },
-    draw(dt = 1 / 60) {
-      if (this.width < 20 || this.height < 20) return false;
-      let more = false;
-      for (let i = 0; i < 10; i++) {
-        const kV = drag[i] ? 640 : 340, dV = drag[i] ? 38 : 27;
-        const aV = (target[i] - vals[i]) * kV - vVel[i] * dV;
-        vVel[i] += aV * dt; vals[i] += vVel[i] * dt;
-        if (Math.abs(target[i] - vals[i]) < 0.0005 && Math.abs(vVel[i]) < 0.002) { vals[i] = target[i]; vVel[i] = 0; }
-        else more = true;
-        const tp = drag[i] ? 1 : 0;
-        const aP = (tp - press[i]) * 480 - pVel[i] * 28;
-        pVel[i] += aP * dt; press[i] += pVel[i] * dt;
-        if (Math.abs(tp - press[i]) < 0.001 && Math.abs(pVel[i]) < 0.003) { press[i] = tp; pVel[i] = 0; }
-        else more = true;
-        velOut[i] = Math.max(-1.5, Math.min(1.5, vVel[i] * 0.25));
-      }
-      LiquidGL.render(this.canvas, 'eqdeck', {
-        size: [this.width, this.height], xs, vals, press, vel: velOut, dark: isDark() ? 1 : 0, accent: accentNorm,
-      });
-      return more;
-    },
-  };
-  inputs.forEach((sl, i) => {
-    sl.addEventListener('pointerdown', () => { drag[i] = 1; sl.closest('.eq-band')?.classList.add('is-dragging'); LiquidGL.kick(w); });
-    sl.addEventListener('input', () => w.sync(i));
-  });
-  const end = () => {
-    let any = false;
-    for (let i = 0; i < 10; i++) if (drag[i]) { drag[i] = 0; inputs[i].closest('.eq-band')?.classList.remove('is-dragging'); any = true; }
-    if (any) LiquidGL.kick(w);
-  };
-  addEventListener('pointerup', end); addEventListener('pointercancel', end);
-  return (eqDeckGL = LiquidGL.register(w));
 }
 
 const switchWidgets = new Map();
@@ -1242,12 +1091,12 @@ function connect() {
       if (m.stream) streamMeta = m.stream;
       if (Array.isArray(m.airplay)) { lastAirPlayAt = Date.now(); renderAP(m.airplay); }
       if (m.eq) {
-        const cachedProfs = loadCachedEQProfiles(m.eqVer);
+        const cachedProfs = loadCachedEQProfiles('v42p');
         eqState = { ...m.eq, profiles: eqState?.profiles?.length ? eqState.profiles : (cachedProfs || []) };
         if (m.eqVer) eqState.eqVer = m.eqVer;
         if (!$('#view-eq').hidden) renderEQ();
       }
-      if (m.dj) { djState = m.dj; if (djOpen) renderDJ(); }
+      if (m.dj) { onDJStatePush(m.dj); }
       if (m.dacp) updateDACPUI(m.dacp);
       if (m.state) onState(m.state, true);
       if (m.lyrics) onLyricsPayload(m.lyrics);
@@ -1267,6 +1116,8 @@ function connect() {
       }
     }
     else if (m.t === 'state') { onState(m); saveBootSnapshot(); }
+    else if (m.t === 'dj' && m.dj) { onDJStatePush(m.dj); }
+    else if (m.t === 'djm') { onDJMeterFrame(m); }
     else if (m.t === 'lyrics' && m.lyrics) { onLyricsPayload(m.lyrics); }
     else if (m.t === 'library') { if (m.ver !== lib.ver) loadLibrary(false, m.ver); }
     else if (m.t === 'fav' && m.id) { applyFavLocal(m.id, !!m.fav, m.libVer || ''); }
@@ -1547,7 +1398,11 @@ function renderPlayer() {
       const sm = $('#npstreammute');
       if (sm) { sm.textContent = localMute ? 'Unmute' : 'Mute'; sm.classList.toggle('on', localMute); }
       const sb = $('#npstreambadge');
-      if (sb) sb.textContent = window.__sonorisStreamStats?.label || '24-bit Lossless';
+      if (sb) {
+        const lbl = window.__sonorisStreamStats?.label || '24-bit ALAC';
+        const srK = Math.round((streamMeta?.activeSampleRate || 48000) / 1000);
+        sb.textContent = `${lbl} · ${srK} kHz`;
+      }
     }
   }
   $('#npmute').innerHTML = IC.speaker(dispMute); $('#npmute').classList.toggle('muted', streamOn ? localMute : !!s.mute);
@@ -1706,6 +1561,19 @@ $('#npmute').onclick = () => {
 };
 $('#npstreammute')?.addEventListener('click', () => {
   localMute = !localMute; applyLocalStreamVol(); renderPlayer();
+});
+$('#npvolup')?.addEventListener('click', () => {
+  const cur = streamOn ? localVol : (S.s.vol || 0);
+  const next = Math.min(100, Math.round(cur + 5));
+  volLock = Date.now() + 900;
+  const sl = $('#npvol'); if (sl) { sl.value = next; setFill(sl); volGL?.sync(); }
+  if (streamOn) {
+    localVol = next; localMute = false;
+    try { localStorage.setItem('sonoris_local_vol', String(next)); } catch {}
+    applyLocalStreamVol(); renderPlayer();
+  } else {
+    S.s.vol = next; S.s.mute = false; renderPlayer(); control('volume', next);
+  }
 });
 $('#npmore').onclick = () => S.tr && openSheet({ dataset: { key: tkeyOf(S.tr) } });
 $('#npeqpill').onclick = () => switchTab('eq');
@@ -2719,7 +2587,7 @@ on($('#searchresults'), 'click', '.row[data-cat]', (e, r) => { if (e.target.clos
 const BANDS = ['32','64','125','250','500','1K','2K','4K','8K','16K'];
 const BAND_FREQS = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
 let eqT = 0, eqLock = 0, lastEQCatsSig = '', lastEQPresetsSig = '', selParamIdx = 0;
-const eqBusy = () => Date.now() < eqLock || [...dragging].some(el => el.id === 'eqpreamp' || !!el.closest?.('#eqbands') || !!el.closest?.('#eqparambox'));
+const eqBusy = () => Date.now() < eqLock || [...dragging].some(el => el.id === 'eqpreamp' || !!el.closest?.('#eqparambox'));
 const eqSend = (obj, force = false) => {
   if (obj.band || obj.preamp !== undefined || obj.parametric) {
     if (force || Date.now() - eqT > 28) { eqT = Date.now(); if (!wsCmd('eq', obj)) api('/api/eq', { method: 'POST', body: JSON.stringify(obj) }).catch(() => {}); }
@@ -2728,27 +2596,28 @@ const eqSend = (obj, force = false) => {
   if (wsCmd('eq', obj)) return;
   api('/api/eq', { method: 'POST', body: JSON.stringify(obj) }).then(d => { eqState = d; renderEQ(); }).catch(() => toast('EQ update failed'));
 };
-function loadCachedEQProfiles(ver = 'v42') {
+function loadCachedEQProfiles(ver = 'v42p') {
   try {
-    const c = JSON.parse(localStorage.getItem('sonoris_eq_profs_v1') || 'null');
+    const c = JSON.parse(localStorage.getItem('sonoris_eq_profs_v2') || 'null');
     if (c && c.ver === ver && Array.isArray(c.profiles) && c.profiles.length) return c.profiles;
   } catch {}
   return null;
 }
 async function loadEQ() {
   if (eqState?.profiles?.length) { renderEQ(); return; }
-  const cached = loadCachedEQProfiles(eqState?.eqVer || 'v42');
+  const cached = loadCachedEQProfiles('v42p');
   if (cached && eqState) { eqState.profiles = cached; renderEQ(); return; }
   try {
     const d = await api('/api/eq');
     eqState = d;
     if (Array.isArray(d.profiles) && d.profiles.length) {
-      try { localStorage.setItem('sonoris_eq_profs_v1', JSON.stringify({ ver: 'v42', profiles: d.profiles })); } catch {}
+      try { localStorage.setItem('sonoris_eq_profs_v2', JSON.stringify({ ver: 'v42p', profiles: d.profiles })); } catch {}
     }
     renderEQ();
   } catch {}
 }
 const fmtFreq = f => f >= 1000 ? `${(f / 1000).toFixed(f >= 10000 ? 0 : 1)}k` : `${Math.round(f)}`;
+const fmtFreqLong = f => f >= 1000 ? `${(f / 1000).toFixed(f >= 10000 ? 1 : 2)} kHz` : `${Math.round(f)} Hz`;
 const freqToSlider = f => Math.round(Math.max(0, Math.min(1000, (Math.log(Math.max(20, Math.min(20000, f)) / 20) / Math.log(1000)) * 1000)));
 const sliderToFreq = v => Math.round(20 * Math.pow(1000, Math.max(0, Math.min(1000, +v || 0)) / 1000));
 function ensureParametricBands() {
@@ -2791,64 +2660,161 @@ function biquadMagDB(band, f, sr = 48000) {
   const mag2 = (nr * nr + ni * ni) / Math.max(1e-12, dr * dr + di * di);
   return 10 * Math.log10(Math.max(1e-6, mag2));
 }
-let eqGraphRO = null;
-function renderEQGraph(bands) {
-  const svg = $('#eqgraph'); if (!svg) return;
-  if (!eqGraphRO && window.ResizeObserver) {
-    eqGraphRO = new ResizeObserver(() => { if (eqState) renderEQGraph(eqState.bands); });
-    eqGraphRO.observe(svg);
+let eqCanvasRO = null, eqNodePts = [], eqDragIdx = -1;
+const EQ_PAD = { l: 34, r: 12, t: 18, b: 24 };
+function eqPlotMetrics(W, H) {
+  const plotW = Math.max(40, W - EQ_PAD.l - EQ_PAD.r);
+  const plotH = Math.max(40, H - EQ_PAD.t - EQ_PAD.b);
+  const xOfF = f => EQ_PAD.l + (Math.log(Math.max(20, Math.min(20000, f)) / 20) / Math.log(1000)) * plotW;
+  const yOfDB = db => EQ_PAD.t + ((15 - Math.max(-15, Math.min(15, db))) / 30) * plotH;
+  const fOfX = x => Math.round(20 * Math.pow(1000, Math.max(0, Math.min(1, (x - EQ_PAD.l) / plotW))));
+  const dbOfY = y => Math.round((15 - Math.max(0, Math.min(1, (y - EQ_PAD.t) / plotH)) * 30) * 2) / 2;
+  return { plotW, plotH, midY: yOfDB(0), xOfF, yOfDB, fOfX, dbOfY };
+}
+function renderEQCanvas() {
+  const cv = $('#eqcanvas'); if (!cv || !eqState) return;
+  if (!eqCanvasRO && window.ResizeObserver) {
+    eqCanvasRO = new ResizeObserver(() => { if (eqState && !$('#view-eq').hidden) renderEQCanvas(); });
+    eqCanvasRO.observe(cv.parentElement || cv);
   }
-  const rect = svg.getBoundingClientRect();
-  const W = Math.max(320, Math.round(rect.width || svg.clientWidth || 360));
-  const H = Math.max(100, Math.round(rect.height || svg.clientHeight || (W > 500 ? 132 : 104)));
-  const wide = W > 500, py = wide ? 20 : 16, botPad = wide ? 24 : 22;
-  const plotL = wide ? 38 : 30, plotR = W - (wide ? 12 : 8), plotW = plotR - plotL;
-  const usable = H - py - botPad, mid = py + usable / 2;
-  const isParam = eqState?.eqMode === 'parametric';
-  const rangeDB = isParam ? 15 : 12;
-  const yOf = db => py + ((rangeDB - Math.max(-rangeDB, Math.min(rangeDB, db))) / (rangeDB * 2)) * usable;
-  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
-  const gridVals = isParam ? [9, 0, -9] : [6, 0, -6];
-  const grid = gridVals.map(g => `<line x1="${plotL}" y1="${yOf(g).toFixed(1)}" x2="${plotR}" y2="${yOf(g).toFixed(1)}" stroke="currentColor" stroke-opacity="${g === 0 ? '.18' : '.08'}" ${g === 0 ? 'stroke-dasharray="3 4"' : ''}/>`).join('');
-  const labSz = wide ? 10.5 : 9.5, fSz = wide ? 10.5 : 9.2;
-  const mono = 'ui-monospace,&quot;SF Mono&quot;,Menlo,monospace';
-  const labs = [[`+${rangeDB}`, yOf(rangeDB) + 3], ['0', mid + 3], [`-${rangeDB}`, yOf(-rangeDB) + 2]].map(([t, y]) => `<text x="${plotL - 5}" y="${y.toFixed(1)}" text-anchor="end" font-family="${mono}" font-size="${labSz}" fill="currentColor" opacity=".74">${t}</text>`).join('');
+  const rect = cv.getBoundingClientRect();
+  const W = Math.max(280, Math.round(rect.width || cv.clientWidth || 340));
+  const H = Math.max(160, Math.round(rect.height || cv.clientHeight || 204));
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) {
+    cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+  }
+  const c = cv.getContext('2d');
+  c.setTransform(dpr, 0, 0, dpr, 0, 0);
+  c.clearRect(0, 0, W, H);
 
-  if (isParam) {
-    const pb = ensureParametricBands();
-    const xOfF = f => plotL + (Math.log(Math.max(20, Math.min(20000, f)) / 20) / Math.log(1000)) * plotW;
-    const N = 96;
-    let d = '';
+  const dark = isDark();
+  const acc = normHex(accentPref) || '#e83b4a';
+  const [ar, ag, ab] = accentNorm.map(v => Math.round(v * 255));
+  const m = eqPlotMetrics(W, H);
+  const pb = ensureParametricBands();
+  const mono = '600 9.5px ui-monospace, "SF Mono", Menlo, monospace';
+
+  // Vertical log-frequency grid
+  const fTicks = [30, 100, 300, 1000, 3000, 10000];
+  c.font = mono;
+  c.textAlign = 'center';
+  for (const f of fTicks) {
+    const x = Math.round(m.xOfF(f)) + 0.5;
+    c.strokeStyle = dark ? 'rgba(255,255,255,0.06)' : 'rgba(17,17,20,0.06)';
+    c.lineWidth = 1;
+    c.beginPath(); c.moveTo(x, EQ_PAD.t); c.lineTo(x, H - EQ_PAD.b); c.stroke();
+    c.fillStyle = dark ? 'rgba(245,245,247,0.48)' : 'rgba(17,17,20,0.48)';
+    c.fillText(fmtFreq(f), x, H - 7);
+  }
+
+  // Horizontal dB grid (+15, +9, 0, -9, -15)
+  c.textAlign = 'right';
+  for (const db of [15, 9, 0, -9, -15]) {
+    const y = Math.round(m.yOfDB(db)) + 0.5;
+    c.strokeStyle = db === 0
+      ? (dark ? 'rgba(255,255,255,0.20)' : 'rgba(17,17,20,0.18)')
+      : (dark ? 'rgba(255,255,255,0.065)' : 'rgba(17,17,20,0.065)');
+    c.lineWidth = 1;
+    c.setLineDash(db === 0 ? [3, 4] : []);
+    c.beginPath(); c.moveTo(EQ_PAD.l, y); c.lineTo(W - EQ_PAD.r, y); c.stroke();
+    c.setLineDash([]);
+    if (db === 15 || db === 0 || db === -15) {
+      c.fillStyle = dark ? 'rgba(245,245,247,0.52)' : 'rgba(17,17,20,0.52)';
+      c.fillText(db > 0 ? `+${db}` : String(db), EQ_PAD.l - 6, y + 3);
+    }
+  }
+
+  // Selected individual band bell preview (subtle dashed curve)
+  const N = 140;
+  const selBand = pb[selParamIdx];
+  if (selBand && selBand.enabled !== false) {
+    c.save();
+    c.beginPath();
+    c.rect(EQ_PAD.l, EQ_PAD.t, m.plotW, m.plotH);
+    c.clip();
+    c.beginPath();
     for (let i = 0; i <= N; i++) {
       const f = 20 * Math.pow(1000, i / N);
-      let db = 0;
-      for (let j = 0; j < pb.length; j++) db += biquadMagDB(pb[j], f);
-      const x = plotL + (i / N) * plotW, y = yOf(db);
-      d += (i === 0 ? `M${x.toFixed(1)} ${y.toFixed(1)}` : ` L${x.toFixed(1)} ${y.toFixed(1)}`);
+      const x = EQ_PAD.l + (i / N) * m.plotW;
+      const y = m.yOfDB(biquadMagDB(selBand, f));
+      if (i === 0) c.moveTo(x, y); else c.lineTo(x, y);
     }
-    const ticks = [30, 100, 300, 1000, 3000, 10000];
-    const flabs = ticks.map(f => `<text x="${xOfF(f).toFixed(1)}" y="${H - (wide ? 6 : 5)}" text-anchor="middle" font-family="${mono}" font-size="${fSz}" fill="currentColor" opacity=".74">${fmtFreq(f)}</text>`).join('');
-    const dots = pb.map((b, i) => {
-      const x = xOfF(b.freq), y = yOf(b.type === 'highPass' || b.type === 'lowPass' ? 0 : b.gain);
-      const sel = i === selParamIdx;
-      const op = b.enabled === false ? '.35' : '1';
-      return `<circle data-pbi="${i}" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${sel ? (wide ? 6.5 : 5.8) : (wide ? 4.4 : 3.8)}" fill="${sel ? 'var(--accent)' : 'var(--surface)'}" stroke="var(--accent)" stroke-width="${sel ? 2.2 : 1.8}" opacity="${op}" style="cursor:pointer"/>`;
-    }).join('');
-    svg.innerHTML = `<defs><linearGradient id="eqa" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="var(--accent)" stop-opacity=".22"/><stop offset="50%" stop-color="var(--accent)" stop-opacity=".02"/><stop offset="100%" stop-color="var(--accent)" stop-opacity=".18"/></linearGradient></defs>${grid}${labs}${flabs}<path d="${d} L${plotR.toFixed(1)} ${mid.toFixed(1)} L${plotL.toFixed(1)} ${mid.toFixed(1)}Z" fill="url(#eqa)"/><path d="${d}" fill="none" stroke="var(--accent)" stroke-width="${wide ? 2.4 : 2.2}" stroke-linecap="round"/>${dots}`;
-    return;
+    c.strokeStyle = `rgba(${ar},${ag},${ab},0.42)`;
+    c.lineWidth = 1.4;
+    c.setLineDash([4, 3]);
+    c.stroke();
+    c.setLineDash([]);
+    c.restore();
   }
 
-  if (!bands?.length) return;
-  const pts = bands.map((v, i) => [plotL + ((i + 0.5) / 10) * plotW, yOf(Math.max(-12, Math.min(12, +v || 0)))]);
-  let d = `M${pts[0][0].toFixed(1)} ${pts[0][1].toFixed(1)}`;
-  for (let i = 0; i < 9; i++) {
-    const p0 = pts[Math.max(0, i - 1)], p1 = pts[i], p2 = pts[i + 1], p3 = Math.min(9, i + 2);
-    const p3v = pts[p3];
-    d += ` C${(p1[0] + (p2[0] - p0[0]) / 6).toFixed(1)} ${Math.max(6, Math.min(H - botPad + 2, p1[1] + (p2[1] - p0[1]) / 6)).toFixed(1)},${(p2[0] - (p3v[0] - p1[0]) / 6).toFixed(1)} ${Math.max(6, Math.min(H - botPad + 2, p2[1] - (p3v[1] - p1[1]) / 6)).toFixed(1)},${p2[0].toFixed(1)} ${p2[1].toFixed(1)}`;
+  // Total cascaded parametric curve + translucent fill
+  c.save();
+  c.beginPath();
+  c.rect(EQ_PAD.l, EQ_PAD.t, m.plotW, m.plotH);
+  c.clip();
+  c.beginPath();
+  for (let i = 0; i <= N; i++) {
+    const f = 20 * Math.pow(1000, i / N);
+    let db = 0;
+    for (let j = 0; j < pb.length; j++) db += biquadMagDB(pb[j], f);
+    const x = EQ_PAD.l + (i / N) * m.plotW;
+    const y = m.yOfDB(db);
+    if (i === 0) c.moveTo(x, y); else c.lineTo(x, y);
   }
-  const rDot = wide ? 4 : 3.2;
-  const flabs = BANDS.map((b, i) => `<text x="${pts[i][0].toFixed(1)}" y="${H - (wide ? 6 : 5)}" text-anchor="middle" font-family="${mono}" font-size="${fSz}" fill="currentColor" opacity=".74">${b}</text>`).join('');
-  svg.innerHTML = `<defs><linearGradient id="eqa" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="var(--accent)" stop-opacity=".22"/><stop offset="50%" stop-color="var(--accent)" stop-opacity=".02"/><stop offset="100%" stop-color="var(--accent)" stop-opacity=".18"/></linearGradient></defs>${grid}${labs}${flabs}<path d="${d} L${pts[9][0].toFixed(1)} ${mid.toFixed(1)} L${pts[0][0].toFixed(1)} ${mid.toFixed(1)}Z" fill="url(#eqa)"/><path d="${d}" fill="none" stroke="var(--accent)" stroke-width="${wide ? 2.4 : 2.2}" stroke-linecap="round"/>${pts.map(([x, y]) => `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${rDot}" fill="var(--accent)" stroke="var(--surface)" stroke-width="1.6"/>`).join('')}`;
+  const grad = c.createLinearGradient(0, EQ_PAD.t, 0, H - EQ_PAD.b);
+  grad.addColorStop(0, `rgba(${ar},${ag},${ab},0.28)`);
+  grad.addColorStop(0.5, `rgba(${ar},${ag},${ab},0.03)`);
+  grad.addColorStop(1, `rgba(${ar},${ag},${ab},0.20)`);
+  c.strokeStyle = acc;
+  c.lineWidth = 2.4;
+  c.lineJoin = 'round';
+  c.lineCap = 'round';
+  c.stroke();
+  c.lineTo(W - EQ_PAD.r, m.midY);
+  c.lineTo(EQ_PAD.l, m.midY);
+  c.closePath();
+  c.fillStyle = grad;
+  c.fill();
+  c.restore();
+
+  // Interactive numbered band handles
+  eqNodePts = pb.map((b, i) => ({
+    i,
+    x: m.xOfF(b.freq),
+    y: m.yOfDB((b.type === 'highPass' || b.type === 'lowPass') ? 0 : b.gain),
+  }));
+  // Draw unselected first, selected on top
+  for (let pass = 0; pass < 2; pass++) {
+    for (const pt of eqNodePts) {
+      const sel = pt.i === selParamIdx;
+      if ((pass === 0 && sel) || (pass === 1 && !sel)) continue;
+      const b = pb[pt.i];
+      const bypassed = b.enabled === false;
+      c.save();
+      c.globalAlpha = bypassed ? 0.36 : 1;
+      if (sel) {
+        c.beginPath();
+        c.arc(pt.x, pt.y, eqDragIdx === pt.i ? 15 : 12.5, 0, Math.PI * 2);
+        c.fillStyle = `rgba(${ar},${ag},${ab},0.22)`;
+        c.fill();
+      }
+      const r = sel ? 8.5 : 6.2;
+      c.beginPath();
+      c.arc(pt.x, pt.y, r, 0, Math.PI * 2);
+      c.fillStyle = sel ? acc : (dark ? '#1c1d22' : '#ffffff');
+      c.fill();
+      c.strokeStyle = sel ? (dark ? '#ffffff' : '#ffffff') : acc;
+      c.lineWidth = sel ? 2 : 1.75;
+      c.stroke();
+      c.fillStyle = sel ? '#ffffff' : (dark ? '#f5f5f7' : '#111114');
+      c.font = sel ? '700 9.5px -apple-system, sans-serif' : '700 8px -apple-system, sans-serif';
+      c.textAlign = 'center';
+      c.textBaseline = 'middle';
+      c.fillText(String(pt.i + 1), pt.x, pt.y + 0.5);
+      c.restore();
+    }
+  }
 }
 const fmtDB = v => { const n = +v || 0; const s = (Math.abs(n) >= 10 && window.innerWidth < 385 && Number.isInteger(n)) ? String(n) : n.toFixed(1); return `${n > 0 ? '+' : ''}${s}`; };
 function renderParametricUI() {
@@ -2856,7 +2822,9 @@ function renderParametricUI() {
   if (selParamIdx >= pb.length) selParamIdx = Math.max(0, pb.length - 1);
   const pills = $('#eqparampills');
   if (pills) {
-    pills.innerHTML = pb.map((b, i) => `<button type="button" class="eq-pb-pill ${i === selParamIdx ? 'on' : ''} ${b.enabled === false ? 'bypassed' : ''}" data-pbi="${i}">B${i + 1} · ${fmtFreq(b.freq)}</button>`).join('');
+    const bandHTML = pb.map((b, i) => `<button type="button" class="eq-pb-pill ${i === selParamIdx ? 'on' : ''} ${b.enabled === false ? 'bypassed' : ''}" data-pbi="${i}">B${i + 1} · ${fmtFreq(b.freq)}</button>`).join('');
+    const addHTML = pb.length < 16 ? '<button type="button" class="eq-pb-pill add-pill" id="eqpadd" aria-label="Add band">+ Band</button>' : '';
+    pills.innerHTML = bandHTML + addHTML;
   }
   const cur = pb[selParamIdx];
   if (!cur) return;
@@ -2865,13 +2833,12 @@ function renderParametricUI() {
   if (fSl && !held(fSl)) { fSl.value = freqToSlider(cur.freq); setFill(fSl); }
   if (gSl && !held(gSl)) { gSl.value = cur.gain; setFill(gSl); }
   if (qSl && !held(qSl)) { qSl.value = cur.q; setFill(qSl); }
-  if ($('#eqpfreqv')) $('#eqpfreqv').textContent = cur.freq >= 1000 ? `${(cur.freq / 1000).toFixed(2)} kHz` : `${Math.round(cur.freq)} Hz`;
+  if ($('#eqpfreqv')) $('#eqpfreqv').textContent = fmtFreqLong(cur.freq);
   if ($('#eqpgainv')) $('#eqpgainv').textContent = `${fmtDB(cur.gain)} dB`;
   if ($('#eqpqv')) $('#eqpqv').textContent = Number(cur.q || 1.41).toFixed(1);
   const gRow = gSl?.closest('.eq-param-row');
   if (gRow) gRow.style.opacity = (cur.type === 'highPass' || cur.type === 'lowPass') ? '.4' : '';
-  const tog = $('#eqptoggle'); if (tog) { tog.textContent = cur.enabled === false ? 'Bypassed' : 'Enabled'; tog.classList.toggle('tinted', cur.enabled !== false); }
-  if ($('#eqpadd')) $('#eqpadd').disabled = pb.length >= 16;
+  const tog = $('#eqptoggle'); if (tog) { tog.textContent = cur.enabled === false ? 'Off' : 'On'; tog.classList.toggle('on', cur.enabled !== false); }
   if ($('#eqprem')) $('#eqprem').disabled = pb.length <= 1;
 }
 function commitParametric(force = false) {
@@ -2882,12 +2849,11 @@ function commitParametric(force = false) {
   eqState.preset = 'custom';
   eqState.profileName = 'Parametric';
   renderParametricUI();
-  renderEQGraph(eqState.bands);
+  renderEQCanvas();
   eqSend({ eqMode: 'parametric', parametric: eqState.parametric }, force);
 }
 function renderEQ() {
   if (!eqState) return;
-  const isParam = eqState.eqMode === 'parametric';
   $('#view-eq').classList.toggle('eq-off', !eqState.enabled);
   $('#eqon').checked = !!eqState.enabled; $('#autoeqon').checked = !!eqState.autoEQ;
   switchWidgets.get($('#eqon'))?.sync(); switchWidgets.get($('#autoeqon'))?.sync();
@@ -2895,12 +2861,12 @@ function renderEQ() {
   $('#autoeqreason').textContent = !eqState.autoEQ ? 'Off — using manual EQ' : (isCustomOrOverride ? 'Manual override for this song' : (eqState.autoReason || 'Matches profiles to each song’s genre'));
   const profs = eqState.profiles || [], ap = profs.find(p => p.id === eqState.preset);
   const filtered = eqCatFilter === 'All' ? profs : profs.filter(p => p.category === eqCatFilter);
-  $('#eqactivebadge').textContent = isParam && eqState.preset === 'custom' ? 'Parametric EQ' : (ap?.name || eqState.profileName || 'Custom');
-  const baseDesc = isParam && eqState.preset === 'custom' ? `${ensureParametricBands().length}-band parametric filter` : (ap?.description || 'Custom 10-band curve');
-  $('#eqactivedesc').textContent = eqState.dspEngine === 'native' ? `${baseDesc} · Studio DSP` : baseDesc;
+  $('#eqactivebadge').textContent = eqState.preset === 'custom' ? 'Parametric' : (ap?.name || eqState.profileName || 'Parametric');
+  const dspTag = $('#eqdsptag');
+  if (dspTag) dspTag.textContent = `${ensureParametricBands().length} bands · ${eqState.dspEngine === 'native' ? 'Studio DSP' : 'Music EQ'}`;
   const tgt = eqState.outputTarget || 'auto', resolved = eqState.resolvedTarget || 'airpods';
   const devTgt = eqState.deviceTargets?.[DEVICE_ID] || 'airpods';
-  const tgtLabels = { airpods: 'AirPods hi-fi', speaker: 'Speaker bass-balanced', iphone: 'iPhone max loudness', reference: 'Reference flat' };
+  const tgtLabels = { airpods: 'AirPods hi-fi', speaker: 'Speaker acoustic', iphone: 'iPhone loudness', reference: 'Reference flat' };
   const tn = $('#eqtargetnote');
   if (tn) tn.textContent = tgt === 'auto' ? `Auto · ${tgtLabels[resolved] || 'AirPods hi-fi'}` : (tgtLabels[tgt] || tgt);
   const devRow = $('#eqdevtargetrow');
@@ -2909,9 +2875,6 @@ function renderEQ() {
     devRow.querySelectorAll('button[data-dt]').forEach(b => b.classList.toggle('on', b.dataset.dt === devTgt));
   }
   syncSeg($('#eqtargetseg'), tgt, 'target');
-  syncSeg($('#eqmodeseg'), isParam ? 'parametric' : '10band', 'eqmode');
-  if ($('#eq10wrap')) $('#eq10wrap').hidden = isParam;
-  if ($('#eqparambox')) $('#eqparambox').hidden = !isParam;
   $('#eqcount').textContent = filtered.length;
   const cats = ['All', ...new Set(profs.map(p => p.category))];
   const catsSig = cats.join('|');
@@ -2926,33 +2889,21 @@ function renderEQ() {
     lastEQPresetsSig = presSig;
     $('#eqpresets').innerHTML = filtered.map(p => `<div class="row ${p.id === eqState.preset ? 'sel' : ''}" data-p="${esc(p.id)}"><div class="rmeta"><div class="rt">${esc(p.name)}</div><div class="rs">${esc(p.description)}</div></div><span class="check">${IC.check}</span></div>`).join('');
   } else $$('#eqpresets .row').forEach(r => r.classList.toggle('sel', r.dataset.p === eqState.preset));
-  const pr = $('#eqpreamp'); if (!held(pr)) { pr.value = eqState.preamp; setFill(pr); }
+  const pr = $('#eqpreamp'); if (!held(pr)) { pr.value = eqState.preamp; setFill(pr); preampGL?.sync(); }
   $('#eqpreampv').textContent = `${fmtDB(eqState.preamp)} dB`;
-  const w = $('#eqbands');
-  if (!w.children.length) {
-    w.innerHTML = `<canvas id="eqbands-gl" class="liquid-gl" aria-hidden="true"></canvas>` + BANDS.map((f, i) => {
-      const v = eqState.bands?.[i] ?? 0;
-      return `<div class="eq-band"><div class="sl"><input type="range" class="eq-bipolar" min="-12" max="12" step="0.5" value="${v}" data-b="${i + 1}" aria-label="${f} Hz"></div><div class="db${v ? ' nz' : ''}" id="eqdb${i + 1}">${fmtDB(v)}</div><div class="freq">${f}</div></div>`;
-    }).join('');
-    mountEQDeck(w);
-  }
-  w.querySelectorAll('input').forEach(sl => { const i = +sl.dataset.b, dbEl = $(`#eqdb${i}`); if (!held(sl)) { sl.value = eqState.bands[i - 1] ?? 0; dbEl.textContent = fmtDB(sl.value); dbEl.classList.toggle('nz', +sl.value !== 0); } setFill(sl); });
-  if (isParam) renderParametricUI();
-  else eqDeckGL?.sync(-1);
-  renderEQGraph(eqState.bands);
+  renderParametricUI();
+  renderEQCanvas();
 }
 on($('#eqcats'), 'click', '.eq-chip', (_, b) => { eqCatFilter = b.dataset.cat; renderEQ(); });
-on($('#eqmodeseg'), 'click', 'button[data-eqmode]', (_, b) => {
-  const m = b.dataset.eqmode;
-  if (eqState) {
-    eqState.eqMode = m;
-    if (m === 'parametric') ensureParametricBands();
+on($('#eqparampills'), 'click', '.eq-pb-pill', (_, b) => {
+  if (b.id === 'eqpadd') {
+    const pb = ensureParametricBands(); if (pb.length >= 16) return;
+    pb.push({ freq: 1000, gain: 0, q: 1.41, type: 'peak', enabled: true });
+    selParamIdx = pb.length - 1; commitParametric(true);
+    return;
   }
-  renderEQ();
-  eqSend({ eqMode: m });
-  requestAnimationFrame(() => LiquidGL.resizeAll());
+  selParamIdx = +b.dataset.pbi || 0; renderParametricUI(); renderEQCanvas();
 });
-on($('#eqparampills'), 'click', '.eq-pb-pill', (_, b) => { selParamIdx = +b.dataset.pbi || 0; renderParametricUI(); renderEQGraph(eqState?.bands); });
 on($('#eqparamtypes'), 'click', 'button[data-bt]', (_, b) => {
   const pb = ensureParametricBands(); if (!pb[selParamIdx]) return;
   pb[selParamIdx].type = b.dataset.bt; commitParametric(true);
@@ -2963,11 +2914,6 @@ $('#eqpgain')?.addEventListener('input', e => { const pb = ensureParametricBands
 $('#eqpgain')?.addEventListener('change', e => { const pb = ensureParametricBands(); if (!pb[selParamIdx]) return; pb[selParamIdx].gain = +e.target.value; commitParametric(true); });
 $('#eqpq')?.addEventListener('input', e => { const pb = ensureParametricBands(); if (!pb[selParamIdx]) return; pb[selParamIdx].q = +e.target.value; commitParametric(false); });
 $('#eqpq')?.addEventListener('change', e => { const pb = ensureParametricBands(); if (!pb[selParamIdx]) return; pb[selParamIdx].q = +e.target.value; commitParametric(true); });
-$('#eqpadd')?.addEventListener('click', () => {
-  const pb = ensureParametricBands(); if (pb.length >= 16) return;
-  pb.push({ freq: 1000, gain: 0, q: 1.41, type: 'peak', enabled: true });
-  selParamIdx = pb.length - 1; commitParametric(true);
-});
 $('#eqptoggle')?.addEventListener('click', () => {
   const pb = ensureParametricBands(); if (!pb[selParamIdx]) return;
   pb[selParamIdx].enabled = pb[selParamIdx].enabled === false;
@@ -2978,44 +2924,76 @@ $('#eqprem')?.addEventListener('click', () => {
   pb.splice(selParamIdx, 1); selParamIdx = Math.max(0, Math.min(selParamIdx, pb.length - 1));
   commitParametric(true);
 });
-// Direct drag/tap on Parametric EQ graph control nodes
+// Direct Interactive Touch/Mouse Drag on Retina Parametric EQ Canvas (+ double-tap reset + live readout pill)
 (() => {
-  const svg = $('#eqgraph'); if (!svg) return;
-  let dragIdx = -1;
-  const posToFG = e => {
-    const r = svg.getBoundingClientRect(), wide = r.width > 500;
-    const plotL = wide ? 38 : 30, plotR = r.width - (wide ? 12 : 8);
-    const py = wide ? 20 : 16, botPad = wide ? 24 : 22;
-    const fx = Math.max(0, Math.min(1, (e.clientX - r.left - plotL) / Math.max(20, plotR - plotL)));
-    const fy = Math.max(0, Math.min(1, (e.clientY - r.top - py) / Math.max(20, r.height - py - botPad)));
-    return { freq: Math.round(20 * Math.pow(1000, fx)), gain: Math.round((15 - fy * 30) * 2) / 2 };
+  const cv = $('#eqcanvas'), pill = $('#eqdragpill'); if (!cv) return;
+  let lastTapAt = 0, lastTapIdx = -1;
+  const showPill = b => {
+    if (!pill || !b) return;
+    pill.textContent = `${fmtFreqLong(b.freq)} · ${fmtDB(b.gain)} dB · Q ${Number(b.q || 1.41).toFixed(1)}`;
+    pill.hidden = false;
   };
-  svg.addEventListener('pointerdown', e => {
-    if (eqState?.eqMode !== 'parametric') return;
-    const dot = e.target.closest('circle[data-pbi]'); if (!dot) return;
-    dragIdx = +dot.dataset.pbi; selParamIdx = dragIdx;
-    renderParametricUI(); renderEQGraph(eqState.bands);
-    try { svg.setPointerCapture(e.pointerId); } catch {}
+  cv.addEventListener('pointerdown', e => {
+    if (!eqState) return;
+    const r = cv.getBoundingClientRect();
+    const x = e.clientX - r.left, y = e.clientY - r.top;
+    let best = -1, bestD = 34;
+    for (const pt of eqNodePts) {
+      const d = Math.hypot(pt.x - x, pt.y - y);
+      if (d < bestD) { bestD = d; best = pt.i; }
+    }
+    if (best < 0 && eqNodePts.length) {
+      let minD = Infinity;
+      for (const pt of eqNodePts) { const d = Math.hypot(pt.x - x, pt.y - y); if (d < minD) { minD = d; best = pt.i; } }
+    }
+    if (best < 0) return;
+    const now = performance.now();
+    if (best === lastTapIdx && now - lastTapAt < 280) {
+      lastTapAt = 0; lastTapIdx = -1;
+      const pb = ensureParametricBands();
+      if (pb[best]) { pb[best].gain = 0; commitParametric(true); }
+      return;
+    }
+    lastTapAt = now; lastTapIdx = best;
+    eqDragIdx = best; selParamIdx = best;
+    cv.classList.add('dragging');
+    renderParametricUI(); renderEQCanvas();
+    showPill(ensureParametricBands()[best]);
+    try { cv.setPointerCapture(e.pointerId); } catch {}
   });
-  svg.addEventListener('pointermove', e => {
-    if (dragIdx < 0 || eqState?.eqMode !== 'parametric') return;
-    const pb = ensureParametricBands(); if (!pb[dragIdx]) return;
-    const { freq, gain } = posToFG(e);
-    pb[dragIdx].freq = freq;
-    if (pb[dragIdx].type !== 'highPass' && pb[dragIdx].type !== 'lowPass') pb[dragIdx].gain = gain;
+  cv.addEventListener('pointermove', e => {
+    if (eqDragIdx < 0 || !eqState) return;
+    const r = cv.getBoundingClientRect();
+    const m = eqPlotMetrics(r.width, r.height);
+    const pb = ensureParametricBands(); const b = pb[eqDragIdx]; if (!b) return;
+    b.freq = m.fOfX(e.clientX - r.left);
+    if (b.type !== 'highPass' && b.type !== 'lowPass') b.gain = m.dbOfY(e.clientY - r.top);
+    showPill(b);
     commitParametric(false);
   });
-  const end = () => { if (dragIdx >= 0) { dragIdx = -1; commitParametric(true); } };
-  svg.addEventListener('pointerup', end); svg.addEventListener('pointercancel', end);
+  const end = () => {
+    if (eqDragIdx >= 0) {
+      eqDragIdx = -1; cv.classList.remove('dragging');
+      if (pill) pill.hidden = true;
+      commitParametric(true);
+    }
+  };
+  cv.addEventListener('pointerup', end); cv.addEventListener('pointercancel', end);
 })();
-on($('#eqpresets'), 'click', '.row', (_, r) => { const p = eqState?.profiles?.find(x => x.id === r.dataset.p); if (eqState && p) Object.assign(eqState, { preset: p.id, profileName: p.name, preamp: p.preamp, bands: p.bands.slice(), enabled: true, parametric: BAND_FREQS.map((freq, i) => ({ freq, gain: p.bands[i] ?? 0, q: 1.41, type: 'peak', enabled: true })) }); renderEQ(); eqSend({ preset: r.dataset.p }); });
-const onBand = (sl, force) => { eqLock = Date.now() + 750; const i = +sl.dataset.b, v = +sl.value, d = $(`#eqdb${i}`); d.textContent = fmtDB(v); d.classList.toggle('nz', v !== 0); if (eqState?.bands) { eqState.bands[i - 1] = v; eqState.preset = 'custom'; eqState.profileName = 'Custom'; $$('#eqpresets .row.sel').forEach(r => r.classList.remove('sel')); } renderEQGraph(eqState?.bands); eqSend({ band: i, value: v }, force); };
-on($('#eqbands'), 'input', 'input', (_, sl) => onBand(sl, false));
-on($('#eqbands'), 'change', 'input', (_, sl) => onBand(sl, true));
-on($('#eqbands'), 'dblclick', 'input', (_, sl) => { sl.value = 0; setFill(sl); onBand(sl, true); });
-$('#eqpreamp').addEventListener('input', e => { eqLock = Date.now() + 750; const v = +e.target.value; $('#eqpreampv').textContent = `${fmtDB(v)} dB`; if (eqState) { eqState.preamp = v; eqState.preset = 'custom'; eqState.profileName = 'Custom'; } eqSend({ preamp: v }); });
+on($('#eqpresets'), 'click', '.row', (_, r) => {
+  const p = eqState?.profiles?.find(x => x.id === r.dataset.p);
+  if (eqState && p) {
+    const pBands = Array.isArray(p.parametric) && p.parametric.length
+      ? p.parametric.map(b => ({ ...b }))
+      : BAND_FREQS.map((freq, i) => ({ freq, gain: p.bands[i] ?? 0, q: 1.41, type: 'peak', enabled: true }));
+    Object.assign(eqState, { preset: p.id, profileName: p.name, preamp: p.preamp, bands: p.bands.slice(), enabled: true, parametric: pBands });
+    selParamIdx = Math.min(selParamIdx, pBands.length - 1);
+  }
+  renderEQ(); eqSend({ preset: r.dataset.p });
+});
+$('#eqpreamp').addEventListener('input', e => { eqLock = Date.now() + 750; const v = +e.target.value; $('#eqpreampv').textContent = `${fmtDB(v)} dB`; if (eqState) { eqState.preamp = v; eqState.preset = 'custom'; eqState.profileName = 'Parametric'; } eqSend({ preamp: v }); });
 $('#eqpreamp').addEventListener('change', e => { eqLock = Date.now() + 750; eqSend({ preamp: +e.target.value }, true); });
-$('#eqflatten').onclick = () => { if (eqState) Object.assign(eqState, { preset: 'reference-flat', profileName: 'Reference Flat', preamp: 0, bands: Array(10).fill(0), parametric: BAND_FREQS.map(freq => ({ freq, gain: 0, q: 1.41, type: 'peak', enabled: true })) }); renderEQ(); eqSend({ action: 'flatten' }); toast('EQ flattened'); };
+$('#eqflatten').onclick = () => { if (eqState) Object.assign(eqState, { preset: 'reference-flat', profileName: 'Reference Flat', preamp: 0, bands: Array(10).fill(0), parametric: [{ freq: 60, gain: 0, q: 0.71, type: 'lowShelf', enabled: true }, { freq: 250, gain: 0, q: 1.0, type: 'peak', enabled: true }, { freq: 1000, gain: 0, q: 1.0, type: 'peak', enabled: true }, { freq: 4000, gain: 0, q: 1.2, type: 'peak', enabled: true }, { freq: 10000, gain: 0, q: 0.71, type: 'highShelf', enabled: true }] }); selParamIdx = 0; renderEQ(); eqSend({ action: 'flatten' }); toast('EQ flattened'); };
 $('#eqrematch').onclick = () => { eqSend({ action: 'rematch' }); toast('Matching track…'); };
 $('#eqon').addEventListener('change', e => { S.s.eq = e.target.checked; if (eqState) eqState.enabled = e.target.checked; renderEQ(); renderPlayer(); eqSend({ enabled: e.target.checked }); });
 $('#autoeqon').addEventListener('change', e => { if (eqState) eqState.autoEQ = e.target.checked; eqSend({ autoEQ: e.target.checked }); toast(e.target.checked ? 'Smart Auto-EQ on' : 'Smart Auto-EQ off'); });
@@ -3075,35 +3053,88 @@ $('#unpairbtn').onclick = () => {
 };
 $('#installrow details')?.addEventListener('toggle', e => { if (e.target.open) setTimeout(() => e.target.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 60); });
 
-let diagTimer = 0, lastDiagJSON = '', diagHist = [], diagPrevRx = 0, diagPrevUnd = 0, diagPrevAt = 0;
+let diagTimer = 0, lastDiagJSON = '', diagHiRes = [], diagPrevRx = 0, diagPrevAt = 0, diagLatestRTT = 0;
+let diagWinLeadMin = Infinity, diagWinLeadMax = 0, diagWinGapMax = 0, diagWinBlipMs = 0, diagBucketAt = 0;
+
+function recordHiResSample(leadMs, gapMs = 0, blipMs = 0, tgtMs = 680) {
+  const now = performance.now();
+  if (!diagBucketAt) diagBucketAt = now;
+  if (leadMs >= 0) {
+    diagWinLeadMin = Math.min(diagWinLeadMin, leadMs);
+    diagWinLeadMax = Math.max(diagWinLeadMax, leadMs);
+  }
+  if (gapMs > diagWinGapMax) diagWinGapMax = gapMs;
+  if (blipMs > diagWinBlipMs) diagWinBlipMs = blipMs;
+  if (now - diagBucketAt >= 250) {
+    diagHiRes.push({
+      ts: Date.now(),
+      leadMin: diagWinLeadMin === Infinity ? (leadMs || 0) : Math.round(diagWinLeadMin),
+      leadMax: Math.round(diagWinLeadMax || leadMs || 0),
+      tgt: Math.round(tgtMs || 680),
+      gapMax: Math.round(diagWinGapMax),
+      rtt: Math.round(diagLatestRTT || lastPingRTT || 0),
+      blipMs: Math.round(diagWinBlipMs),
+    });
+    if (diagHiRes.length > 240) diagHiRes.shift();
+    diagWinLeadMin = Infinity; diagWinLeadMax = 0; diagWinGapMax = 0; diagWinBlipMs = 0;
+    diagBucketAt = now;
+    if ($('#diagdetails')?.open && activeTab === 'settings') renderDiagChart();
+  }
+}
+
 function renderDiagChart() {
   const svg = $('#diagchart'); if (!svg) return;
-  const W = 320, H = 112, padL = 28, padR = 8, padT = 10, padB = 18;
+  const W = 320, H = 112, padL = 30, padR = 8, padT = 10, padB = 18;
   const plotW = W - padL - padR, plotH = H - padT - padB;
-  const n = diagHist.length;
-  const maxMs = Math.max(400, ...diagHist.map(p => Math.max(p.lead, p.rtt, p.tgt || 0)));
-  const maxPps = Math.max(60, ...diagHist.map(p => p.pps));
+  const n = diagHiRes.length;
+  const maxMs = Math.max(800, ...diagHiRes.map(p => Math.max(p.leadMax, p.gapMax, p.rtt, p.tgt || 0)));
   const xOf = i => padL + (n <= 1 ? plotW : (i / (n - 1)) * plotW);
   const yMs = v => padT + (1 - Math.max(0, Math.min(1, v / maxMs))) * plotH;
-  const yPps = v => padT + (1 - Math.max(0, Math.min(1, v / maxPps))) * plotH;
   const grid = [0, 0.5, 1].map(f => {
     const y = (padT + f * plotH).toFixed(1), val = Math.round((1 - f) * maxMs);
     return `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="currentColor" stroke-opacity=".10"/><text x="${padL - 4}" y="${(+y + 3).toFixed(1)}" text-anchor="end" font-size="8" fill="currentColor" opacity=".55">${val}</text>`;
   }).join('');
   if (!n) {
-    svg.innerHTML = `${grid}<text x="${W / 2}" y="${H / 2}" text-anchor="middle" font-size="10" fill="currentColor" opacity=".45">Collecting samples…</text>`;
+    svg.innerHTML = `${grid}<text x="${W / 2}" y="${H / 2}" text-anchor="middle" font-size="10" fill="currentColor" opacity=".45">Collecting 250 ms samples…</text>`;
     return;
   }
-  const pathOf = fn => diagHist.map((p, i) => `${i === 0 ? 'M' : 'L'}${xOf(i).toFixed(1)} ${fn(p).toFixed(1)}`).join(' ');
-  const leadPath = pathOf(p => yMs(p.lead));
-  const leadArea = `${leadPath} L${xOf(n - 1).toFixed(1)} ${(padT + plotH).toFixed(1)} L${xOf(0).toFixed(1)} ${(padT + plotH).toFixed(1)}Z`;
+  const pathOf = fn => diagHiRes.map((p, i) => `${i === 0 ? 'M' : 'L'}${xOf(i).toFixed(1)} ${fn(p).toFixed(1)}`).join(' ');
+  // Shaded min..max lead band so sub-second dips are NEVER averaged out
+  const topPts = diagHiRes.map((p, i) => `${xOf(i).toFixed(1)} ${yMs(p.leadMax).toFixed(1)}`);
+  const botPts = diagHiRes.map((p, i) => `${xOf(i).toFixed(1)} ${yMs(p.leadMin).toFixed(1)}`).reverse();
+  const leadEnv = `M${topPts.join(' L')} L${botPts.join(' L')}Z`;
+  const leadMinPath = pathOf(p => yMs(p.leadMin));
+  const gapPath = pathOf(p => yMs(p.gapMax));
   const rttPath = pathOf(p => yMs(p.rtt));
-  const ppsPath = pathOf(p => yPps(p.pps));
-  const tgt = diagHist[n - 1]?.tgt || 0;
+  const tgt = diagHiRes[n - 1]?.tgt || 0;
   const tgtLine = tgt > 0 ? `<line x1="${padL}" y1="${yMs(tgt).toFixed(1)}" x2="${W - padR}" y2="${yMs(tgt).toFixed(1)}" stroke="var(--accent)" stroke-opacity=".42" stroke-dasharray="3 3"/>` : '';
-  const undTicks = diagHist.map((p, i) => p.undDelta > 0 ? `<line x1="${xOf(i).toFixed(1)}" y1="${padT}" x2="${xOf(i).toFixed(1)}" y2="${padT + plotH}" stroke="var(--destructive)" stroke-width="1.5" stroke-opacity=".75"/>` : '').join('');
-  const axis = `<text x="${padL}" y="${H - 4}" font-size="8" fill="currentColor" opacity=".5">-${n}s</text><text x="${W - padR}" y="${H - 4}" text-anchor="end" font-size="8" fill="currentColor" opacity=".5">now (${Math.round(maxMs)}ms scale)</text>`;
-  svg.innerHTML = `<defs><linearGradient id="dglead" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="var(--accent)" stop-opacity=".28"/><stop offset="100%" stop-color="var(--accent)" stop-opacity=".02"/></linearGradient></defs>${grid}${tgtLine}${undTicks}<path d="${leadArea}" fill="url(#dglead)"/><path d="${ppsPath}" fill="none" stroke="#f59e0b" stroke-width="1.4" stroke-opacity=".85" stroke-linejoin="round"/><path d="${rttPath}" fill="none" stroke="#10b981" stroke-width="1.6" stroke-linejoin="round"/><path d="${leadPath}" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linejoin="round"/>${axis}`;
+  const blipTicks = diagHiRes.map((p, i) => p.blipMs >= 40
+    ? `<line x1="${xOf(i).toFixed(1)}" y1="${padT}" x2="${xOf(i).toFixed(1)}" y2="${padT + plotH}" stroke="var(--destructive)" stroke-width="1.8" stroke-opacity=".88"/>`
+    : '').join('');
+  const spanS = Math.max(1, Math.round(n * 0.25));
+  const axis = `<text x="${padL}" y="${H - 4}" font-size="8" fill="currentColor" opacity=".5">-${spanS}s</text><text x="${W - padR}" y="${H - 4}" text-anchor="end" font-size="8" fill="currentColor" opacity=".5">now (${Math.round(maxMs)}ms)</text>`;
+  svg.innerHTML = `${grid}${tgtLine}${blipTicks}<path d="${leadEnv}" fill="var(--accent)" fill-opacity=".22"/><path d="${gapPath}" fill="none" stroke="#f59e0b" stroke-width="1.35" stroke-opacity=".88" stroke-linejoin="round"/><path d="${rttPath}" fill="none" stroke="#10b981" stroke-width="1.45" stroke-linejoin="round"/><path d="${leadMinPath}" fill="none" stroke="var(--accent)" stroke-width="1.85" stroke-linejoin="round"/>${axis}`;
+}
+
+function copyTextReliable(text) {
+  let ok = false;
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.cssText = 'position:fixed;top:0;left:0;width:2px;height:2px;opacity:0.01;font-size:16px;pointer-events:none;';
+    document.body.appendChild(ta);
+    ta.focus({ preventScroll: true });
+    ta.select();
+    ta.setSelectionRange(0, text.length);
+    ok = !!document.execCommand('copy');
+    ta.remove();
+  } catch {}
+  if (ok) return Promise.resolve(true);
+  if (navigator.clipboard?.writeText) {
+    return navigator.clipboard.writeText(text).then(() => true).catch(() => false);
+  }
+  return Promise.resolve(false);
 }
 
 async function pollDiagnostics() {
@@ -3113,6 +3144,7 @@ async function pollDiagnostics() {
   try {
     const [perf, dbg] = await Promise.all([api('/api/perf'), api('/api/stream-debug')]);
     const rtt = Math.round(performance.now() - t0);
+    diagLatestRTT = rtt;
     const cs = window.__sonorisStreamStats;
     const ss = dbg.stats || perf.audioStream || {};
     const fp = perf.appleScript?.['as.fastPoll'];
@@ -3120,41 +3152,44 @@ async function pollDiagnostics() {
     const curRx = streamOn ? (cs?.fragsRx ?? 0) : (ss.packetsSent ?? 0);
     const dtS = diagPrevAt ? Math.max(0.2, (now - diagPrevAt) / 1000) : 1;
     const pps = diagPrevAt ? Math.max(0, Math.round((curRx - diagPrevRx) / dtS)) : 0;
-    const und = cs?.underruns ?? 0, drp = ss.packetsDropped ?? 0;
-    const undDelta = diagPrevAt ? Math.max(0, und - diagPrevUnd) : 0;
-    diagPrevRx = curRx; diagPrevUnd = und; diagPrevAt = now;
+    diagPrevRx = curRx; diagPrevAt = now;
 
-    diagHist.push({ ts: Date.now(), lead: streamOn ? (cs?.leadMs ?? 0) : 0, tgt: streamOn ? (cs?.targetMs ?? 320) : 0, rtt, pps, undDelta });
-    if (diagHist.length > 60) diagHist.shift();
+    if (!streamOn) {
+      diagHiRes.push({ ts: Date.now(), leadMin: 0, leadMax: 0, tgt: 0, gapMax: ss.scMaxGapMs || 0, rtt, blipMs: 0 });
+      if (diagHiRes.length > 240) diagHiRes.shift();
+    }
     renderDiagChart();
 
-    const avgRtt = Math.round(diagHist.reduce((s, p) => s + p.rtt, 0) / diagHist.length);
+    const avgRtt = diagHiRes.length ? Math.round(diagHiRes.reduce((s, p) => s + p.rtt, 0) / diagHiRes.length) : rtt;
     const mode = streamOn ? (cs?.label || cs?.mode || 'Lossless') : (ss.active ? 'Server active' : 'Idle (Mac)');
     const fmt = streamOn ? `${Math.round((ss.activeSampleRate || 48000) / 1000)} kHz · ${cs?.bitrateKbps || 1536} kbps` : `${Math.round((ss.activeSampleRate || 48000) / 1000)} kHz native`;
-    const lead = streamOn ? `${cs?.leadMs ?? 0} / ${cs?.targetMs ?? 320} ms` : '—';
+    const lead = streamOn ? `${cs?.leadMs ?? 0} / ${cs?.targetMs ?? 680} ms` : '—';
     const mb = ((cs?.bytesRx ?? 0) / 1048576).toFixed(2);
     const rx = streamOn ? `${curRx} (${mb} MB)` : '—';
+    const blips = cs?.blips ?? 0, maxSlip = cs?.maxSlipMs ?? 0, maxGap = cs?.maxFragGapMs ?? 0;
+    const und = cs?.underruns ?? 0, drp = ss.packetsDropped ?? 0;
     const cards = [
       ['Stream', mode, streamOn ? 'ok' : ''],
       ['Format', fmt, ''],
-      ['Buffer Lead / Tgt', lead, (cs?.leadMs ?? 0) > 100 ? 'ok' : ''],
-      ['Packet Rate', streamOn ? `${pps} pkt/s` : '—', pps >= 40 ? 'ok' : ''],
-      ['Packets Rx', rx, ''],
+      ['Buffer Lead / Tgt', lead, (cs?.leadMs ?? 0) > 220 ? 'ok' : (streamOn ? 'warn' : '')],
+      ['Audio Blips / Max Slip', `${blips} (${maxSlip} ms)`, blips > 0 ? 'warn' : 'ok'],
+      ['Max Frag Gap', streamOn ? `${maxGap} ms` : '—', maxGap > 240 ? 'warn' : (streamOn ? 'ok' : '')],
       ['Underruns / Drops', `${und} / ${drp}`, (und > 0 || drp > 0) ? 'warn' : 'ok'],
+      ['Packets Rx / Rate', streamOn ? `${rx} · ${pps}/s` : '—', ''],
       ['API RTT (avg)', `${rtt} ms (${avgRtt})`, rtt < 100 ? 'ok' : 'warn'],
       ['Mac Poll (avg/last)', fp ? `${fp.avgMs.toFixed(0)} / ${fp.lastMs.toFixed(0)} ms` : '—', ''],
       ['Capture Gap Max', `${ss.scMaxGapMs ?? 0} ms (${ss.scGapsOver45ms ?? 0})`, (ss.scMaxGapMs ?? 0) > 45 ? 'warn' : ''],
       ['Queue / Shuffle', `${S.q?.ids?.length || 0} · ${S.s.shuffle ? 'Shuffled' : 'Order'}`, ''],
       ['WebSocket / Clients', `${ws?.readyState === 1 ? 'Live' : 'Off'} · ${ss.clients ?? 0} audio`, ws?.readyState === 1 ? 'ok' : 'warn'],
       ['DSP Engine', perf.permissions?.dspLive ? 'Studio 32-bit Tap' : 'Music EQ', perf.permissions?.dspLive ? 'ok' : ''],
-      ['Build / Cache', 'v2.0.0 · sw-v20', ''],
+      ['Build / Cache', 'v2.1.0 · sw-v21', ''],
     ];
     $('#diaggrid').innerHTML = cards.map(([k, v, cls]) => `<div class="diag-stat"><div class="diag-k">${esc(k)}</div><div class="diag-v ${cls}">${esc(v)}</div></div>`).join('');
-    const evs = (dbg.events || []).slice(-10).reverse();
+    const evs = (dbg.events || []).slice(-12).reverse();
     $('#diaglog').textContent = evs.length
-      ? evs.map(e => `${new Date(e.ts).toTimeString().slice(0, 8)} [${e.src}] ${e.ev}${e.leadMs != null ? ` lead=${e.leadMs}ms` : ''}${e.underruns != null ? ` und=${e.underruns}` : ''}${e.fragsRx != null ? ` rx=${e.fragsRx}` : ''}`).join('\n')
+      ? evs.map(e => `${new Date(e.ts).toTimeString().slice(0, 8)} [${e.src}] ${e.ev}${e.slipMs != null ? ` slip=${e.slipMs}ms` : ''}${e.leadMs != null ? ` lead=${e.leadMs}ms` : ''}${e.underruns != null ? ` und=${e.underruns}` : ''}${e.fragsRx != null ? ` rx=${e.fragsRx}` : ''}`).join('\n')
       : 'No stream events yet.';
-    lastDiagJSON = JSON.stringify({ rttMs: rtt, avgRttMs: avgRtt, pps, history: diagHist, clientStream: cs, serverStats: ss, appleScript: perf.appleScript, recentEvents: evs }, null, 2);
+    lastDiagJSON = JSON.stringify({ build: 'v2.1.0', rttMs: rtt, avgRttMs: avgRtt, pps, hiRes250ms: diagHiRes, clientStream: cs, serverStats: ss, appleScript: perf.appleScript, recentEvents: evs }, null, 2);
   } catch (e) {
     $('#diaglog').textContent = `Telemetry error: ${e.message || e}`;
   }
@@ -3163,14 +3198,18 @@ $('#diagdetails')?.addEventListener('toggle', e => {
   clearInterval(diagTimer); diagTimer = 0;
   if (e.target.open) {
     pollDiagnostics();
-    diagTimer = setInterval(pollDiagnostics, 1000);
+    diagTimer = setInterval(pollDiagnostics, 500);
     setTimeout(() => e.target.scrollIntoView({ block: 'start', behavior: 'smooth' }), 90);
   }
 });
-$('#diagreset')?.addEventListener('click', () => { diagHist = []; diagPrevAt = 0; renderDiagChart(); toast('Telemetry graph cleared'); });
+$('#diagreset')?.addEventListener('click', () => {
+  diagHiRes = []; diagPrevAt = 0; diagBucketAt = 0;
+  if (window.__sonorisStreamStats) { window.__sonorisStreamStats.blips = 0; window.__sonorisStreamStats.maxSlipMs = 0; window.__sonorisStreamStats.maxFragGapMs = 0; }
+  renderDiagChart(); toast('Telemetry cleared');
+});
 $('#diagcopy')?.addEventListener('click', () => {
-  if (!lastDiagJSON) return;
-  navigator.clipboard?.writeText(lastDiagJSON).then(() => toast('Diagnostics copied')).catch(() => toast('Copy failed'));
+  const payload = lastDiagJSON || JSON.stringify({ build: 'v2.1.0', hiRes250ms: diagHiRes, clientStream: window.__sonorisStreamStats || null }, null, 2);
+  copyTextReliable(payload).then(ok => toast(ok ? 'Diagnostics JSON copied' : 'Clipboard blocked by browser'));
 });
 
 let lastTransPref = localStorage.getItem('sonoris_last_trans') || 'automix';
@@ -3525,7 +3564,7 @@ let lyricsAutoScrollUntil = 0;
 
 /* ============ AirPlay & 24-bit Lossless Audio Stream + Telemetry ============ */
 const SELF_LABEL = () => /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) ? 'This phone' : 'This browser';
-let streamOn = false, streamLosslessWS = null, streamMS = null, streamMSURL = null, streamSB = null, streamLogTimer = 0, streamStatsTimer = 0, streamWatchTimer = 0;
+let streamOn = false, streamLosslessWS = null, streamMS = null, streamMSURL = null, streamSB = null, streamLogTimer = 0, streamStatsTimer = 0, streamWatchTimer = 0, streamHiResTimer = 0;
 let streamCtx = null, streamGain = null, streamDest = null, streamPCMWS = null, streamWorkletNode = null;
 let streamLogQ = [];
 let localVol = Math.max(0, Math.min(100, +(localStorage.getItem('sonoris_local_vol') ?? 100) || 100)), localMute = false;
@@ -3568,6 +3607,7 @@ const stopStream = () => {
   streamOn = false;
   clearInterval(streamLogTimer); streamLogTimer = 0;
   clearInterval(streamStatsTimer); streamStatsTimer = 0;
+  clearInterval(streamHiResTimer); streamHiResTimer = 0;
   clearTimeout(streamWatchTimer); streamWatchTimer = 0;
   if (wasOn) { logStreamEvent('stop', window.__sonorisStreamStats || {}); flushStreamLogs(); }
   window.__sonorisStreamStats = null;
@@ -3664,7 +3704,8 @@ async function startLosslessFMP4Stream(candidates, idx = 0) {
   const stStats = {
     mode: `${isManaged ? 'managed-mse' : 'mse'}-${cand.codec}-lossless`,
     codec: cand.codec, label: cand.label, mime: cand.mime,
-    fragsRx: 0, bytesRx: 0, stalls: 0, underruns: 0, leadMs: 0, targetMs: 360,
+    fragsRx: 0, bytesRx: 0, stalls: 0, underruns: 0, blips: 0, maxSlipMs: 0, maxFragGapMs: 0,
+    leadMs: 0, targetMs: 680,
     currentTime: 0, bitrateKbps: 0, startedAt: Date.now(), playing: false, lossless: true,
   };
   streamOn = true; window.__sonorisStreamStats = stStats;
@@ -3694,20 +3735,31 @@ async function startLosslessFMP4Stream(candidates, idx = 0) {
     }
   };
 
-  let initSeg = null, initAppended = false;
+  // Hold initial ~680 ms (~8 fragments) before feeding SourceBuffer so AVPlayer NEVER starts at a 150 ms puddle!
+  const PREBUF_FRAGS = 8;
+  let initSeg = null, initAppended = false, prebufReady = false;
   const q = [];
-  let sb = null, playAttempted = false, lastPruneAt = 0;
+  let sb = null, playAttempted = false, lastPruneAt = 0, lastFragAt = 0;
   const flushQ = () => {
     if (!streamOn || streamMS !== ms || !sb || sb.updating) return;
     if (ms.readyState !== 'open') return;
-    const nextBuf = (!initAppended && initSeg) ? ((initAppended = true), initSeg) : (initAppended && q.length ? q.shift() : null);
-    if (!nextBuf) return;
+    if (!initAppended && initSeg) {
+      initAppended = true;
+      try { sb.appendBuffer(initSeg); } catch (e) { logStreamEvent('sb_init_append_err', { msg: String(e?.message || e) }); failover('sb_init_append_err'); }
+      return;
+    }
+    if (!initAppended || !q.length) return;
+    if (!prebufReady) {
+      if (q.length < PREBUF_FRAGS) return;
+      prebufReady = true;
+    }
+    const nextBuf = q.shift();
     try {
       sb.appendBuffer(nextBuf);
     } catch (e) {
       logStreamEvent('sb_append_err', { codec: cand.codec, msg: String(e?.message || e), qLen: q.length });
       if (e?.name === 'QuotaExceededError' && au.buffered.length) {
-        try { sb.remove(0, Math.max(0, au.currentTime - 2)); } catch {}
+        try { sb.remove(0, Math.max(0, au.currentTime - 10)); } catch {}
       } else {
         failover('sb_append_err');
       }
@@ -3719,38 +3771,40 @@ async function startLosslessFMP4Stream(candidates, idx = 0) {
     const end = au.buffered.end(au.buffered.length - 1);
     if ((au.currentTime || 0) < bStart) { try { au.currentTime = bStart; } catch {} }
     const cur = au.currentTime || bStart;
-    const lead = end - cur;
+    const lead = Math.max(0, end - cur);
     stStats.leadMs = Math.round(lead * 1000);
     stStats.currentTime = +cur.toFixed(3);
     const elapsedS = Math.max(0.5, (Date.now() - stStats.startedAt) / 1000);
     stStats.bitrateKbps = Math.round((stStats.bytesRx * 8) / elapsedS / 1000);
-    if (!playAttempted && lead >= 0.34) {
+    if (!playAttempted && lead >= 0.62) {
       playAttempted = true;
       au.play().then(() => { stStats.playing = true; logStreamEvent('lossless_playing', { codec: cand.codec, leadMs: stStats.leadMs }); }).catch(err => {
         logStreamEvent('lossless_play_err', { codec: cand.codec, msg: String(err?.message || err) });
       });
-    } else if (au.paused && lead >= 0.45 && stStats.playing) {
+    } else if (au.paused && lead >= 0.65 && stStats.playing) {
       au.play().catch(() => {});
     }
+    const tgtSec = Math.max(0.68, (stStats.targetMs || 680) / 1000);
+    const highEdge = Math.max(1.85, tgtSec * 1.9);
     if (lead > 10.5) {
-      au.currentTime = Math.max(cur, end - 0.75);
+      au.currentTime = Math.max(cur, end - Math.max(0.85, tgtSec));
       au.playbackRate = 1.0;
       logStreamEvent('drift_recover', { codec: cand.codec, fromLeadMs: Math.round(lead * 1000) });
     } else {
       const curRate = au.playbackRate || 1.0;
       let nextRate = curRate;
-      if (lead > 4.5) nextRate = 1.04;
-      else if (lead > 2.4) nextRate = 1.02;
-      else if (lead > 1.35) nextRate = 1.008;
-      else if (lead < 0.85) nextRate = 1.0;
+      if (lead > 5.0) nextRate = 1.04;
+      else if (lead > 3.0) nextRate = 1.02;
+      else if (lead > highEdge) nextRate = 1.008;
+      else if (lead < tgtSec + 0.18) nextRate = 1.0;
       if (Math.abs(nextRate - curRate) > 0.001) {
         au.playbackRate = nextRate;
-        logStreamEvent('rate_adj', { codec: cand.codec, rate: nextRate, leadMs: stStats.leadMs });
+        logStreamEvent('rate_adj', { codec: cand.codec, rate: nextRate, leadMs: stStats.leadMs, targetMs: stStats.targetMs });
       }
     }
-    if (sb && !sb.updating && cur - bStart > 14 && Date.now() - lastPruneAt > 4000) {
+    if (sb && !sb.updating && cur - bStart > 45 && Date.now() - lastPruneAt > 20000) {
       lastPruneAt = Date.now();
-      try { sb.remove(0, cur - 6); } catch {}
+      try { sb.remove(0, cur - 20); } catch {}
     }
   };
 
@@ -3768,11 +3822,18 @@ async function startLosslessFMP4Stream(candidates, idx = 0) {
     }
   }, { once: true });
 
-  au.onwaiting = () => { if (stStats.playing) { stStats.stalls++; stStats.underruns++; logStreamEvent('waiting', { codec: cand.codec, leadMs: stStats.leadMs, cur: +au.currentTime.toFixed(2) }); } };
+  au.onwaiting = () => {
+    if (stStats.playing) {
+      stStats.stalls++; stStats.underruns++;
+      stStats.targetMs = Math.min(1250, stStats.targetMs + 160);
+      logStreamEvent('waiting', { codec: cand.codec, leadMs: stStats.leadMs, targetMs: stStats.targetMs, cur: +au.currentTime.toFixed(2) });
+    }
+  };
   au.onstalled = () => { if (stStats.playing) { stStats.stalls++; logStreamEvent('stalled', { codec: cand.codec, leadMs: stStats.leadMs }); } };
   au.onplaying = () => { stStats.playing = true; };
   au.onerror = () => { logStreamEvent('audio_el_err', { codec: cand.codec, code: au.error?.code || 0 }); failover('audio_el_err'); };
 
+  // Synchronously bless audio element inside user gesture while prebuffer gate holds first media chunks cleanly
   au.src = msURL;
   au.play().catch(() => {});
 
@@ -3783,14 +3844,19 @@ async function startLosslessFMP4Stream(candidates, idx = 0) {
   losslessWS.onopen = () => logStreamEvent('lossless_ws_open', { codec: cand.codec });
   losslessWS.onmessage = e => {
     if (!streamOn || streamLosslessWS !== losslessWS || !(e.data instanceof ArrayBuffer)) return;
+    const nowP = performance.now();
+    const fragGapMs = lastFragAt ? Math.round(nowP - lastFragAt) : 0;
+    lastFragAt = nowP;
+    if (fragGapMs > stStats.maxFragGapMs) stStats.maxFragGapMs = fragGapMs;
     stStats.fragsRx++;
     stStats.bytesRx += e.data.byteLength;
     if (!initSeg) {
       initSeg = e.data;
       logStreamEvent('lossless_init_seg', { codec: cand.codec, bytes: e.data.byteLength });
     } else {
-      if (q.length > 36) q.splice(0, q.length - 12);
+      if (q.length > 48) q.splice(0, q.length - 16);
       q.push(e.data);
+      recordHiResSample(stStats.leadMs, fragGapMs, 0, stStats.targetMs);
     }
     flushQ();
   };
@@ -3800,20 +3866,59 @@ async function startLosslessFMP4Stream(candidates, idx = 0) {
   };
   losslessWS.onerror = () => { logStreamEvent('lossless_ws_err', { codec: cand.codec }); try { losslessWS.close(); } catch {} };
 
-  // Watchdog: if AVPlayer/MSE receives fragments but fails to advance currentTime within 2.8s, fail over cleanly
+  // 20 Hz (50 ms) Sub-Frame Glitch & AVPlayer Clock-Slip Detector (catches 1-frame freezes invisible to onwaiting!)
+  let prevMonWall = 0, prevMonCur = 0, slipAccumMs = 0;
+  clearInterval(streamHiResTimer);
+  streamHiResTimer = setInterval(() => {
+    if (!streamOn || streamMS !== ms) return;
+    const nowW = performance.now();
+    let leadMs = stStats.leadMs;
+    if (au.buffered.length) {
+      const end = au.buffered.end(au.buffered.length - 1);
+      leadMs = Math.max(0, Math.round((end - (au.currentTime || 0)) * 1000));
+      stStats.leadMs = leadMs;
+    }
+    let blipMs = 0;
+    if (stStats.playing && !au.paused && prevMonWall > 0) {
+      const wallDt = nowW - prevMonWall;
+      const expectedAudDt = wallDt * (au.playbackRate || 1.0);
+      const audDt = ((au.currentTime || 0) - prevMonCur) * 1000;
+      const slip = expectedAudDt - audDt;
+      if (audDt <= 1 && wallDt >= 35) {
+        slipAccumMs += wallDt;
+      } else {
+        if (slipAccumMs >= 45 || slip >= 45) {
+          blipMs = Math.round(Math.max(slipAccumMs, slip));
+          stStats.blips++;
+          if (blipMs > stStats.maxSlipMs) stStats.maxSlipMs = blipMs;
+          stStats.targetMs = Math.min(1250, stStats.targetMs + 160);
+          logStreamEvent('audio_blip', { codec: cand.codec, slipMs: blipMs, leadMs, targetMs: stStats.targetMs });
+        }
+        slipAccumMs = 0;
+      }
+      if (leadMs < 200 && stStats.targetMs < 1250) {
+        stStats.targetMs = Math.min(1250, stStats.targetMs + 120);
+      }
+    }
+    prevMonWall = nowW;
+    prevMonCur = au.currentTime || 0;
+    recordHiResSample(leadMs, 0, blipMs, stStats.targetMs);
+  }, 50);
+
+  // Watchdog: if AVPlayer/MSE receives fragments but fails to advance currentTime within 3.5s, fail over cleanly
   clearTimeout(streamWatchTimer);
   streamWatchTimer = setTimeout(() => {
     if (!streamOn || streamMS !== ms || failedOver) return;
-    if (stStats.fragsRx >= 4 && (au.currentTime || 0) < 0.05) {
+    if (stStats.fragsRx >= 10 && (au.currentTime || 0) < 0.05) {
       failover('stalled_decode');
     }
-  }, 2800);
+  }, 3500);
 
   clearInterval(streamLogTimer); streamLogTimer = setInterval(flushStreamLogs, 2500);
   clearInterval(streamStatsTimer); streamStatsTimer = setInterval(() => {
     if (!streamOn || streamMS !== ms) return;
     stStats.currentTime = +(au.currentTime || 0).toFixed(3);
-    logStreamEvent('stats', { codec: cand.codec, fragsRx: stStats.fragsRx, leadMs: stStats.leadMs, stalls: stStats.stalls, kbps: stStats.bitrateKbps, cur: stStats.currentTime });
+    logStreamEvent('stats', { codec: cand.codec, fragsRx: stStats.fragsRx, leadMs: stStats.leadMs, targetMs: stStats.targetMs, blips: stStats.blips, stalls: stStats.stalls, kbps: stStats.bitrateKbps, cur: stStats.currentTime });
   }, 5000);
 
   updateAirPlayBtn(); renderPlayer(); renderAP(apList); updateMediaSession(S.tr);
@@ -3827,7 +3932,8 @@ async function startPCMStream() {
   if (!AC || !au) return false;
   const stStats = {
     mode: 'ws-pcm-lossless', codec: 'pcm', label: 'Lossless PCM',
-    fragsRx: 0, bytesRx: 0, stalls: 0, underruns: 0, leadMs: 280, targetMs: 280,
+    fragsRx: 0, bytesRx: 0, stalls: 0, underruns: 0, blips: 0, maxSlipMs: 0, maxFragGapMs: 0,
+    leadMs: 280, targetMs: 280,
     currentTime: 0, bitrateKbps: 1536, startedAt: Date.now(), playing: false, lossless: true,
   };
   streamOn = true; window.__sonorisStreamStats = stStats;
@@ -3864,10 +3970,14 @@ async function startPCMStream() {
         stStats.mode = 'worklet-pcm-lossless';
         workletNode.port.onmessage = ev => {
           if (!ev.data) return;
+          const prevU = stStats.underruns;
           if (ev.data.underruns != null) stStats.underruns = ev.data.underruns;
           if (ev.data.fillMs != null) stStats.leadMs = Math.round(ev.data.fillMs);
           if (ev.data.targetMs != null) stStats.targetMs = ev.data.targetMs;
           stStats.currentTime = +ctx.currentTime.toFixed(2);
+          const blip = stStats.underruns > prevU ? 80 : 0;
+          if (blip) stStats.blips++;
+          recordHiResSample(stStats.leadMs, 0, blip, stStats.targetMs);
           if (!stStats.playing && stStats.leadMs > 0) { stStats.playing = true; logStreamEvent('pcm_worklet_playing', { leadMs: stStats.leadMs }); }
         };
       }
@@ -4044,12 +4154,13 @@ document.addEventListener('keydown', e => {
     const cur = streamOn ? localVol : (S.s.vol || 0);
     const v = Math.max(0, Math.min(100, cur + (e.key === 'ArrowUp' ? 5 : -5)));
     volLock = Date.now() + 900;
+    const sl = $('#npvol'); if (sl) { sl.value = v; setFill(sl); volGL?.sync(); }
     if (streamOn) { localVol = v; localMute = v === 0; applyLocalStreamVol(); renderPlayer(); }
     else { S.s.vol = v; S.s.mute = v === 0; renderPlayer(); control('volume', v); }
   }
   else if (e.key === '/') { e.preventDefault(); nav.cat = nav.detail = nav.prev = null; activeTab = 'library'; $$('#tabbar button').forEach(b => b.classList.toggle('on', b.dataset.tab === 'library')); positionTabLens(1, true); showView($('#view-library')); syncMiniBar(); syncSidebar(); setSearchMode(true); runSearch(); setTimeout(() => $('#searchinput').focus(), 40); }
   else if (e.key === 'l' || e.key === 'L') { e.preventDefault(); if (activeTab !== 'now') switchTab('now'); setLyricsOpen(!lyricsOpen); }
-  else if (e.key === 'Escape') { if (!$('#djtut')?.hidden) closeDJTut(); else if (djOpen) setDJOpen(false, false); else if (lyricsOpen) setLyricsOpen(false); else if (!$('#sheet').hidden) closeSheet(); else if ($('#nowshell').classList.contains('focus')) setFocusMode(false); }
+  else if (e.key === 'Escape') { if (!$('#djacademy')?.hidden) closeDJAcademy(); else if (djOpen) setDJOpen(false, false); else if (lyricsOpen) setLyricsOpen(false); else if (!$('#sheet').hidden) closeSheet(); else if ($('#nowshell').classList.contains('focus')) setFocusMode(false); }
 });
 
 let bootSaveT = 0;
@@ -4070,7 +4181,7 @@ function hydrateBootSnapshot() {
       if (snap.tr) { S.tr = snap.tr; lastTrackKey = tkeyOf(S.tr) || ''; }
       if (snap.q) S.q = snap.q;
       if (Array.isArray(snap.ap)) renderAP(snap.ap);
-      if (snap.eq) eqState = { ...snap.eq, profiles: loadCachedEQProfiles('v42') || [] };
+      if (snap.eq) eqState = { ...snap.eq, profiles: loadCachedEQProfiles('v42p') || [] };
       if (S.tr) { onTrackChange(); renderPlayer(); renderQueue(true); }
     }
   } catch {}
@@ -4103,27 +4214,357 @@ mountSwitch($('#autoeqon').closest('.ui-switch'));
 mountSeg($('#authmode'), b => setAuthMode(b.dataset.mode));
 mountSeg($('#themeseg'), b => { themePref = b.dataset.theme; localStorage.setItem('sonoris_theme', themePref); applyAppearance(); });
 mountSeg($('#automixseg'), b => setAutoMix({ mode: b.dataset.am }));
-/* ============ Horizontal Landscape DJ Station, Beat Synth & Interactive Guide ============ */
-let djOpen = false, djManual = false, djState = null, djPollT = 0;
-let djLatch = false, djAngle = 0, djLastSend = 0, djPadUploadTarget = -1, djTapTimes = [], djTutStep = 0;
-let djStepBtns = null, djLastXYSig = '', djLastWaveSig = '';
+/* ============ Pro 3-Zone Hardware Landscape DJ Station & Interactive DJ Academy ============ */
+let djOpen = false, djManual = false, djState = null;
+let djLatch = false, djVinylModeA = true, djWavePalette = 'rgb', djMixTab = 'eq', djPadModeB = 'cue', djSmpEdit = false;
+let djPadUploadTarget = -1, djTapTimes = [], djCueBHeld = false;
+let djAngleA = 0, djAngleB = 0, djSlipAngleB = 0, djAnimRAF = 0, djLastFrameAt = 0;
+let djStepBtns = null, djLastXYSig = '', djActiveDrag = new Set();
+let djSendTimer = 0, djSendQueue = {}, djLastSendAt = 0;
+let djWaveABuf = new Uint8Array(600 * 3), djWaveAHead = 0, djWaveAFill = 0;
+let djDeckBScroll = null, djDeckBOverview = null, djDeckBSig = '', djDeckBCps = 50;
+let djPhaseA = 0, djAutoBpmA = 124, djEchoTailRMS = 0;
+let djCoachOpen = false, djCoachIdx = 0, djBlindMode = false, djCoachPassed = new Set();
+
 const DJ_PAD_DEFAULTS = ['Kick', 'Snare', 'Hat', 'Open', 'Clap', 'Bass', 'Riser', 'FX'];
 const DJ_SEQ_LANES = ['Kick', 'Snare', 'Hat', 'Clap'];
-const DJ_TUT_STEPS = [
-  { col: 'djcol-mix', title: 'Filter Pad & FX', body: 'Drag across the XY pad to sweep warm low-pass (left) or crisp high-pass (right) filters; drag up for resonance. Tap Latch to lock the filter in place, or tap Wash out to build a dramatic echo fade-out before switching songs.' },
-  { col: 'djcol-a', title: 'Live Deck A Performance', body: 'Apple Music plays live through Deck A with a 30-second buffer. Spin the wheel backward to backspin, hold Brake for a vinyl slowdown, tap Reverse, hold 1/2–1/8 for beat stutters, or punch HI / MID / LOW to isolate vocals and drums.' },
-  { col: 'djcol-b', title: 'Merge Tracks with Freeze Loop', body: 'Tap Freeze 4B (or 8B) to capture a seamless 4-beat loop of the current Apple Music song into Deck B. Then pick your next Apple Music song on Deck A and slide the A ↔ B crossfader smoothly between them.' },
-  { col: 'djcol-b', tab: 'beats', title: 'Electronic Beat Machine', body: 'Switch to the Beats tab to jam live on the 8 synth pads or hit Play beat on the 16-step sequencer (House, Trap, DnB). Tap BPM Tap in rhythm to lock the beat machine to your track.' },
-  { col: 'djcol-b', tab: 'deckb', title: 'Load Local Tracks & Custom SFX', body: 'Tap Load on Deck B to import any local MP3, WAV, FLAC, or M4A file with full waveform scrubbing and speed control. You can also long-press any of the 8 beat pads to load your own custom sound effect.' },
+const DJ_HC_COLORS = ['#ef4444', '#f97316', '#eab308', '#22c55e', '#06b6d4', '#3b82f6', '#a855f7', '#ec4899'];
+const DJ_FX_DIVS = [
+  { v: 0.125, l: '1/8' }, { v: 0.25, l: '1/4' }, { v: 0.5, l: '1/2' },
+  { v: 0.75, l: '3/4' }, { v: 1, l: '1B' }, { v: 2, l: '2B' }, { v: 4, l: '4B' },
+];
+const DJ_XF_CURVES = ['smooth', 'cut', 'thru'];
+const DJ_PITCH_RANGES = [0.08, 0.16, 0.50];
+
+const DJ_DRILLS = [
+  {
+    col: 'djcol-mix', mtab: 'eq', title: '1. The Club Bass-Swap',
+    msg: 'Tap FRZ 4B, cut Deck B LOW down, slide Crossfader center, then swap Deck A LOW down & Deck B LOW to 12:00.',
+    check: st => !!(st?.deckB?.loaded && Math.abs(st.crossfader ?? -1) < 0.45 && (st.eqLoA < 0.25 || st.killLoA) && (st.eqLoB >= 0.42 && !st.killLoB)),
+  },
+  {
+    col: 'djcol-mix', mtab: 'fx', title: '2. Post-Fader Echo Out',
+    msg: 'Tap ECHO A (or turn BEAT FX ON in 3/4 Echo) and pull Fader A down — listen to the tail ring cleanly!',
+    check: st => !!((st?.fxOn || st?.washOut) && (st.faderA ?? 1) < 0.35),
+  },
+  {
+    col: 'djcol-a', title: '3. Phrase-Locked Slip Roll',
+    msg: 'Hold 1/4 or 1/8 on Deck A to trigger a clickless beat roll, then release seamlessly back onto the beat.',
+    check: st => !!((st?.roll || 0) > 0),
+  },
+  {
+    col: 'djcol-b', pmode: 'cue', title: '4. Pioneer CDJ CUE & Hot Cues',
+    msg: 'Load or FRZ 4B on Deck B, tap Pad 1 to drop a Hot Cue, then tap CUE (or hold CUE + PLAY to latch!).',
+    check: st => !!(st?.deckB?.loaded && (st.deckB.hotCues?.some(v => v >= 0) || st.deckB.playing)),
+  },
+  {
+    col: 'djcol-mix', mtab: 'stem', title: '5. Live Vocal Stem Mashup',
+    msg: 'Drag Deck A BAS/DRM stems down (or tap VOC FX on Deck A) to isolate the vocal over Deck B.',
+    check: st => !!(st?.vocEchoA || (st?.stemBassA ?? 1) < 0.4 || (st?.stemDrumsA ?? 1) < 0.4),
+  },
 ];
 
+// Leading + Trailing Flush DJ Command Dispatcher (never drops final pointerup value!)
 function djSend(obj, immediate = false) {
-  const now = performance.now();
-  if (!immediate && now - djLastSend < 30) return;
-  djLastSend = now;
-  if (!wsCmd('dj', obj)) {
-    api('/api/dj', { method: 'POST', body: JSON.stringify(obj) }).catch(() => {});
+  Object.assign(djSendQueue, obj);
+  const flush = () => {
+    clearTimeout(djSendTimer); djSendTimer = 0;
+    const payload = djSendQueue;
+    djSendQueue = {};
+    if (!Object.keys(payload).length) return;
+    djLastSendAt = performance.now();
+    if (!wsCmd('dj', payload)) {
+      api('/api/dj', { method: 'POST', body: JSON.stringify(payload) }).catch(() => {});
+    }
+  };
+  if (immediate) { flush(); return; }
+  const elapsed = performance.now() - djLastSendAt;
+  if (elapsed >= 16) { flush(); }
+  else if (!djSendTimer) { djSendTimer = setTimeout(flush, 16 - elapsed); }
+}
+
+function decodeB64Bytes(b64) {
+  if (!b64) return null;
+  try {
+    const bin = atob(b64), out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  } catch { return null; }
+}
+
+function onDJStatePush(st) {
+  if (!st) return;
+  djState = st;
+  const db = st.deckB;
+  const sig = db?.loaded ? `${db.name}|${db.durationSec}|${db.rgbScroll?.length || 0}` : '';
+  if (sig !== djDeckBSig) {
+    djDeckBSig = sig;
+    djDeckBScroll = db?.rgbScroll ? decodeB64Bytes(db.rgbScroll) : null;
+    djDeckBOverview = db?.rgbOverview ? decodeB64Bytes(db.rgbOverview) : null;
+    djDeckBCps = db?.scrollColsPerSec || 50;
   }
+  if (djOpen) { renderDJ(); evaluateDJCoach(); }
+}
+
+function onDJMeterFrame(m) {
+  if (!djOpen || !m) return;
+  djPhaseA = m.ph || 0;
+  djAutoBpmA = m.ab || djAutoBpmA;
+  djEchoTailRMS = m.et || 0;
+  const setW = (id, v) => { const el = $(id); if (el) el.style.width = `${Math.min(100, Math.round((v || 0) * 100))}%`; };
+  const setL = (id, v) => { const el = $(id); if (el) el.style.left = `${Math.min(98, Math.round((v || 0) * 100))}%`; };
+  setW('#djvul', m.mL); setW('#djvur', m.mR);
+  setL('#djvupkl', m.pL); setL('#djvupkr', m.pR);
+  setW('#djvuA', Math.max(m.aL || 0, m.aR || 0));
+  setW('#djvuB', Math.max(m.bL || 0, m.bR || 0));
+  $('#djclipled')?.classList.toggle('on', !!m.cl);
+  if (djState?.deckB?.loaded) {
+    djState.deckB.pos = m.bp ?? djState.deckB.pos;
+    djState.deckB.slipPos = m.bs ?? djState.deckB.slipPos;
+    djState.deckB.playing = !!m.bpl;
+  }
+  if (djState) {
+    djState.seqStep = m.sq ?? djState.seqStep;
+    djState.autoBpmA = m.ab ?? djState.autoBpmA;
+    if (djState.autoBpmLock && m.ab && $('#djbpmval')) $('#djbpmval').textContent = Number(m.ab).toFixed(1);
+  }
+  // Beat phase indicator: compares Deck A beat phase against Deck B beat phase
+  const pb = $('#djphasebar');
+  if (pb) {
+    let diff = 0;
+    if (djState?.deckB?.loaded && djState.deckB.durationSec > 0 && (djState.deckB.bpm || 0) > 40) {
+      const secB = (djState.deckB.pos || 0) * djState.deckB.durationSec;
+      const bPeriod = 60 / djState.deckB.bpm;
+      const phB = (((secB - (djState.deckB.beatOffset || 0)) / bPeriod) % 1 + 1) % 1;
+      diff = phB - djPhaseA;
+      if (diff > 0.5) diff -= 1;
+      if (diff < -0.5) diff += 1;
+    } else {
+      diff = (djPhaseA - 0.5) * 0.25;
+    }
+    pb.style.left = `${Math.max(8, Math.min(92, 50 + diff * 84))}%`;
+    pb.style.background = Math.abs(diff) < 0.08 ? '#22c55e' : (Math.abs(diff) < 0.22 ? '#f59e0b' : '#ef4444');
+  }
+  // Update sequencer active column without full DOM thrash
+  if (djState?.seqPlaying && djStepBtns && !$('#djseqdrawer')?.hidden) {
+    const curS = m.sq ?? 0;
+    for (let i = 0; i < djStepBtns.length; i++) djStepBtns[i].classList.toggle('now', (+djStepBtns[i].dataset.step) === curS);
+  }
+  // Push incoming 50 Hz RGB columns into Deck A scrolling ring buffer
+  if (m.rgb) {
+    const bytes = decodeB64Bytes(m.rgb);
+    if (bytes && bytes.length >= 3) {
+      const cols = Math.floor(bytes.length / 3);
+      for (let i = 0; i < cols; i++) {
+        const dst = djWaveAHead * 3;
+        djWaveABuf[dst] = bytes[i * 3];
+        djWaveABuf[dst + 1] = bytes[i * 3 + 1];
+        djWaveABuf[dst + 2] = bytes[i * 3 + 2];
+        djWaveAHead = (djWaveAHead + 1) % 600;
+        if (djWaveAFill < 600) djWaveAFill++;
+      }
+    }
+  }
+  updateDJRemainAlarms();
+}
+
+function rgbColorForBand(lo, mid, hi) {
+  if (djWavePalette === '3b') {
+    // CDJ-3000 3Band: Dark Blue (Low) + Amber (Mid) + White (High)
+    const r = Math.min(255, Math.round(lo * 0.14 + mid * 0.96 + hi * 0.95));
+    const g = Math.min(255, Math.round(lo * 0.34 + mid * 0.62 + hi * 0.95));
+    const b = Math.min(255, Math.round(lo * 1.00 + mid * 0.12 + hi * 1.00));
+    return `rgb(${r},${g},${b})`;
+  }
+  // Classic RGB: Red (Bass) + Green (Mid) + Blue (High)
+  const r = Math.min(255, Math.round(lo * 1.15 + mid * 0.18));
+  const g = Math.min(255, Math.round(mid * 1.05 + hi * 0.32));
+  const b = Math.min(255, Math.round(hi * 1.18 + lo * 0.10));
+  return `rgb(${r},${g},${b})`;
+}
+
+function updateDJRemainAlarms() {
+  const remA = $('#djremA');
+  if (remA && S.tr?.d > 0) {
+    const left = Math.max(0, S.tr.d - currentPosMs() / 1000);
+    remA.textContent = `-${fmtT(left)}`;
+    remA.classList.toggle('warn', left <= 30 && left > 15);
+    remA.classList.toggle('crit', left <= 15 && S.s.state === 'playing');
+  } else if (remA) {
+    remA.textContent = '-0:00'; remA.classList.remove('warn', 'crit');
+  }
+  const remB = $('#djremB'), db = djState?.deckB;
+  if (remB && db?.loaded && db.durationSec > 0) {
+    const left = Math.max(0, db.durationSec * (1 - (db.pos || 0)));
+    remB.textContent = `-${fmtT(left)}`;
+    remB.classList.toggle('warn', !db.loop && left <= 30 && left > 15);
+    remB.classList.toggle('crit', !db.loop && left <= 15 && db.playing);
+  } else if (remB) {
+    remB.textContent = ''; remB.classList.remove('warn', 'crit');
+  }
+}
+
+function drawDJWaveforms() {
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  // 1. Deck A Live Scrolling 3-Band Waveform (playhead at center 50% — past on left, live pulse on right)
+  const cvA = $('#djwaveA');
+  if (cvA) {
+    const r = cvA.getBoundingClientRect();
+    const W = Math.max(200, Math.round(r.width || 600)), H = Math.max(24, Math.round(r.height || 30));
+    if (cvA.width !== Math.round(W * dpr) || cvA.height !== Math.round(H * dpr)) { cvA.width = Math.round(W * dpr); cvA.height = Math.round(H * dpr); }
+    const c = cvA.getContext('2d'); c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    c.clearRect(0, 0, W, H);
+    const playX = Math.round(W * 0.5);
+    const colW = 2.5, maxCols = Math.ceil(playX / colW);
+    const avail = Math.min(djWaveAFill, maxCols);
+    // Subtle beatgrid ticks on Deck A
+    const beatPx = (60 / Math.max(60, djState?.bpm || 124)) * 50 * colW;
+    c.strokeStyle = 'rgba(255,255,255,0.10)'; c.lineWidth = 1;
+    const offPx = djPhaseA * beatPx;
+    for (let x = playX - offPx; x >= 0; x -= beatPx) { c.beginPath(); c.moveTo(x, 0); c.lineTo(x, H); c.stroke(); }
+    for (let x = playX + (beatPx - offPx); x <= W; x += beatPx) { c.beginPath(); c.moveTo(x, 0); c.lineTo(x, H); c.stroke(); }
+    for (let k = 0; k < avail; k++) {
+      const ringIdx = (djWaveAHead - 1 - k + 600) % 600;
+      const lo = djWaveABuf[ringIdx * 3], mid = djWaveABuf[ringIdx * 3 + 1], hi = djWaveABuf[ringIdx * 3 + 2];
+      const mag = Math.max(lo, mid, hi) / 255;
+      if (mag < 0.015) continue;
+      const bh = Math.max(2, mag * (H - 4));
+      const x = playX - (k + 1) * colW;
+      c.fillStyle = rgbColorForBand(lo, mid, hi);
+      c.fillRect(x, (H - bh) * 0.5, Math.max(1.5, colW - 0.6), bh);
+    }
+    if (!avail) {
+      c.strokeStyle = 'rgba(56,189,248,0.22)'; c.lineWidth = 1;
+      c.beginPath(); c.moveTo(0, H * 0.5); c.lineTo(W, H * 0.5); c.stroke();
+    }
+    c.fillStyle = '#38bdf8'; c.fillRect(playX - 1, 0, 2, H);
+  }
+
+  // 2. Deck B Zoomed Scrolling Beatgrid Waveform + Hot Cues + Loop Bracket + Slip Ghost
+  const cvB = $('#djwaveB'), db = djState?.deckB;
+  if (cvB) {
+    const r = cvB.getBoundingClientRect();
+    const W = Math.max(200, Math.round(r.width || 600)), H = Math.max(24, Math.round(r.height || 30));
+    if (cvB.width !== Math.round(W * dpr) || cvB.height !== Math.round(H * dpr)) { cvB.width = Math.round(W * dpr); cvB.height = Math.round(H * dpr); }
+    const c = cvB.getContext('2d'); c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    c.clearRect(0, 0, W, H);
+    const playX = Math.round(W * 0.5);
+    if (db?.loaded && djDeckBScroll && djDeckBScroll.length >= 3 && db.durationSec > 0) {
+      const totalCols = Math.floor(djDeckBScroll.length / 3);
+      const curCol = (db.pos || 0) * totalCols;
+      const colW = 2.5, halfCols = Math.ceil(playX / colW);
+      // Loop highlight
+      if (db.loop && db.loopEnd > db.loopStart) {
+        const lx1 = playX + (db.loopStart * totalCols - curCol) * colW;
+        const lx2 = playX + (db.loopEnd * totalCols - curCol) * colW;
+        c.fillStyle = 'rgba(251,146,60,0.18)';
+        c.fillRect(Math.max(0, lx1), 0, Math.min(W, lx2) - Math.max(0, lx1), H);
+      }
+      // Beatgrid lines
+      const bPeriodSec = 60 / Math.max(60, db.bpm || 124);
+      const bCols = bPeriodSec * djDeckBCps;
+      const offCol = (db.beatOffset || 0) * djDeckBCps;
+      const firstBeat = Math.floor((curCol - halfCols - offCol) / bCols);
+      const lastBeat = Math.ceil((curCol + halfCols - offCol) / bCols);
+      for (let bi = firstBeat; bi <= lastBeat; bi++) {
+        const bx = playX + (offCol + bi * bCols - curCol) * colW;
+        if (bx < 0 || bx > W) continue;
+        const isDownbeat = ((bi % 4) + 4) % 4 === 0;
+        c.strokeStyle = isDownbeat ? 'rgba(251,146,60,0.55)' : 'rgba(255,255,255,0.11)';
+        c.lineWidth = isDownbeat ? 1.5 : 1;
+        c.beginPath(); c.moveTo(bx, 0); c.lineTo(bx, H); c.stroke();
+      }
+      // 3-band RGB waveform bars
+      const startI = Math.max(0, Math.floor(curCol - halfCols));
+      const endI = Math.min(totalCols - 1, Math.ceil(curCol + halfCols));
+      for (let i = startI; i <= endI; i++) {
+        const lo = djDeckBScroll[i * 3], mid = djDeckBScroll[i * 3 + 1], hi = djDeckBScroll[i * 3 + 2];
+        const mag = Math.max(lo, mid, hi) / 255;
+        if (mag < 0.015) continue;
+        const bh = Math.max(2, mag * (H - 4));
+        const x = playX + (i - curCol) * colW;
+        c.fillStyle = rgbColorForBand(lo, mid, hi);
+        c.fillRect(x, (H - bh) * 0.5, Math.max(1.5, colW - 0.6), bh);
+      }
+      // Hot Cue vertical colored flags
+      if (Array.isArray(db.hotCues)) {
+        db.hotCues.forEach((hc, idx) => {
+          if (hc == null || hc < 0) return;
+          const hx = playX + (hc * totalCols - curCol) * colW;
+          if (hx < 0 || hx > W) return;
+          c.fillStyle = DJ_HC_COLORS[idx % 8];
+          c.fillRect(hx - 1, 0, 2, H);
+          c.fillRect(hx - 1, 0, 7, 7);
+        });
+      }
+      // Slip ghost playhead
+      if (db.slip) {
+        const sx = playX + ((db.slipPos || 0) * totalCols - curCol) * colW;
+        if (sx >= 0 && sx <= W) { c.fillStyle = 'rgba(251,146,60,0.85)'; c.fillRect(sx - 1, 0, 2, H); }
+      }
+    } else {
+      c.strokeStyle = 'rgba(251,146,60,0.20)'; c.lineWidth = 1;
+      c.beginPath(); c.moveTo(0, H * 0.5); c.lineTo(W, H * 0.5); c.stroke();
+    }
+    c.fillStyle = '#fb923c'; c.fillRect(playX - 1, 0, 2, H);
+  }
+
+  // 3. Deck B Full-Track Overview Strip (#djwaveBov)
+  const cvOv = $('#djwaveBov');
+  if (cvOv) {
+    const r = cvOv.getBoundingClientRect();
+    const W = Math.max(200, Math.round(r.width || 600)), H = Math.max(8, Math.round(r.height || 10));
+    if (cvOv.width !== Math.round(W * dpr) || cvOv.height !== Math.round(H * dpr)) { cvOv.width = Math.round(W * dpr); cvOv.height = Math.round(H * dpr); }
+    const c = cvOv.getContext('2d'); c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    c.clearRect(0, 0, W, H);
+    if (db?.loaded && djDeckBOverview && djDeckBOverview.length >= 3) {
+      const n = Math.floor(djDeckBOverview.length / 3), step = W / n;
+      for (let i = 0; i < n; i++) {
+        const lo = djDeckBOverview[i * 3], mid = djDeckBOverview[i * 3 + 1], hi = djDeckBOverview[i * 3 + 2];
+        const mag = Math.max(lo, mid, hi) / 255;
+        const bh = Math.max(1.5, mag * (H - 1));
+        c.fillStyle = rgbColorForBand(lo, mid, hi);
+        c.fillRect(i * step, H - bh, Math.max(1, step - 0.3), bh);
+      }
+      if (db.loop && db.loopEnd > db.loopStart) {
+        c.fillStyle = 'rgba(251,146,60,0.34)';
+        c.fillRect(db.loopStart * W, 0, (db.loopEnd - db.loopStart) * W, H);
+      }
+      if (Array.isArray(db.hotCues)) {
+        db.hotCues.forEach((hc, idx) => {
+          if (hc == null || hc < 0) return;
+          c.fillStyle = DJ_HC_COLORS[idx % 8];
+          c.fillRect(hc * W - 1, 0, 2, H);
+        });
+      }
+      const px = Math.max(0, Math.min(W - 2, (db.pos || 0) * W));
+      c.fillStyle = '#ffffff'; c.fillRect(px, 0, 2, H);
+    }
+  }
+}
+
+function tickDJLoop(now) {
+  djAnimRAF = 0;
+  if (!djOpen) return;
+  const dt = djLastFrameAt ? Math.min(0.06, (now - djLastFrameAt) / 1000) : 0.016;
+  djLastFrameAt = now;
+  // Smooth 33.3 RPM hardware jog platter needles (200 deg/sec)
+  if (!djActiveDrag.has('jogA') && S.s.state === 'playing' && !djState?.brake) {
+    djAngleA = (djAngleA + (djState?.reverse ? -200 : 200) * dt) % 360;
+    const na = $('#djneedleA'); if (na) na.style.transform = `rotate(${djAngleA.toFixed(1)}deg)`;
+  }
+  const db = djState?.deckB;
+  if (!djActiveDrag.has('jogB') && db?.loaded && db.playing) {
+    const rate = (db.rate || 1) * (db.reverse ? -1 : 1);
+    djAngleB = (djAngleB + 200 * rate * dt) % 360;
+    const nb = $('#djneedleB'); if (nb) nb.style.transform = `rotate(${djAngleB.toFixed(1)}deg)`;
+    if (db.slip) {
+      djSlipAngleB = (djSlipAngleB + 200 * (db.rate || 1) * dt) % 360;
+      const sb = $('#djslipneedleB'); if (sb) { sb.hidden = false; sb.style.transform = `rotate(${djSlipAngleB.toFixed(1)}deg)`; }
+    }
+  }
+  drawDJWaveforms();
+  djAnimRAF = requestAnimationFrame(tickDJLoop);
 }
 
 function syncDJTrackHeader() {
@@ -4135,66 +4576,37 @@ function syncDJTrackHeader() {
     else { art.removeAttribute('src'); art.hidden = true; }
   }
   const pp = $('#djppicon'); if (pp) pp.innerHTML = `<use href="#${S.s.state === 'playing' ? 'i-pause' : 'i-play'}"/>`;
+  $('#djpp')?.classList.toggle('on', S.s.state === 'playing');
+  updateDJRemainAlarms();
 }
 
 function drawDJXY(fx = 0, fy = 0, active = false, force = false) {
   const cv = $('#djxy'); if (!cv) return;
-  const sig = `${fx.toFixed(3)}|${fy.toFixed(3)}|${active ? 1 : 0}|${isDark() ? 1 : 0}|${accentPref}`;
+  const sig = `${fx.toFixed(3)}|${fy.toFixed(3)}|${active ? 1 : 0}|${accentPref}`;
   if (!force && sig === djLastXYSig) return;
   djLastXYSig = sig;
   const r = cv.getBoundingClientRect();
   const dpr = Math.min(2, window.devicePixelRatio || 1);
-  const w = Math.max(120, Math.round(r.width || 240)), h = Math.max(80, Math.round(r.height || 130));
-  if (cv.width !== w * dpr || cv.height !== h * dpr) { cv.width = w * dpr; cv.height = h * dpr; }
+  const w = Math.max(120, Math.round(r.width || 220)), h = Math.max(68, Math.round(r.height || 92));
+  if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
   const c = cv.getContext('2d'); c.setTransform(dpr, 0, 0, dpr, 0, 0);
   c.clearRect(0, 0, w, h);
   const acc = normHex(accentPref) || '#e83b4a';
-  const sep = isDark() ? 'rgba(255,255,255,.10)' : 'rgba(17,17,20,.09)';
-  // Subtle grid lines
-  c.strokeStyle = sep; c.lineWidth = 1;
+  c.strokeStyle = 'rgba(255,255,255,0.10)'; c.lineWidth = 1;
   c.beginPath(); c.moveTo(w * 0.5, 0); c.lineTo(w * 0.5, h); c.moveTo(0, h * 0.5); c.lineTo(w, h * 0.5); c.stroke();
   const px = (fx * 0.5 + 0.5) * w, py = (1 - Math.max(0, Math.min(1, fy))) * h;
   if (active || Math.abs(fx) > 0.02 || fy > 0.04) {
-    const grd = c.createRadialGradient(px, py, 4, px, py, Math.max(w, h) * 0.42);
-    grd.addColorStop(0, `rgba(${accentNorm.map(v => Math.round(v * 255)).join(',')}, .28)`);
+    const grd = c.createRadialGradient(px, py, 3, px, py, Math.max(w, h) * 0.42);
+    grd.addColorStop(0, `rgba(${accentNorm.map(v => Math.round(v * 255)).join(',')}, .34)`);
     grd.addColorStop(1, 'transparent');
     c.fillStyle = grd; c.fillRect(0, 0, w, h);
-    c.strokeStyle = acc; c.globalAlpha = 0.45;
+    c.strokeStyle = acc; c.globalAlpha = 0.55;
     c.beginPath(); c.moveTo(px, 0); c.lineTo(px, h); c.moveTo(0, py); c.lineTo(w, py); c.stroke();
     c.globalAlpha = 1;
   }
-  c.fillStyle = active ? acc : (isDark() ? 'rgba(245,245,247,.55)' : 'rgba(17,17,20,.45)');
-  c.beginPath(); c.arc(px, py, active ? 9 : 6, 0, Math.PI * 2); c.fill();
-  c.strokeStyle = isDark() ? '#141417' : '#ffffff'; c.lineWidth = 2; c.stroke();
-}
-
-function drawDJWave(db, force = false) {
-  const cv = $('#djwave'); if (!cv) return;
-  const sig = `${db?.loaded ? 1 : 0}|${db?.name || ''}|${(db?.pos || 0).toFixed(3)}|${isDark() ? 1 : 0}|${accentPref}`;
-  if (!force && sig === djLastWaveSig) return;
-  djLastWaveSig = sig;
-  const r = cv.getBoundingClientRect();
-  const dpr = Math.min(2, window.devicePixelRatio || 1);
-  const w = Math.max(120, Math.round(r.width || 260)), h = Math.max(44, Math.round(r.height || 64));
-  if (cv.width !== w * dpr || cv.height !== h * dpr) { cv.width = w * dpr; cv.height = h * dpr; }
-  const c = cv.getContext('2d'); c.setTransform(dpr, 0, 0, dpr, 0, 0);
-  c.clearRect(0, 0, w, h);
-  const acc = normHex(accentPref) || '#e83b4a';
-  const dim = isDark() ? 'rgba(245,245,247,.20)' : 'rgba(17,17,20,.16)';
-  if (!db?.loaded || !Array.isArray(db.peaks) || !db.peaks.length) {
-    c.strokeStyle = dim; c.lineWidth = 1;
-    c.beginPath(); c.moveTo(10, h * 0.5); c.lineTo(w - 10, h * 0.5); c.stroke();
-    return;
-  }
-  const n = db.peaks.length, step = w / n, bw = Math.max(1.5, step - 1.2);
-  const posX = Math.max(0, Math.min(1, db.pos || 0)) * w;
-  for (let i = 0; i < n; i++) {
-    const x = i * step, bh = Math.max(3, db.peaks[i] * (h - 10));
-    c.fillStyle = x <= posX ? acc : dim;
-    c.fillRect(x, (h - bh) * 0.5, bw, bh);
-  }
-  c.fillStyle = isDark() ? '#ffffff' : '#111114';
-  c.fillRect(Math.max(0, Math.min(w - 2, posX - 1)), 2, 2, h - 4);
+  c.fillStyle = active ? acc : 'rgba(244,245,248,0.60)';
+  c.beginPath(); c.arc(px, py, active ? 8 : 5.5, 0, Math.PI * 2); c.fill();
+  c.strokeStyle = '#090a0e'; c.lineWidth = 2; c.stroke();
 }
 
 function buildDJSeqGrid() {
@@ -4210,48 +4622,162 @@ function buildDJSeqGrid() {
   djStepBtns = [...box.querySelectorAll('.dj-step')];
 }
 
+function setKnobVisual(box, val) {
+  const min = +(box.dataset.min ?? 0), max = +(box.dataset.max ?? 1);
+  const norm = Math.max(0, Math.min(1, (val - min) / Math.max(0.001, max - min)));
+  const deg = -135 + norm * 270;
+  box.querySelector('.dj-knob')?.style.setProperty('--deg', `${deg.toFixed(1)}deg`);
+}
+
+function formatKnobTip(key, val) {
+  if (key.startsWith('eq')) {
+    if (Math.abs(val - 0.5) < 0.02) return '0.0 dB';
+    if (val > 0.5) return `+${(6 * (val * 2 - 1)).toFixed(1)} dB`;
+    if (val < 0.03 && djState?.isoMode !== false) return '-∞ KILL';
+    return `${(-26 * (1 - val * 2)).toFixed(1)} dB`;
+  }
+  if (key.startsWith('filter')) {
+    if (Math.abs(val) < 0.03) return 'FLAT';
+    return val < 0 ? `LPF ${Math.round(-val * 100)}%` : `HPF ${Math.round(val * 100)}%`;
+  }
+  if (key.startsWith('stem')) return `${Math.round(val * 100)}%`;
+  return `${Math.round(val * 100)}%`;
+}
+
+function syncVerticalFader(el, val) {
+  if (!el) return;
+  const v = Math.max(0, Math.min(1, val ?? 1));
+  const fill = el.querySelector('.dj-vf-fill'), thumb = el.querySelector('.dj-vf-thumb');
+  const pct = 8 + (1 - v) * 84;
+  if (thumb) thumb.style.top = `${pct.toFixed(1)}%`;
+  if (fill) fill.style.height = `${Math.max(0, v * 84).toFixed(1)}%`;
+}
+
+function syncCrossfader(val) {
+  const th = $('#djxfthumb'), tr = $('#djxftrack');
+  const v = Math.max(-1, Math.min(1, val ?? -1));
+  const pct = 6 + ((v + 1) * 0.5) * 88;
+  if (th) th.style.left = `${pct.toFixed(1)}%`;
+  if (tr) tr.setAttribute('aria-valuenow', String(Math.round(v * 100)));
+}
+
+function syncPitchFader(rate, range = 0.08) {
+  const th = $('#djpitchthumb');
+  const delta = (rate ?? 1) - 1;
+  // Club polarity: DOWN = faster (+), UP = slower (-)
+  const norm = Math.max(-1, Math.min(1, delta / Math.max(0.01, range)));
+  const pct = 50 + norm * 42;
+  if (th) th.style.top = `${pct.toFixed(1)}%`;
+  const rst = $('#djpitchreset');
+  if (rst) rst.textContent = `${delta >= 0 ? '+' : ''}${(delta * 100).toFixed(1)}%`;
+  const rng = $('#djpitchrange');
+  if (rng) rng.textContent = `±${Math.round(range * 100)}%`;
+}
+
+function renderDeckBPads() {
+  const box = $('#djpadsB'); if (!box) return;
+  const db = djState?.deckB || { loaded: false };
+  const editBtn = $('#djsmpedit');
+  if (editBtn) { editBtn.hidden = djPadModeB !== 'smp'; editBtn.classList.toggle('on', djSmpEdit); }
+  if (djPadModeB === 'cue') {
+    const hcs = db.hotCues || [];
+    box.innerHTML = Array.from({ length: 8 }, (_, i) => {
+      const set = hcs[i] != null && hcs[i] >= 0;
+      const st = set ? ` style="background:${DJ_HC_COLORS[i]}"` : '';
+      return `<button type="button" class="dj-p8 ${set ? 'hc-set' : ''}" data-bpad="cue" data-idx="${i}"${st}>${set ? `HC ${i + 1}` : `SET ${i + 1}`}</button>`;
+    }).join('');
+  } else if (djPadModeB === 'loop') {
+    const defs = [
+      { l: '1/4', b: 0.25 }, { l: '1/2', b: 0.5 }, { l: '1B', b: 1 }, { l: '2B', b: 2 },
+      { l: '4B', b: 4 }, { l: '8B', b: 8 }, { l: '/2', sc: 0.5 }, { l: '×2', sc: 2 },
+    ];
+    box.innerHTML = defs.map(d => {
+      const on = d.b != null && db.loop && Math.abs((db.loopBeats || 0) - d.b) < 0.01;
+      return `<button type="button" class="dj-p8 ${on ? 'on' : ''}" data-bpad="${d.sc ? 'lscale' : 'loop'}" data-val="${d.sc ?? d.b}">${d.l}</button>`;
+    }).join('');
+  } else if (djPadModeB === 'jump') {
+    const jumps = [-8, -4, -2, -1, 1, 2, 4, 8];
+    box.innerHTML = jumps.map(j => `<button type="button" class="dj-p8" data-bpad="jump" data-val="${j}">${j > 0 ? `+${j}B` : `${j}B`}</button>`).join('');
+  } else {
+    const customMap = new Map((djState?.customPads || []).map(p => [p.pad, p.name]));
+    box.innerHTML = Array.from({ length: 8 }, (_, i) => {
+      const cn = customMap.get(i);
+      const lbl = djSmpEdit ? (cn ? `✕ ${cn.slice(0, 6)}` : `LOAD ${i + 1}`) : (cn ? cn.slice(0, 8) : DJ_PAD_DEFAULTS[i]);
+      return `<button type="button" class="dj-p8 ${djSmpEdit ? 'edit-armed' : (cn ? 'accent' : '')}" data-bpad="smp" data-idx="${i}">${esc(lbl)}</button>`;
+    }).join('');
+  }
+}
+
 function renderDJ() {
   if (!djState) return;
   syncDJTrackHeader();
-  if ($('#djbpmval')) $('#djbpmval').textContent = `${Math.round(djState.bpm || 124)} BPM`;
-  if ($('#djvul')) $('#djvul').style.width = `${Math.min(100, Math.round((djState.meterL || 0) * 100))}%`;
-  if ($('#djvur')) $('#djvur').style.width = `${Math.min(100, Math.round((djState.meterR || 0) * 100))}%`;
+  const bpmDisp = djState.autoBpmLock ? (djState.autoBpmA || djState.bpm || 124) : (djState.bpm || 124);
+  if ($('#djbpmval')) $('#djbpmval').textContent = Number(bpmDisp).toFixed(1);
+  $('#djsyncA')?.classList.toggle('on', !!djState.autoBpmLock);
+  $('#djautobpm')?.classList.toggle('on', !!djState.autoBpmLock);
+  $('#djpflsplit')?.classList.toggle('on', !!djState.pflSplit);
+  $('#djpflA')?.classList.toggle('on', !!djState.pflA);
+  $('#djpflB')?.classList.toggle('on', !!djState.pflB);
+  $('#djisomode')?.classList.toggle('on', djState.isoMode !== false);
+  if ($('#djisomode')) $('#djisomode').textContent = djState.isoMode !== false ? 'ISO' : 'EQ';
   $('#djrev')?.classList.toggle('on', !!djState.reverse);
   $('#djbrake')?.classList.toggle('on', !!djState.brake);
-  $$('[data-stut]').forEach(b => b.classList.toggle('on', (+b.dataset.stut) === (djState.stutter || 0)));
-  $$('.dj-kill').forEach(b => b.classList.toggle('on', !!djState['kill' + b.dataset.kill]));
-  const stEl = $('#djjogstate');
-  if (stEl) stEl.textContent = djState.brake ? 'BRAKE' : djState.reverse ? 'REV' : djState.stutter ? `1/${djState.stutter}` : 'LIVE';
+  $('#djvocecho')?.classList.toggle('on', !!djState.vocEchoA);
   $('#djwash')?.classList.toggle('on', !!djState.washOut);
-  $('#djfilterlatch')?.classList.toggle('on', djLatch);
-  if (!held($('#djfx-echo'))) { $('#djfx-echo').value = djState.echoWet ?? 0; setFill($('#djfx-echo')); }
-  if (!held($('#djfx-rev'))) { $('#djfx-rev').value = djState.reverbWet ?? 0; setFill($('#djfx-rev')); }
-  if (!held($('#djfx-crush'))) { $('#djfx-crush').value = Math.max(djState.distDrive ?? 0, djState.bitCrush ?? 0); setFill($('#djfx-crush')); }
-  if (!held($('#djfx-flange'))) { $('#djfx-flange').value = djState.flangeWet ?? 0; setFill($('#djfx-flange')); }
-  if (!held($('#djxf'))) { $('#djxf').value = djState.crossfader ?? -1; setFill($('#djxf')); }
-  drawDJXY(djState.filterX || 0, djState.filterY || 0, !!djState.filterActive);
+  $('#djjogmodeA')?.classList.toggle('on', djVinylModeA);
+  if ($('#djjogmodeA')) $('#djjogmodeA').textContent = djVinylModeA ? 'VNL' : 'CDJ';
+  $$('[data-roll]').forEach(b => b.classList.toggle('on', Math.abs((+b.dataset.roll) - (djState.roll || 0)) < 0.005));
+  const stA = $('#djjogstateA');
+  if (stA) stA.textContent = djState.brake ? 'BRK' : djState.reverse ? 'REV' : djState.roll ? `${djState.roll}B` : 'LIVE';
 
-  const db = djState.deckB || { loaded: false };
-  if ($('#djdeckb-name')) $('#djdeckb-name').textContent = db.loaded ? db.name : 'Tap Freeze 4B to loop Deck A, or Load a local track';
-  if ($('#djdeckb-dur')) $('#djdeckb-dur').textContent = db.loaded && db.durationSec ? fmtT(db.durationSec) : '';
-  const dbpp = $('#djdeckb-pp');
-  if (dbpp) { dbpp.textContent = db.playing ? 'Pause' : 'Play'; dbpp.classList.toggle('on', !!db.playing); }
-  $('#djdeckb-loop')?.classList.toggle('on', db.loop !== false);
-  $('#djdeckb-rev')?.classList.toggle('on', !!db.reverse);
-  const rSl = $('#djdeckb-rate');
-  if (rSl && !held(rSl)) { rSl.value = db.rate ?? 1; setFill(rSl); }
-  if ($('#djrateval')) $('#djrateval').textContent = `${Number(db.rate ?? 1).toFixed(2)}x`;
-  drawDJWave(db);
-
-  // Beat machine pads & 16-step grid
-  const customMap = new Map((djState.customPads || []).map(p => [p.pad, p.name]));
-  $$('#djpads .dj-pad').forEach(b => {
-    const idx = +b.dataset.pad, cn = customMap.get(idx);
-    b.textContent = cn ? cn.slice(0, 10) : DJ_PAD_DEFAULTS[idx];
-    b.classList.toggle('custom', !!cn);
+  // Knobs (skip actively dragged knob so user finger stays butter-smooth)
+  $$('#djlayer .dj-knob-box[data-knob]').forEach(box => {
+    const k = box.dataset.knob;
+    if (!djActiveDrag.has(k)) setKnobVisual(box, djState[k] ?? +(box.dataset.def ?? 0.5));
+    const killK = box.dataset.kill;
+    if (killK) box.classList.toggle('killed', !!djState[killK]);
+    else if (box.dataset.mute) box.classList.toggle('killed', (djState[k] ?? 1) < 0.04);
   });
+  if (!djActiveDrag.has('faderA')) syncVerticalFader($('#djfaderA'), djState.faderA ?? 1);
+  if (!djActiveDrag.has('faderB')) syncVerticalFader($('#djfaderB'), djState.faderB ?? 1);
+  if (!djActiveDrag.has('crossfader')) syncCrossfader(djState.crossfader ?? -1);
+
+  // Beat FX rack
+  $$('#djfxassign button').forEach(b => b.classList.toggle('on', b.dataset.fxa === (djState.fxAssign || 'A')));
+  $$('#djfxtypes button').forEach(b => b.classList.toggle('on', b.dataset.fxt === (djState.fxType || 'echo')));
+  $$('#djfxbands button').forEach(b => b.classList.toggle('on', djState['fxBand' + b.dataset.fxb] !== false));
+  const divObj = DJ_FX_DIVS.reduce((a, b) => Math.abs(b.v - (djState.echoBeats || 0.75)) < Math.abs(a.v - (djState.echoBeats || 0.75)) ? b : a, DJ_FX_DIVS[3]);
+  if ($('#djfxdivval')) $('#djfxdivval').textContent = divObj.l;
+  $('#djfxon')?.classList.toggle('on', !!djState.fxOn);
+  $$('#djxytarget button').forEach(b => b.classList.toggle('on', b.dataset.xyt === (djState.xyTarget || 'A')));
+  $('#djfilterlatch')?.classList.toggle('on', djLatch);
+  if (djMixTab === 'xy') drawDJXY(djState.filterX || 0, djState.filterY || 0, !!djState.filterActive);
+
+  // Crossfader curve label
+  const xfBtn = $('#djxfcurve');
+  if (xfBtn) xfBtn.textContent = `XF: ${(djState.xfCurve || 'smooth').toUpperCase()}`;
+
+  // Deck B Full CDJ state
+  const db = djState.deckB || { loaded: false };
+  if ($('#djdeckb-name')) $('#djdeckb-name').textContent = db.loaded ? db.name : 'Load or Freeze 4B';
+  const keyB = $('#djkeyB');
+  if (keyB) { keyB.hidden = !(db.loaded && db.key); if (db.key) keyB.textContent = db.key; }
+  $('#djloadlock')?.classList.toggle('on', db.loadLock !== false);
+  $('#djkeylock')?.classList.toggle('on', !!db.keyLock);
+  $('#djslipB')?.classList.toggle('on', !!db.slip);
+  $('#djrevB')?.classList.toggle('on', !!db.reverse);
+  $('#djquantB')?.classList.toggle('on', db.quantize !== false);
+  $('#djppB')?.classList.toggle('on', !!db.playing);
+  const ppB = $('#djppBicon'); if (ppB) ppB.innerHTML = `<use href="#${db.playing ? 'i-pause' : 'i-play'}"/>`;
+  if ($('#djslipneedleB')) $('#djslipneedleB').hidden = !db.slip;
+  if ($('#djjogstateB')) $('#djjogstateB').textContent = db.loaded ? (db.bpm ? `${Math.round(db.bpm * (db.rate || 1))}` : 'CDJ') : 'CDJ';
+  if (!djActiveDrag.has('pitchB')) syncPitchFader(db.rate ?? 1, db.pitchRange ?? 0.08);
+  renderDeckBPads();
+
+  // 16-Step Sequencer drawer
   const sqBtn = $('#djseqplay');
   if (sqBtn) { sqBtn.textContent = djState.seqPlaying ? 'Stop beat' : 'Play beat'; sqBtn.classList.toggle('on', !!djState.seqPlaying); }
+  $('#djseqopen')?.classList.toggle('on', !$('#djseqdrawer')?.hidden || !!djState.seqPlaying);
   buildDJSeqGrid();
   const grid = djState.seqGrid || [];
   const steps = djStepBtns || [...$$('#djseq .dj-step')];
@@ -4260,44 +4786,48 @@ function renderDJ() {
     btn.classList.toggle('on', !!grid[l]?.[s]);
     btn.classList.toggle('now', !!djState.seqPlaying && s === (djState.seqStep || 0));
   }
-  const jog = $('#djjog');
-  if (jog) {
-    const spin = S.s.state === 'playing' && !djState.brake;
-    jog.classList.toggle('spinning', spin && !djState.reverse);
-    jog.classList.toggle('reversing', spin && !!djState.reverse);
+  updateDJRemainAlarms();
+}
+
+function setDJMixTab(tab) {
+  djMixTab = tab;
+  $$('.dj-mtab').forEach(b => b.classList.toggle('on', b.dataset.mtab === tab));
+  ['eq', 'stem', 'fx', 'xy'].forEach(t => { const el = $(`#djmp-${t}`); if (el) el.hidden = t !== tab; });
+  if (tab === 'xy') requestAnimationFrame(() => drawDJXY(djState?.filterX || 0, djState?.filterY || 0, !!djState?.filterActive, true));
+}
+
+function showDJAcademy(idx = 0) {
+  djCoachOpen = true;
+  djCoachIdx = Math.max(0, Math.min(DJ_DRILLS.length - 1, idx));
+  const d = DJ_DRILLS[djCoachIdx];
+  $$('.dj-col.coach-hi').forEach(c => c.classList.remove('coach-hi'));
+  if (d.col) $(`#${d.col}`)?.classList.add('coach-hi');
+  if (d.mtab) setDJMixTab(d.mtab);
+  if (d.pmode) { djPadModeB = d.pmode; $$('#djpadmodesB button[data-pm]').forEach(b => b.classList.toggle('on', b.dataset.pm === d.pmode)); renderDeckBPads(); }
+  const passed = djCoachPassed.has(djCoachIdx);
+  const el = $('#djacademy');
+  if (el) { el.hidden = false; el.classList.toggle('passed', passed); }
+  if ($('#djcoachstep')) $('#djcoachstep').textContent = passed ? `PASS ${djCoachIdx + 1}/${DJ_DRILLS.length}` : `DRILL ${djCoachIdx + 1}/${DJ_DRILLS.length}`;
+  if ($('#djcoachtitle')) $('#djcoachtitle').textContent = d.title;
+  if ($('#djcoachmsg')) $('#djcoachmsg').textContent = d.msg;
+  if ($('#djcoachnext')) $('#djcoachnext').textContent = djCoachIdx === DJ_DRILLS.length - 1 ? 'Done' : 'Next';
+  $('#djtutbtn')?.classList.add('on');
+}
+function evaluateDJCoach() {
+  if (!djCoachOpen || !djState) return;
+  const d = DJ_DRILLS[djCoachIdx];
+  if (d?.check && !djCoachPassed.has(djCoachIdx) && d.check(djState)) {
+    djCoachPassed.add(djCoachIdx);
+    showDJAcademy(djCoachIdx);
+    toast(`Drill passed: ${d.title}`);
   }
 }
-
-function setDJTab(tab) {
-  $$('.dj-subtab').forEach(b => b.classList.toggle('on', b.dataset.djtab === tab));
-  if ($('#djpane-deckb')) $('#djpane-deckb').hidden = tab !== 'deckb';
-  if ($('#djpane-beats')) $('#djpane-beats').hidden = tab !== 'beats';
-  if ($('#djdeckb-acts')) $('#djdeckb-acts').hidden = tab !== 'deckb';
-  if ($('#djbeats-acts')) $('#djbeats-acts').hidden = tab !== 'beats';
-  if (tab === 'deckb' && djState?.deckB) requestAnimationFrame(() => drawDJWave(djState.deckB, true));
-}
-
-function showDJTut(step = 0) {
-  djTutStep = Math.max(0, Math.min(DJ_TUT_STEPS.length - 1, step));
-  const s = DJ_TUT_STEPS[djTutStep];
-  $$('.dj-col.tut-hi').forEach(c => c.classList.remove('tut-hi'));
-  if (s.tab) setDJTab(s.tab);
-  if (s.col) $(`#${s.col}`)?.classList.add('tut-hi');
-  if ($('#djtutstep')) $('#djtutstep').textContent = `${djTutStep + 1} of ${DJ_TUT_STEPS.length}`;
-  if ($('#djtuttitle')) $('#djtuttitle').textContent = s.title;
-  if ($('#djtutbody')) $('#djtutbody').textContent = s.body;
-  if ($('#djtutnext')) $('#djtutnext').textContent = djTutStep === DJ_TUT_STEPS.length - 1 ? 'Start mixing' : 'Next';
-  if ($('#djtut')) $('#djtut').hidden = false;
-}
-function closeDJTut() {
-  if ($('#djtut')) $('#djtut').hidden = true;
-  $$('.dj-col.tut-hi').forEach(c => c.classList.remove('tut-hi'));
-  try { localStorage.setItem('sonoris_dj_tut_v1', '1'); } catch {}
-}
-
-async function pollDJOnce() {
-  if (!djOpen) return;
-  try { djState = await api('/api/dj'); renderDJ(); } catch {}
+function closeDJAcademy() {
+  djCoachOpen = false;
+  if ($('#djacademy')) $('#djacademy').hidden = true;
+  $$('.dj-col.coach-hi').forEach(c => c.classList.remove('coach-hi'));
+  $('#djtutbtn')?.classList.remove('on');
+  try { localStorage.setItem('sonoris_dj_tut_v2', '1'); } catch {}
 }
 
 function setDJOpen(open, fromOrientation = false) {
@@ -4309,28 +4839,41 @@ function setDJOpen(open, fromOrientation = false) {
   document.body.classList.toggle('dj-open', djOpen);
   if ($('#djlayer')) $('#djlayer').hidden = !djOpen;
   $('#npdjbtn')?.classList.toggle('on', djOpen);
-  clearInterval(djPollT); djPollT = 0;
+  if (djAnimRAF) { cancelAnimationFrame(djAnimRAF); djAnimRAF = 0; }
   if (djOpen) {
     buildDJSeqGrid();
     djSend({ enabled: true }, true);
     syncDJTrackHeader();
-    pollDJOnce();
-    djPollT = setInterval(pollDJOnce, 250);
-    requestAnimationFrame(() => { drawDJXY(djState?.filterX || 0, djState?.filterY || 0, !!djState?.filterActive, true); drawDJWave(djState?.deckB, true); });
-    if (!localStorage.getItem('sonoris_dj_tut_v1')) showDJTut(0);
+    api('/api/dj').then(onDJStatePush).catch(() => {});
+    djLastFrameAt = performance.now();
+    djAnimRAF = requestAnimationFrame(tickDJLoop);
+    requestAnimationFrame(() => { if (djMixTab === 'xy') drawDJXY(djState?.filterX || 0, djState?.filterY || 0, !!djState?.filterActive, true); });
   } else {
-    closeDJTut();
+    closeDJAcademy();
+    if ($('#djbpmpop')) $('#djbpmpop').hidden = true;
+    if ($('#djseqdrawer')) $('#djseqdrawer').hidden = true;
+    djSend({ enabled: false }, true);
     requestAnimationFrame(() => LiquidGL.resizeAll());
   }
 }
 
 $('#npdjbtn')?.addEventListener('click', () => setDJOpen(!djOpen, false));
 $('#djclose')?.addEventListener('click', () => setDJOpen(false, false));
-$('#djtutbtn')?.addEventListener('click', () => showDJTut(0));
-$('#djtutskip')?.addEventListener('click', closeDJTut);
-$('#djtutnext')?.addEventListener('click', () => djTutStep < DJ_TUT_STEPS.length - 1 ? showDJTut(djTutStep + 1) : closeDJTut());
+$('#rgopendj')?.addEventListener('click', () => {
+  if (activeTab !== 'now') switchTab('now', 'none');
+  setDJOpen(true, false);
+});
+$('#djtutbtn')?.addEventListener('click', () => djCoachOpen ? closeDJAcademy() : showDJAcademy(djCoachIdx));
+$('#djcoachclose')?.addEventListener('click', closeDJAcademy);
+$('#djcoachprev')?.addEventListener('click', () => showDJAcademy(djCoachIdx - 1));
+$('#djcoachnext')?.addEventListener('click', () => djCoachIdx < DJ_DRILLS.length - 1 ? showDJAcademy(djCoachIdx + 1) : closeDJAcademy());
+$('#djblindbtn')?.addEventListener('click', () => {
+  djBlindMode = !djBlindMode;
+  document.body.classList.toggle('dj-blind', djBlindMode);
+  $('#djblindbtn')?.classList.toggle('on', djBlindMode);
+});
 
-// Auto-rotate iPhone into Horizontal DJ Deck when on Now tab
+// Strict Mobile Landscape Routing: Now tab rotates into DJ Deck; other tabs show #rotateguard
 const landscapeDJMQ = matchMedia('(orientation: landscape) and (max-height: 500px)');
 function checkAutoLandscapeDJ() {
   if (!$('#auth').hidden) return;
@@ -4344,11 +4887,282 @@ function checkAutoLandscapeDJ() {
 landscapeDJMQ.addEventListener?.('change', checkAutoLandscapeDJ);
 addEventListener('orientationchange', () => setTimeout(checkAutoLandscapeDJ, 120));
 
-// Deck A transport + performance controls
-$('#djprev')?.addEventListener('click', () => skipTrack(-1));
-$('#djpp')?.addEventListener('click', togglePlay);
-$('#djnext')?.addEventListener('click', () => skipTrack(1));
+// Zone 1A / 1B Controls: BPM Popover, Waveform Palette, PFL Split, Load Lock
+$('#djbpmbtn')?.addEventListener('click', () => {
+  const pop = $('#djbpmpop'); if (!pop) return;
+  pop.hidden = !pop.hidden;
+  $('#djbpmbtn')?.classList.toggle('on', !pop.hidden);
+});
+on($('#djbpmpop'), 'click', 'button[data-bpm]', (_, b) => {
+  const next = Math.max(60, Math.min(200, Math.round(((djState?.bpm || 124) + (+b.dataset.bpm)) * 10) / 10));
+  if (djState) { djState.bpm = next; djState.autoBpmLock = false; }
+  djSend({ bpm: next }, true); renderDJ();
+});
+on($('#djbpmpop'), 'click', 'button[data-bpmmul]', (_, b) => {
+  const next = Math.max(60, Math.min(200, Math.round(((djState?.bpm || 124) * (+b.dataset.bpmmul)) * 10) / 10));
+  if (djState) { djState.bpm = next; djState.autoBpmLock = false; }
+  djSend({ bpm: next }, true); renderDJ();
+});
+const toggleAutoBpm = () => {
+  const v = !djState?.autoBpmLock;
+  if (djState) djState.autoBpmLock = v;
+  djSend({ autoBpmLock: v }, true); renderDJ();
+};
+$('#djautobpm')?.addEventListener('click', toggleAutoBpm);
+$('#djsyncA')?.addEventListener('click', toggleAutoBpm);
+$('#djtap')?.addEventListener('click', () => {
+  const now = performance.now();
+  djTapTimes = djTapTimes.filter(t => now - t < 2500);
+  djTapTimes.push(now);
+  if (djTapTimes.length >= 2) {
+    let sum = 0; for (let i = 1; i < djTapTimes.length; i++) sum += djTapTimes[i] - djTapTimes[i - 1];
+    const bpm = Math.max(60, Math.min(200, Math.round((60000 / (sum / (djTapTimes.length - 1))) * 10) / 10));
+    if (djState) { djState.bpm = bpm; djState.autoBpmLock = false; }
+    djSend({ bpm }, true); renderDJ();
+  }
+});
+$('#djwavemode')?.addEventListener('click', () => {
+  djWavePalette = djWavePalette === 'rgb' ? '3b' : 'rgb';
+  $('#djwavemode').textContent = djWavePalette === 'rgb' ? 'RGB' : '3B';
+  drawDJWaveforms();
+});
+$('#djpflsplit')?.addEventListener('click', () => {
+  const v = !djState?.pflSplit; if (djState) djState.pflSplit = v;
+  djSend({ pflSplit: v }, true); renderDJ();
+  toast(v ? 'Split-Cue on (L=Cue / R=Master)' : 'Split-Cue off');
+});
+$('#djpflA')?.addEventListener('click', () => { const v = !djState?.pflA; if (djState) djState.pflA = v; djSend({ pflA: v }, true); renderDJ(); });
+$('#djpflB')?.addEventListener('click', () => { const v = !djState?.pflB; if (djState) djState.pflB = v; djSend({ pflB: v }, true); renderDJ(); });
+$('#djloadlock')?.addEventListener('click', () => {
+  const v = !(djState?.deckB?.loadLock !== false);
+  if (djState?.deckB) djState.deckB.loadLock = v;
+  djSend({ deckBLoadLock: v }, true); renderDJ();
+});
+
+// Deck B Full-Track Overview Needle-Drop (protected by LOAD LOCK)
+$('#djwaveBov')?.addEventListener('pointerdown', e => {
+  const db = djState?.deckB; if (!db?.loaded) return;
+  if (db.loadLock !== false && db.playing && (djState.crossfader ?? -1) > -0.95) {
+    return toast('Deck B Load Lock active (pause or unlock to needle-drop)');
+  }
+  const r = e.currentTarget.getBoundingClientRect();
+  const frac = Math.max(0, Math.min(1, (e.clientX - r.left) / Math.max(20, r.width)));
+  db.pos = frac; drawDJWaveforms(); djSend({ deckBSeek: frac }, true);
+});
+
+// Tactile Vertical-Drag Rotary Knobs (110px sweep, ±4% center detent, double-tap reset, floating tip, tap-label Kill/Mute!)
+(() => {
+  const tip = $('#djknobtip');
+  let lastTap = { k: '', at: 0 };
+  $$('#djlayer .dj-knob-box[data-knob]').forEach(box => {
+    const key = box.dataset.knob;
+    const min = +(box.dataset.min ?? 0), max = +(box.dataset.max ?? 1), def = +(box.dataset.def ?? 0.5);
+    const killKey = box.dataset.kill || '', isStemMute = box.dataset.mute === '1';
+    const lab = box.querySelector('button.dj-klab');
+    if (lab) {
+      lab.addEventListener('click', e => {
+        e.stopPropagation();
+        if (killKey) {
+          const next = !djState?.[killKey];
+          if (djState) djState[killKey] = next;
+          djSend({ [killKey]: next }, true); renderDJ(); evaluateDJCoach();
+        } else if (isStemMute) {
+          const next = (djState?.[key] ?? 1) > 0.05 ? 0 : 1;
+          if (djState) djState[key] = next;
+          djSend({ [key]: next }, true); renderDJ(); evaluateDJCoach();
+        }
+      });
+    }
+    let down = false, startY = 0, startVal = def, curVal = def;
+    const posTip = e => {
+      if (!tip) return;
+      tip.textContent = formatKnobTip(key, curVal);
+      tip.style.left = `${Math.max(46, Math.min(innerWidth - 46, e.clientX))}px`;
+      tip.style.top = `${Math.max(36, e.clientY - 26)}px`;
+      tip.hidden = false;
+    };
+    box.addEventListener('pointerdown', e => {
+      if (e.target.closest('button.dj-klab')) return;
+      e.preventDefault();
+      const now = performance.now();
+      if (lastTap.k === key && now - lastTap.at < 270) {
+        lastTap = { k: '', at: 0 };
+        if (djState) { djState[key] = def; if (killKey) djState[killKey] = false; }
+        setKnobVisual(box, def);
+        djSend(killKey ? { [key]: def, [killKey]: false } : { [key]: def }, true);
+        renderDJ(); evaluateDJCoach();
+        return;
+      }
+      lastTap = { k: key, at: now };
+      down = true; startY = e.clientY;
+      startVal = djState?.[key] ?? def; curVal = startVal;
+      djActiveDrag.add(key); box.classList.add('dragging');
+      posTip(e);
+      try { box.setPointerCapture(e.pointerId); } catch {}
+    });
+    box.addEventListener('pointermove', e => {
+      if (!down) return;
+      const dy = startY - e.clientY;
+      let v = startVal + (dy / 110) * (max - min);
+      v = Math.max(min, Math.min(max, v));
+      // ±4% magnetic center detent at default unity (12:00)
+      if (Math.abs(v - def) < (max - min) * 0.04) v = def;
+      curVal = Math.round(v * 1000) / 1000;
+      if (djState) djState[key] = curVal;
+      setKnobVisual(box, curVal); posTip(e);
+      djSend({ [key]: curVal }, false);
+    });
+    const end = () => {
+      if (!down) return;
+      down = false; djActiveDrag.delete(key); box.classList.remove('dragging');
+      if (tip) tip.hidden = true;
+      djSend({ [key]: curVal }, true); evaluateDJCoach();
+    };
+    box.addEventListener('pointerup', end); box.addEventListener('pointercancel', end);
+  });
+})();
+
+// Dual Vertical Channel Upfaders (#djfaderA, #djfaderB)
+$$('.dj-vfader').forEach(el => {
+  const key = el.dataset.fader;
+  let down = false, curVal = 1;
+  const apply = (e, imm) => {
+    const r = el.getBoundingClientRect();
+    curVal = Math.round(Math.max(0, Math.min(1, 1 - (e.clientY - r.top) / Math.max(20, r.height))) * 1000) / 1000;
+    if (djState) djState[key] = curVal;
+    syncVerticalFader(el, curVal);
+    djSend({ [key]: curVal }, imm);
+  };
+  el.addEventListener('pointerdown', e => { e.preventDefault(); down = true; djActiveDrag.add(key); try { el.setPointerCapture(e.pointerId); } catch {} apply(e, true); });
+  el.addEventListener('pointermove', e => { if (down) apply(e, false); });
+  const end = () => { if (!down) return; down = false; djActiveDrag.delete(key); djSend({ [key]: curVal }, true); evaluateDJCoach(); };
+  el.addEventListener('pointerup', end); el.addEventListener('pointercancel', end);
+});
+
+// Permanent Hardware Crossfader (#djxftrack) with double-tap center snap
+(() => {
+  const tr = $('#djxftrack'); if (!tr) return;
+  let down = false, curVal = -1, lastTap = 0;
+  const apply = (e, imm) => {
+    const r = tr.getBoundingClientRect();
+    let v = Math.max(-1, Math.min(1, ((e.clientX - r.left) / Math.max(20, r.width)) * 2 - 1));
+    if (Math.abs(v) < 0.04) v = 0;
+    curVal = Math.round(v * 1000) / 1000;
+    if (djState) djState.crossfader = curVal;
+    syncCrossfader(curVal);
+    djSend({ crossfader: curVal }, imm);
+  };
+  tr.addEventListener('pointerdown', e => {
+    e.preventDefault();
+    const now = performance.now();
+    if (now - lastTap < 270) { lastTap = 0; curVal = 0; if (djState) djState.crossfader = 0; syncCrossfader(0); djSend({ crossfader: 0 }, true); evaluateDJCoach(); return; }
+    lastTap = now; down = true; djActiveDrag.add('crossfader');
+    try { tr.setPointerCapture(e.pointerId); } catch {}
+    apply(e, true);
+  });
+  tr.addEventListener('pointermove', e => { if (down) apply(e, false); });
+  const end = () => { if (!down) return; down = false; djActiveDrag.delete('crossfader'); djSend({ crossfader: curVal }, true); evaluateDJCoach(); };
+  tr.addEventListener('pointerup', end); tr.addEventListener('pointercancel', end);
+})();
+
+// Club-Polarity Vertical Pitch Fader on Deck B (DOWN = Faster +, UP = Slower -)
+(() => {
+  const tr = $('#djpitchtrack'); if (!tr) return;
+  let down = false, curRate = 1;
+  const apply = (e, imm) => {
+    const range = djState?.deckB?.pitchRange ?? 0.08;
+    const r = tr.getBoundingClientRect();
+    let norm = Math.max(-1, Math.min(1, ((e.clientY - r.top) / Math.max(20, r.height)) * 2 - 1));
+    if (Math.abs(norm) < 0.05) norm = 0;
+    curRate = Math.round((1 + norm * range) * 10000) / 10000;
+    if (djState?.deckB) djState.deckB.rate = curRate;
+    syncPitchFader(curRate, range);
+    djSend({ deckBRate: curRate }, imm);
+  };
+  tr.addEventListener('pointerdown', e => { e.preventDefault(); down = true; djActiveDrag.add('pitchB'); try { tr.setPointerCapture(e.pointerId); } catch {} apply(e, true); });
+  tr.addEventListener('pointermove', e => { if (down) apply(e, false); });
+  const end = () => { if (!down) return; down = false; djActiveDrag.delete('pitchB'); djSend({ deckBRate: curRate }, true); };
+  tr.addEventListener('pointerup', end); tr.addEventListener('pointercancel', end);
+})();
+$('#djpitchrange')?.addEventListener('click', () => {
+  const cur = djState?.deckB?.pitchRange ?? 0.08;
+  const idx = DJ_PITCH_RANGES.findIndex(v => Math.abs(v - cur) < 0.01);
+  const next = DJ_PITCH_RANGES[(idx + 1) % DJ_PITCH_RANGES.length];
+  if (djState?.deckB) djState.deckB.pitchRange = next;
+  djSend({ deckBPitchRange: next }, true); renderDJ();
+});
+$('#djpitchreset')?.addEventListener('click', () => {
+  if (djState?.deckB) djState.deckB.rate = 1;
+  djSend({ deckBRate: 1 }, true); renderDJ();
+});
+$('#djkeylock')?.addEventListener('click', () => {
+  const v = !djState?.deckB?.keyLock; if (djState?.deckB) djState.deckB.keyLock = v;
+  djSend({ deckBKeyLock: v }, true); renderDJ();
+});
+
+// Dual-Zone Hardware Jog Wheels (Inner <72% = Vinyl Scratch/Backspin; Outer >=72% = Pitch Bend)
+function bindDualZoneJog(el, isDeckB) {
+  if (!el) return;
+  const dragKey = isDeckB ? 'jogB' : 'jogA';
+  let down = false, innerZone = false, lastAng = 0, lastAt = 0;
+  const angOf = e => { const r = el.getBoundingClientRect(); return Math.atan2(e.clientY - (r.top + r.height * 0.5), e.clientX - (r.left + r.width * 0.5)); };
+  el.addEventListener('pointerdown', e => {
+    e.preventDefault(); down = true; djActiveDrag.add(dragKey); el.classList.add('active');
+    const r = el.getBoundingClientRect();
+    const dist = Math.hypot(e.clientX - (r.left + r.width * 0.5), e.clientY - (r.top + r.height * 0.5)) / (r.width * 0.5);
+    innerZone = isDeckB ? (dist < 0.72) : (djVinylModeA && dist < 0.72);
+    lastAng = angOf(e); lastAt = performance.now();
+    if (innerZone) djSend(isDeckB ? { deckBJogTouch: true, deckBJogVel: 0 } : { jogTouchA: true, jogVelA: 0 }, true);
+    try { el.setPointerCapture(e.pointerId); } catch {}
+  });
+  el.addEventListener('pointermove', e => {
+    if (!down) return;
+    const now = performance.now(), a = angOf(e);
+    let da = a - lastAng;
+    if (da > Math.PI) da -= Math.PI * 2;
+    if (da < -Math.PI) da += Math.PI * 2;
+    const dt = Math.max(0.008, (now - lastAt) / 1000);
+    lastAng = a; lastAt = now;
+    const degDelta = da * 180 / Math.PI;
+    if (isDeckB) {
+      djAngleB = (djAngleB + degDelta) % 360;
+      const nb = $('#djneedleB'); if (nb) nb.style.transform = `rotate(${djAngleB.toFixed(1)}deg)`;
+      const vel = Math.max(-4, Math.min(4, (da / dt) / 3.4));
+      if (innerZone) djSend({ deckBJogVel: +vel.toFixed(3) }, false);
+      else djSend({ deckBPitchBend: +Math.max(-0.06, Math.min(0.06, vel * 0.025)).toFixed(4) }, false);
+    } else {
+      djAngleA = (djAngleA + degDelta) % 360;
+      const na = $('#djneedleA'); if (na) na.style.transform = `rotate(${djAngleA.toFixed(1)}deg)`;
+      const vel = Math.max(-4, Math.min(1, (da / dt) / 3.4));
+      if (innerZone) djSend({ jogVelA: +vel.toFixed(3) }, false);
+    }
+  });
+  const end = () => {
+    if (!down) return; down = false; djActiveDrag.delete(dragKey); el.classList.remove('active');
+    if (isDeckB) djSend(innerZone ? { deckBJogTouch: false, deckBJogVel: 0 } : { deckBPitchBend: 0 }, true);
+    else if (innerZone) djSend({ jogTouchA: false }, true);
+  };
+  el.addEventListener('pointerup', end); el.addEventListener('pointercancel', end);
+}
+bindDualZoneJog($('#djjogA'), false);
+bindDualZoneJog($('#djjogB'), true);
+
+// Deck A Performance Controls (Freeze 4B/8B, REV, VNL, Slip Loop Roll 1/8–1B, Brake, Backspin, VOC FX, WASH)
+async function doFreezeLoop(beats) {
+  try {
+    const r = await api('/api/dj/freeze', { method: 'POST', body: JSON.stringify({ beats }) });
+    if (!r?.ok) return toast(r?.error === 'no_audio_buffered' ? 'Play audio first to capture a loop' : 'Could not freeze loop');
+    api('/api/dj').then(onDJStatePush).catch(() => {});
+    toast(`Frozen ${beats}-beat loop to Deck B`);
+  } catch { toast('Could not freeze loop'); }
+}
+$('#djfreeze4')?.addEventListener('click', () => doFreezeLoop(4));
+$('#djfreeze8')?.addEventListener('click', () => doFreezeLoop(8));
 $('#djrev')?.addEventListener('click', () => { const v = !djState?.reverse; if (djState) djState.reverse = v; djSend({ reverse: v }, true); renderDJ(); });
+$('#djjogmodeA')?.addEventListener('click', () => { djVinylModeA = !djVinylModeA; renderDJ(); });
+$('#djbackspin')?.addEventListener('click', () => { djSend({ backspinA: true }, true); toast('Backspin!'); });
+$('#djvocecho')?.addEventListener('click', () => { const v = !djState?.vocEchoA; if (djState) djState.vocEchoA = v; djSend({ vocEchoA: v }, true); renderDJ(); evaluateDJCoach(); });
+$('#djwash')?.addEventListener('click', () => { const v = !djState?.washOut; if (djState) djState.washOut = v; djSend({ washOut: v }, true); renderDJ(); evaluateDJCoach(); });
 (() => {
   const b = $('#djbrake'); if (!b) return;
   const setB = v => { if (djState) djState.brake = v; djSend({ brake: v }, true); renderDJ(); };
@@ -4356,57 +5170,52 @@ $('#djrev')?.addEventListener('click', () => { const v = !djState?.reverse; if (
   const off = () => { if (djState?.brake) setB(false); };
   b.addEventListener('pointerup', off); b.addEventListener('pointercancel', off); b.addEventListener('pointerleave', off);
 })();
-$$('[data-stut]').forEach(btn => {
-  const div = +btn.dataset.stut;
-  const onS = e => { e.preventDefault(); if (djState) djState.stutter = div; djSend({ stutter: div }, true); renderDJ(); };
-  const offS = () => { if (djState?.stutter === div) { djState.stutter = 0; djSend({ stutter: 0 }, true); renderDJ(); } };
-  btn.addEventListener('pointerdown', onS);
-  btn.addEventListener('pointerup', offS); btn.addEventListener('pointercancel', offS); btn.addEventListener('pointerleave', offS);
+$$('[data-roll]').forEach(btn => {
+  const rb = +btn.dataset.roll;
+  const onR = e => { e.preventDefault(); if (djState) djState.roll = rb; djSend({ roll: rb }, true); renderDJ(); evaluateDJCoach(); };
+  const offR = () => { if (djState && Math.abs((djState.roll || 0) - rb) < 0.005) { djState.roll = 0; djSend({ roll: 0 }, true); renderDJ(); } };
+  btn.addEventListener('pointerdown', onR);
+  btn.addEventListener('pointerup', offR); btn.addEventListener('pointercancel', offR); btn.addEventListener('pointerleave', offR);
 });
-$$('.dj-kill').forEach(btn => {
-  btn.addEventListener('click', () => {
-    const k = 'kill' + btn.dataset.kill;
-    const next = !djState?.[k];
-    if (djState) djState[k] = next;
-    djSend({ [k]: next }, true);
-    renderDJ();
-  });
-});
-// Deck A Jog Wheel: drag backward/left to backspin reverse live audio
-(() => {
-  const jog = $('#djjog'); if (!jog) return;
-  let down = false, lx = 0, scratching = false;
-  jog.addEventListener('pointerdown', e => {
-    e.preventDefault(); down = true; lx = e.clientX; scratching = false;
-    jog.classList.add('active');
-    try { jog.setPointerCapture(e.pointerId); } catch {}
-  });
-  jog.addEventListener('pointermove', e => {
-    if (!down) return;
-    const dx = e.clientX - lx; lx = e.clientX;
-    djAngle = (djAngle + dx * 1.6) % 360;
-    const art = $('#djart'); if (art && !art.hidden) art.style.transform = `rotate(${djAngle.toFixed(1)}deg)`;
-    if (dx < -2 && !scratching) { scratching = true; if (djState) djState.reverse = true; djSend({ reverse: true }, true); renderDJ(); }
-    else if (dx > 3 && scratching) { scratching = false; if (djState) djState.reverse = false; djSend({ reverse: false }, true); renderDJ(); }
-  });
-  const end = () => {
-    if (!down) return; down = false; jog.classList.remove('active');
-    if (scratching) { scratching = false; if (djState) djState.reverse = false; djSend({ reverse: false }, true); renderDJ(); }
-  };
-  jog.addEventListener('pointerup', end); jog.addEventListener('pointercancel', end);
-})();
 
-// Center Mixer: XY Filter Pad, Latch, Wash Out, FX Sliders, Crossfader, BPM & Tap Tempo
+// Center Mixer Mode Switcher, ISO/EQ Toggle, Post-Fader Beat FX Rack, XY Pad & Footer Utilities
+on($('#djcol-mix'), 'click', '.dj-mtab', (_, b) => setDJMixTab(b.dataset.mtab));
+$('#djisomode')?.addEventListener('click', () => { const v = !(djState?.isoMode !== false); if (djState) djState.isoMode = v; djSend({ isoMode: v }, true); renderDJ(); });
+on($('#djfxassign'), 'click', 'button[data-fxa]', (_, b) => { if (djState) djState.fxAssign = b.dataset.fxa; djSend({ fxAssign: b.dataset.fxa }, true); renderDJ(); });
+on($('#djfxtypes'), 'click', 'button[data-fxt]', (_, b) => { if (djState) djState.fxType = b.dataset.fxt; djSend({ fxType: b.dataset.fxt }, true); renderDJ(); });
+on($('#djfxbands'), 'click', 'button[data-fxb]', (_, b) => {
+  const k = 'fxBand' + b.dataset.fxb;
+  const v = !(djState?.[k] !== false);
+  if (djState) djState[k] = v;
+  djSend({ [k]: v }, true); renderDJ();
+});
+const stepFXDiv = dir => {
+  const cur = djState?.echoBeats || 0.75;
+  let idx = DJ_FX_DIVS.reduce((bi, d, i) => Math.abs(d.v - cur) < Math.abs(DJ_FX_DIVS[bi].v - cur) ? i : bi, 3);
+  idx = Math.max(0, Math.min(DJ_FX_DIVS.length - 1, idx + dir));
+  const v = DJ_FX_DIVS[idx].v;
+  if (djState) djState.echoBeats = v;
+  djSend({ echoBeats: v }, true); renderDJ();
+};
+$('#djfxdivdn')?.addEventListener('click', () => stepFXDiv(-1));
+$('#djfxdivup')?.addEventListener('click', () => stepFXDiv(1));
+$('#djfxon')?.addEventListener('click', () => { const v = !djState?.fxOn; if (djState) djState.fxOn = v; djSend({ fxOn: v }, true); renderDJ(); evaluateDJCoach(); });
+$('#djresetfx')?.addEventListener('click', () => {
+  djLatch = false;
+  djSend({ resetFX: true }, true);
+  toast('Mixer & FX reset');
+});
+on($('#djxytarget'), 'click', 'button[data-xyt]', (_, b) => { if (djState) djState.xyTarget = b.dataset.xyt; djSend({ xyTarget: b.dataset.xyt }, true); renderDJ(); });
 (() => {
   const cv = $('#djxy'); if (!cv) return;
-  let down = false;
+  let down = false, lastX = 0, lastY = 0;
   const applyXY = (e, imm = false) => {
     const r = cv.getBoundingClientRect();
-    const fx = Math.max(-1, Math.min(1, ((e.clientX - r.left) / Math.max(20, r.width)) * 2 - 1));
-    const fy = Math.max(0, Math.min(1, 1 - (e.clientY - r.top) / Math.max(20, r.height)));
-    if (djState) { djState.filterX = fx; djState.filterY = fy; djState.filterActive = true; }
-    drawDJXY(fx, fy, true);
-    djSend({ filterX: +fx.toFixed(3), filterY: +fy.toFixed(3), filterActive: true }, imm);
+    lastX = Math.max(-1, Math.min(1, ((e.clientX - r.left) / Math.max(20, r.width)) * 2 - 1));
+    lastY = Math.max(0, Math.min(1, 1 - (e.clientY - r.top) / Math.max(20, r.height)));
+    if (djState) { djState.filterX = lastX; djState.filterY = lastY; djState.filterActive = true; }
+    drawDJXY(lastX, lastY, true);
+    djSend({ filterX: +lastX.toFixed(3), filterY: +lastY.toFixed(3), filterActive: true }, imm);
   };
   cv.addEventListener('pointerdown', e => { e.preventDefault(); down = true; try { cv.setPointerCapture(e.pointerId); } catch {} applyXY(e, true); });
   cv.addEventListener('pointermove', e => { if (down) applyXY(e, false); });
@@ -4428,49 +5237,132 @@ $('#djfilterlatch')?.addEventListener('click', () => {
   }
   renderDJ();
 });
-$('#djwash')?.addEventListener('click', () => {
-  const v = !djState?.washOut; if (djState) djState.washOut = v;
-  djSend({ washOut: v }, true); renderDJ();
+
+// Zone 3 Hardware Transport & 1-Tap Club Echo Out Macros
+$('#djprev')?.addEventListener('click', () => skipTrack(-1));
+$('#djpp')?.addEventListener('click', togglePlay);
+$('#djnext')?.addEventListener('click', () => skipTrack(1));
+$('#djxfcurve')?.addEventListener('click', () => {
+  const cur = djState?.xfCurve || 'smooth';
+  const next = DJ_XF_CURVES[(DJ_XF_CURVES.indexOf(cur) + 1) % DJ_XF_CURVES.length];
+  if (djState) djState.xfCurve = next;
+  djSend({ xfCurve: next }, true); renderDJ();
 });
-$('#djfx-echo')?.addEventListener('input', e => { const v = +e.target.value; if (djState) djState.echoWet = v; djSend({ echoWet: v }); });
-$('#djfx-rev')?.addEventListener('input', e => { const v = +e.target.value; if (djState) djState.reverbWet = v; djSend({ reverbWet: v }); });
-$('#djfx-crush')?.addEventListener('input', e => { const v = +e.target.value; if (djState) { djState.distDrive = v; djState.bitCrush = v * 0.72; } djSend({ distDrive: v, bitCrush: +(v * 0.72).toFixed(3) }); });
-$('#djfx-flange')?.addEventListener('input', e => { const v = +e.target.value; if (djState) djState.flangeWet = v; djSend({ flangeWet: v }); });
-$('#djxf')?.addEventListener('input', e => { const v = +e.target.value; if (djState) djState.crossfader = v; djSend({ crossfader: v }); });
-$('#djresetfx')?.addEventListener('click', () => {
-  djLatch = false;
-  djSend({ resetFX: true }, true);
-  if (djState) Object.assign(djState, { reverse: false, brake: false, stutter: 0, filterX: 0, filterY: 0, filterActive: false, echoWet: 0, washOut: false, reverbWet: 0, distDrive: 0, bitCrush: 0, flangeWet: 0, killLow: false, killMid: false, killHigh: false });
-  renderDJ(); toast('FX reset');
-});
-const nudgeBPM = d => { const next = Math.max(60, Math.min(200, Math.round((djState?.bpm || 124) + d))); if (djState) djState.bpm = next; djSend({ bpm: next }, true); renderDJ(); };
-$('#djbpmminus')?.addEventListener('click', () => nudgeBPM(-2));
-$('#djbpmplus')?.addEventListener('click', () => nudgeBPM(2));
-$('#djtap')?.addEventListener('click', () => {
-  const now = performance.now();
-  djTapTimes = djTapTimes.filter(t => now - t < 2500);
-  djTapTimes.push(now);
-  if (djTapTimes.length >= 2) {
-    let sum = 0; for (let i = 1; i < djTapTimes.length; i++) sum += djTapTimes[i] - djTapTimes[i - 1];
-    const avg = sum / (djTapTimes.length - 1);
-    const bpm = Math.max(60, Math.min(200, Math.round(60000 / avg)));
-    if (djState) djState.bpm = bpm;
-    djSend({ bpm }, true); renderDJ();
+const triggerEchoOut = deck => {
+  const fKey = deck === 'A' ? 'faderA' : 'faderB';
+  if (djState) { djState.fxAssign = deck; djState.fxType = 'echo'; djState.echoBeats = 0.75; djState.echoFeedback = 0.72; djState.fxDepth = 0.74; djState.fxOn = true; }
+  djSend({ fxAssign: deck, fxType: 'echo', echoBeats: 0.75, echoFeedback: 0.72, fxDepth: 0.74, fxOn: true }, true);
+  setTimeout(() => {
+    if (djState) djState[fKey] = 0;
+    djSend({ [fKey]: 0 }, true); renderDJ(); evaluateDJCoach();
+  }, 140);
+  renderDJ(); toast(`Echo Out Deck ${deck}`);
+};
+$('#djechooutA')?.addEventListener('click', () => triggerEchoOut('A'));
+$('#djechooutB')?.addEventListener('click', () => triggerEchoOut('B'));
+
+// Authentic 4-State Pioneer CDJ CUE + PLAY Latch on Deck B
+(() => {
+  const cueBtn = $('#djcueB'); if (!cueBtn) return;
+  cueBtn.addEventListener('pointerdown', e => {
+    e.preventDefault(); djCueBHeld = true; cueBtn.classList.add('on');
+    djSend({ deckBCue: 'down' }, true);
+  });
+  const rel = () => {
+    if (!djCueBHeld) return;
+    djCueBHeld = false; cueBtn.classList.remove('on');
+    djSend({ deckBCue: 'up' }, true);
+  };
+  cueBtn.addEventListener('pointerup', rel); cueBtn.addEventListener('pointercancel', rel);
+})();
+$('#djppB')?.addEventListener('click', () => {
+  if (djCueBHeld) {
+    djCueBHeld = false; $('#djcueB')?.classList.remove('on');
+    if (djState?.deckB) djState.deckB.playing = true;
+    djSend({ deckBCue: 'latchPlay' }, true); renderDJ(); evaluateDJCoach();
+    return;
   }
+  const v = !djState?.deckB?.playing;
+  if (djState?.deckB) djState.deckB.playing = v;
+  djSend({ deckBPlaying: v }, true); renderDJ(); evaluateDJCoach();
+});
+$('#djsyncB')?.addEventListener('click', () => { djSend({ deckBSync: true }, true); toast('Deck B BPM synced'); });
+$('#djquantB')?.addEventListener('click', () => {
+  const v = !(djState?.deckB?.quantize !== false);
+  if (djState?.deckB) djState.deckB.quantize = v;
+  djSend({ deckBQuantize: v }, true); renderDJ();
+});
+$('#djslipB')?.addEventListener('click', () => {
+  const v = !djState?.deckB?.slip; if (djState?.deckB) djState.deckB.slip = v;
+  djSend({ deckBSlip: v }, true); renderDJ();
+});
+$('#djrevB')?.addEventListener('click', () => {
+  const v = !djState?.deckB?.reverse; if (djState?.deckB) djState.deckB.reverse = v;
+  djSend({ deckBReverse: v }, true); renderDJ();
+});
+$('#djdeckb-clr')?.addEventListener('click', () => {
+  const db = djState?.deckB;
+  if (db?.loadLock !== false && db?.playing && (djState.crossfader ?? -1) > -0.95) {
+    return toast('Deck B Load Lock active');
+  }
+  djSend({ deckBClear: true }, true);
 });
 
-// Deck B & Beats right column
-on($('#djcol-b'), 'click', '.dj-subtab', (_, b) => setDJTab(b.dataset.djtab));
-async function doFreezeLoop(beats) {
-  try {
-    const r = await api('/api/dj/freeze', { method: 'POST', body: JSON.stringify({ beats }) });
-    if (!r?.ok) return toast(r?.error === 'no_audio_buffered' ? 'Play audio first to capture a loop' : 'Could not freeze loop');
-    await pollDJOnce();
-    toast(`Frozen ${beats}-beat loop to Deck B`);
-  } catch { toast('Could not freeze loop'); }
-}
-$('#djfreeze4')?.addEventListener('click', () => doFreezeLoop(4));
-$('#djfreeze8')?.addEventListener('click', () => doFreezeLoop(8));
+// Deck B 8-Pad Multi-Mode Bank (CUE / LOOP / JUMP / SMP + safe EDIT mode!)
+on($('#djpadmodesB'), 'click', 'button[data-pm]', (_, b) => {
+  djPadModeB = b.dataset.pm;
+  if (djPadModeB !== 'smp') djSmpEdit = false;
+  $$('#djpadmodesB button[data-pm]').forEach(x => x.classList.toggle('on', x.dataset.pm === djPadModeB));
+  renderDeckBPads();
+});
+$('#djsmpedit')?.addEventListener('click', () => { djSmpEdit = !djSmpEdit; renderDeckBPads(); });
+(() => {
+  const box = $('#djpadsB'); if (!box) return;
+  let hcTimer = 0, hcCleared = false;
+  box.addEventListener('pointerdown', e => {
+    const btn = e.target.closest('.dj-p8'); if (!btn) return;
+    e.preventDefault();
+    const kind = btn.dataset.bpad;
+    btn.classList.add('hit'); setTimeout(() => btn.classList.remove('hit'), 100);
+    if (kind === 'cue') {
+      const idx = +btn.dataset.idx;
+      hcCleared = false;
+      clearTimeout(hcTimer);
+      if (btn.classList.contains('hc-set')) {
+        hcTimer = setTimeout(() => {
+          hcCleared = true;
+          djSend({ hotCue: idx, hotCueClear: true }, true);
+          toast(`Cleared Hot Cue ${idx + 1}`);
+        }, 550);
+      }
+      djSend({ hotCue: idx }, true); evaluateDJCoach();
+    } else if (kind === 'loop') {
+      const b = +btn.dataset.val;
+      const active = djState?.deckB?.loop && Math.abs((djState.deckB.loopBeats || 0) - b) < 0.01;
+      djSend({ deckBAutoLoop: active ? 0 : b }, true);
+    } else if (kind === 'lscale') {
+      djSend({ deckBLoopScale: +btn.dataset.val }, true);
+    } else if (kind === 'jump') {
+      djSend({ deckBBeatJump: +btn.dataset.val }, true);
+    } else if (kind === 'smp') {
+      const idx = +btn.dataset.idx;
+      if (djSmpEdit) {
+        const hasCustom = (djState?.customPads || []).some(p => p.pad === idx);
+        if (hasCustom) {
+          api('/api/dj/pad-clear', { method: 'POST', body: JSON.stringify({ pad: idx }) }).then(() => toast(`Cleared Pad ${idx + 1}`)).catch(() => {});
+        } else {
+          djPadUploadTarget = idx;
+          $('#djpadfilein')?.click();
+        }
+      } else {
+        djSend({ triggerPad: idx, velocity: 1.0 }, true);
+      }
+    }
+  });
+  const clr = () => clearTimeout(hcTimer);
+  box.addEventListener('pointerup', clr); box.addEventListener('pointercancel', clr); box.addEventListener('pointerleave', clr);
+})();
+
 async function uploadDJAudio(file, pad = null) {
   if (!file) return;
   toast(`Loading ${file.name}…`);
@@ -4478,49 +5370,27 @@ async function uploadDJAudio(file, pad = null) {
     const q = `/api/dj/upload?name=${encodeURIComponent(file.name)}${pad != null ? `&pad=${pad}` : ''}`;
     const res = await fetch(qs(q), { method: 'POST', headers: { ...authHeaders() }, body: file });
     const d = await res.json();
-    if (!d?.ok) return toast(d?.error || 'Could not load audio file');
-    await pollDJOnce();
-    toast(pad != null ? `Loaded "${d.name}" to pad ${pad + 1}` : `Loaded "${d.name}" into Deck B`);
+    if (!d?.ok) return toast(d?.error === 'load_locked' ? 'Deck B Load Lock active' : (d?.error || 'Could not load audio file'));
+    api('/api/dj').then(onDJStatePush).catch(() => {});
+    toast(pad != null ? `Loaded "${d.name}" to Pad ${pad + 1}` : `Loaded "${d.name}" (${d.bpm ? Math.round(d.bpm) + ' BPM · ' + d.key : 'ready'})`);
   } catch { toast('Upload failed'); }
 }
 $('#djfilein')?.addEventListener('change', e => { const f = e.target.files?.[0]; e.target.value = ''; if (f) uploadDJAudio(f, null); });
 $('#djpadfilein')?.addEventListener('change', e => { const f = e.target.files?.[0]; e.target.value = ''; if (f && djPadUploadTarget >= 0) uploadDJAudio(f, djPadUploadTarget); djPadUploadTarget = -1; });
-$('#djdeckb-pp')?.addEventListener('click', () => { const v = !djState?.deckB?.playing; if (djState?.deckB) djState.deckB.playing = v; djSend({ deckBPlaying: v }, true); renderDJ(); });
-$('#djdeckb-loop')?.addEventListener('click', () => { const v = !(djState?.deckB?.loop !== false); if (djState?.deckB) djState.deckB.loop = v; djSend({ deckBLoop: v }, true); renderDJ(); });
-$('#djdeckb-rev')?.addEventListener('click', () => { const v = !djState?.deckB?.reverse; if (djState?.deckB) djState.deckB.reverse = v; djSend({ deckBReverse: v }, true); renderDJ(); });
-$('#djdeckb-clr')?.addEventListener('click', () => { djSend({ deckBClear: true }, true); if (djState) { djState.deckB = { loaded: false }; djState.crossfader = -1; } renderDJ(); });
-$('#djdeckb-rate')?.addEventListener('input', e => { const v = +e.target.value; if (djState?.deckB) djState.deckB.rate = v; if ($('#djrateval')) $('#djrateval').textContent = `${v.toFixed(2)}x`; djSend({ deckBRate: v }); });
-$('#djwave')?.addEventListener('pointerdown', e => {
-  if (!djState?.deckB?.loaded) return;
-  const r = e.currentTarget.getBoundingClientRect();
-  const frac = Math.max(0, Math.min(1, (e.clientX - r.left) / Math.max(20, r.width)));
-  djState.deckB.pos = frac; drawDJWave(djState.deckB); djSend({ deckBSeek: frac }, true);
+
+// Expandable Full-Width 16-Step Sequencer Drawer
+$('#djseqopen')?.addEventListener('click', () => {
+  const dr = $('#djseqdrawer'); if (!dr) return;
+  dr.hidden = !dr.hidden;
+  if (!dr.hidden) { buildDJSeqGrid(); renderDJ(); }
+  $('#djseqopen')?.classList.toggle('on', !dr.hidden || !!djState?.seqPlaying);
 });
-// 8 Synth / SFX Pads (tap = trigger, 550ms long-press = load custom sample)
-(() => {
-  const box = $('#djpads'); if (!box) return;
-  let lpTimer = 0, lpFired = false;
-  box.addEventListener('pointerdown', e => {
-    const padBtn = e.target.closest('.dj-pad'); if (!padBtn) return;
-    e.preventDefault();
-    const idx = +padBtn.dataset.pad;
-    lpFired = false;
-    padBtn.classList.add('hit');
-    setTimeout(() => padBtn.classList.remove('hit'), 110);
-    djSend({ triggerPad: idx, velocity: 1.0 }, true);
-    clearTimeout(lpTimer);
-    lpTimer = setTimeout(() => {
-      lpFired = true;
-      djPadUploadTarget = idx;
-      $('#djpadfilein')?.click();
-    }, 550);
-  });
-  const clr = () => { clearTimeout(lpTimer); lpFired = false; };
-  box.addEventListener('pointerup', clr); box.addEventListener('pointercancel', clr); box.addEventListener('pointerleave', clr);
-})();
-// 16-Step Pattern Sequencer
+$('#djseqclose')?.addEventListener('click', () => {
+  if ($('#djseqdrawer')) $('#djseqdrawer').hidden = true;
+  $('#djseqopen')?.classList.toggle('on', !!djState?.seqPlaying);
+});
 $('#djseqplay')?.addEventListener('click', () => { const v = !djState?.seqPlaying; if (djState) djState.seqPlaying = v; djSend({ seqPlaying: v }, true); renderDJ(); });
-on($('#djseqpresets'), 'click', 'button[data-seqp]', (_, b) => { djSend({ seqPreset: b.dataset.seqp }, true); setTimeout(pollDJOnce, 60); });
+on($('#djseqpresets'), 'click', 'button[data-seqp]', (_, b) => { djSend({ seqPreset: b.dataset.seqp }, true); });
 on($('#djseq'), 'click', '.dj-step', (_, b) => {
   const l = +b.dataset.lane, s = +b.dataset.step;
   const on = !b.classList.contains('on');
@@ -4530,7 +5400,6 @@ on($('#djseq'), 'click', '.dj-step', (_, b) => {
 });
 
 mountSeg($('#eqtargetseg'), b => { const t = b.dataset.target; if (eqState) eqState.outputTarget = t; syncSeg($('#eqtargetseg'), t, 'target'); eqSend({ outputTarget: t }); renderEQ(); });
-mountSeg($('#eqmodeseg'), b => { const m = b.dataset.eqmode; if (eqState) { eqState.eqMode = m; if (m === 'parametric') ensureParametricBands(); } renderEQ(); eqSend({ eqMode: m }); });
 document.fonts?.ready?.then(() => { positionTabLens(TABS.indexOf(activeTab), false); LiquidGL.resizeAll(); });
 KEY ? boot() : showAuth();
 })();
