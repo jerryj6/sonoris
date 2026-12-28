@@ -972,8 +972,10 @@ final class RelayCore: ObservableObject {
     }
 
     private func tick() async -> TimeInterval {
+        let wasRunning = musicRunning
         musicRunning = music.isRunning()
         musicWasRunning = musicRunning
+        if musicRunning && !wasRunning { syncDSPEngine() }
         accessibilityOK = music.isAccessibilityTrusted(prompt: false)
         streamPermissionOK = AudioStreamer.hasPermission() || isDemoMode
         var snap: PlayerSnapshot
