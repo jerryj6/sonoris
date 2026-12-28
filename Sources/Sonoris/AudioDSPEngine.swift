@@ -1248,6 +1248,51 @@ final class AudioDSPEngine: @unchecked Sendable {
 
     // MARK: - Deck B Freeze Loop (Zero HAL Lock Stalls!) & Local Track/SFX Loader
 
+    /// Preloads a synthetic 8-bar 124 BPM stereo house loop into Deck B for --demo mode
+    /// so DJ waveforms, Slip mode, hot cues, beatgrid, and VU meters work out of the box without user files.
+    func loadDemoTrackToDeckB() {
+        let sr = 48_000.0
+        let demoBpm = 124.0
+        let beatSec = 60.0 / demoBpm
+        let totalSec = beatSec * 32.0 // 8 bars (~15.48s)
+        let n = Int((totalSec * sr).rounded())
+        var left = [Float](repeating: 0, count: n)
+        var right = [Float](repeating: 0, count: n)
+        var noise: UInt32 = 0x9E37_79B9
+        for i in 0..<n {
+            let t = Double(i) / sr
+            let beatPos = t / beatSec
+            let beatFrac = beatPos - floor(beatPos)
+            let beatIdx = Int(floor(beatPos))
+            // Kick on every beat (low band -> red/orange RGB energy)
+            let kickEnv = Float(exp(-beatFrac * 16.0))
+            let kickFreq = 48.0 + 110.0 * exp(-beatFrac * 34.0)
+            let kick = sin(Float(2.0 * Double.pi * kickFreq * beatFrac * beatSec)) * kickEnv * 0.58
+            // Funky offbeat bass (low-mid)
+            let bassFreq: Double = (beatIdx % 8 < 4) ? 55.0 : ((beatIdx % 8 < 6) ? 65.41 : 73.42)
+            let bassGate: Float = (beatFrac > 0.45 && beatFrac < 0.92) ? Float(exp(-(beatFrac - 0.45) * 6.0)) : 0
+            let bass = sin(Float(2.0 * Double.pi * bassFreq * t)) * bassGate * 0.34
+            // Warm chord stabs on beats 2 & 4 (mid band -> green/amber RGB energy)
+            let stabGate: Float = (beatIdx % 4 == 1 || beatIdx % 4 == 3) ? Float(exp(-beatFrac * 7.5)) : 0
+            let chordL = (sin(Float(2.0 * Double.pi * 220.0 * t)) + 0.7 * sin(Float(2.0 * Double.pi * 261.63 * t)) + 0.5 * sin(Float(2.0 * Double.pi * 329.63 * t))) * stabGate * 0.16
+            let chordR = (sin(Float(2.0 * Double.pi * 220.6 * t)) + 0.7 * sin(Float(2.0 * Double.pi * 262.1 * t)) + 0.5 * sin(Float(2.0 * Double.pi * 330.2 * t))) * stabGate * 0.16
+            // Crisp offbeat hi-hat (high band -> cyan/blue RGB energy)
+            noise = noise &* 1664525 &+ 1013904223
+            let white = Float(Int32(bitPattern: noise)) / Float(Int32.max)
+            let hatGate: Float = (beatFrac > 0.50 && beatFrac < 0.72) ? Float(exp(-(beatFrac - 0.50) * 28.0)) : 0
+            let hat = white * hatGate * 0.18
+            left[i] = max(-0.95, min(0.95, kick + bass + chordL + hat))
+            right[i] = max(-0.95, min(0.95, kick + bass + chordR - hat * 0.85))
+        }
+        let buf = DeckBBuffer(name: "Midnight Groove (Demo)", mode: "file", sampleRate: sr, left: left, right: right, hintBPM: demoBpm)
+        lock.withLock {
+            deckB = buf; deckBPos = 0; deckBSlipPos = 0; deckBTempCue = 0
+            deckBLoop = true; deckBLoopStart = 0; deckBLoopEnd = Double(buf.frameCount - 1); deckBLoopBeats = 32
+            deckBReverse = false; deckBRate = 1.0; deckBPlaying = false; deckBCuePreview = false
+            deckBHotCues = [0, beatSec * 8 * sr, beatSec * 16 * sr, beatSec * 24 * sr, nil, nil, nil, nil]
+        }
+    }
+
     func freezeLoopToDeckB(beats: Int = 4, label: String = "Live Loop") -> [String: Any] {
         let extracted: (sr: Double, bpm: Double, left: [Float], right: [Float])? = lock.withLock {
             guard djBuffersAllocated else { return nil }
@@ -1418,6 +1463,56 @@ final class AudioDSPEngine: @unchecked Sendable {
                 "meterL": Double((vuMstL * 100).rounded() / 100), "meterR": Double((vuMstR * 100).rounded() / 100),
                 "clip": clipFlag, "dspActive": (CFAbsoluteTimeGetCurrent() - lastProcessedAt) < 1.5
             ]
+        }
+    }
+
+    /// Advances Deck B playhead, Slip ghost playhead, beat phase, and 16-step sequencer clock at 30 Hz
+    /// whenever the CoreAudio HAL tap isn't actively pumping (e.g. Apple Music paused or --demo mode).
+    func tickIdleClock(dt: Double) {
+        lock.withLock {
+            guard djEnabled else { return }
+            let now = CFAbsoluteTimeGetCurrent()
+            if (now - lastProcessedAt) < 0.12 { return }
+            let stepBeat = dt * max(60.0, bpm) / 60.0
+            beatPhaseA = (beatPhaseA + stepBeat).truncatingRemainder(dividingBy: 1.0)
+            if let db = deckB, db.frameCount > 0 {
+                let n = Double(db.frameCount)
+                if deckBPlaying && !deckBJogTouch {
+                    let effRate = (deckBReverse ? -1.0 : 1.0) * (deckBRate + deckBPitchBend)
+                    deckBPos += dt * db.sampleRate * effRate
+                    if deckBLoop && deckBLoopEnd > deckBLoopStart + 256 {
+                        if deckBPos >= deckBLoopEnd { deckBPos = deckBLoopStart + (deckBPos - deckBLoopEnd) }
+                        else if deckBPos < deckBLoopStart { deckBPos = deckBLoopEnd - (deckBLoopStart - deckBPos) }
+                    } else if deckBPos >= n {
+                        if deckBLoop { deckBPos = deckBPos.truncatingRemainder(dividingBy: n) }
+                        else { deckBPlaying = false; deckBPos = 0 }
+                    } else if deckBPos < 0 {
+                        if deckBLoop { deckBPos += n }
+                        else { deckBPlaying = false; deckBPos = 0 }
+                    }
+                    let idx = max(0, min(db.frameCount - 1, Int(deckBPos)))
+                    let amp = max(abs(db.left[idx]), abs(db.right[idx])) * db.autoGainLinear * trimB
+                    vuBL = vuBL * 0.4 + amp * 0.6; vuBR = vuBL
+                    let postB = amp * faderB * max(0, (crossfader + 1) * 0.5)
+                    vuMstL = max(vuMstL * 0.65, postB); vuMstR = vuMstL
+                    if vuMstL > peakHoldL { peakHoldL = vuMstL; peakHoldR = vuMstR }
+                } else {
+                    vuBL *= 0.7; vuBR *= 0.7; vuMstL *= 0.7; vuMstR *= 0.7
+                }
+                if deckBSlip && deckBPlaying {
+                    deckBSlipPos += dt * db.sampleRate * (deckBReverse ? -1.0 : 1.0) * deckBRate
+                    if deckBSlipPos >= n { deckBSlipPos = deckBSlipPos.truncatingRemainder(dividingBy: n) }
+                    if deckBSlipPos < 0 { deckBSlipPos += n }
+                }
+            }
+            if seqPlaying {
+                let stepsPerSec = (max(60.0, bpm) / 60.0) * 4.0
+                seqSampleAccum += dt * stepsPerSec
+                while seqSampleAccum >= 1.0 {
+                    seqSampleAccum -= 1.0
+                    seqStep = (seqStep + 1) & 15
+                }
+            }
         }
     }
 

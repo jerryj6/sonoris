@@ -239,11 +239,12 @@ const LiquidGL = (() => {
         vec4 surf=overC(restPill,under);
         vec4 fgOut=fgc;
         if(d<1.2&&press>.01){float ins=max(-d,0.);vec2 n=nrm(l,hs,rad);
-          float inR=glassProf(ins,4.0,1./10.5);float outR=glassProf(ins,-2.4,1./4.5);
-          vec2 off=(n*glassProf(ins,1.6,1./9.5)*press)/size;
-          vec2 uvIn=uv-(n*inR*press+l*.055*press)/size;
+          float rimSmooth=smoothstep(0.,3.6,ins);
+          float inR=glassProf(ins,mix(2.2,3.4,dark),1./11.5)*rimSmooth;float outR=glassProf(ins,-1.8,1./4.8);
+          vec2 off=(n*glassProf(ins,1.1,1./9.5)*press*rimSmooth)/size;
+          vec2 uvIn=uv-(n*inR*press+l*.032*press*rimSmooth)/size;
           vec4 fgRef=abTex(fg,uvIn,off);
-          vec4 oIn=outerRim(p-n*inR*press-l*.055*press);
+          vec4 oIn=outerRim(p-n*inR*press-l*.032*press);
           vec4 oOut=outerRim(p-n*outR*press);
           vec4 oRef=mix(oIn,oOut,smoothstep(3.8,0.,ins)*press*.45);
           vec3 gt=mix(vec3(.98,.99,1.),vec3(.88,.93,1.),dark);
@@ -290,7 +291,7 @@ const LiquidGL = (() => {
   let raf = 0;
   // Defer WebGL context creation past first paint so cold FCP is instant (< 120 ms),
   // then pre-warm GPU pipelines with a tiny 2x2 draw (1 shader per idle slice) so first tab switches never stall.
-  const warmQueue = ['slider', 'orb', 'switch', 'seg', 'eqdeck'];
+  const warmQueue = ['slider', 'orb', 'switch', 'seg'];
   let warmIdx = 0;
   let warmTex = null, warmDst = null;
   function warmPipeline(name) {
@@ -481,12 +482,13 @@ const LiquidGL = (() => {
   }
   function sizeCanvas(w) {
     if (!w?.el?.isConnected) return false;
-    const er = w.el.getBoundingClientRect();
-    if (er.width < 2 || er.height < 2) { w._vis = false; return false; }
+    // Prefer untransformed layout box (offsetWidth/offsetHeight) so CSS transform: scale(1.10) never triggers WebGL buffer realloc!
+    const ew = w.el.offsetWidth || w.el.getBoundingClientRect().width;
+    const eh = w.el.offsetHeight || w.el.getBoundingClientRect().height;
+    if (ew < 2 || eh < 2) { w._vis = false; return false; }
     w._vis = true;
-    // Measure target pixel size from host rect + bleed pad WITHOUT setting dataset.gl prematurely (zero blank-frame pop-in!)
-    const rw = w.pad ? (er.width + w.pad[0]) : w.canvas.getBoundingClientRect().width;
-    const rh = w.fixedH ? w.fixedH : (w.pad ? (er.height + w.pad[1]) : w.canvas.getBoundingClientRect().height);
+    const rw = w.pad ? (ew + w.pad[0]) : w.canvas.getBoundingClientRect().width;
+    const rh = w.fixedH ? w.fixedH : (w.pad ? (eh + w.pad[1]) : w.canvas.getBoundingClientRect().height);
     if (rw < 2 || rh < 2) return false;
     return applySize(w, rw, rh);
   }
@@ -495,6 +497,10 @@ const LiquidGL = (() => {
     if (!FS[progName]) return null;
     const dgl = canvas.getContext('webgl', { alpha: true, premultipliedAlpha: true, antialias: false, powerPreference: 'low-power' });
     if (!dgl) return null;
+    canvas.addEventListener('webglcontextlost', e => {
+      e.preventDefault();
+      if (canvas.parentElement) delete canvas.parentElement.dataset.gl;
+    }, false);
     dgl.pixelStorei(dgl.UNPACK_FLIP_Y_WEBGL, true);
     dgl.pixelStorei(dgl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
     const vs = dgl.createShader(dgl.VERTEX_SHADER); dgl.shaderSource(vs, VS); dgl.compileShader(vs);
@@ -1599,7 +1605,7 @@ $('#npsub').onclick = () => {
   hit ? openAlbum(hit) : openArtist(ar);
 };
 
-// Focus Cover Mode Morph (Aspect-Locked Artwork FLIP + Pure-Translate Controls, Zero scaleY Distortion)
+// Focus Cover Mode Morph (Aspect-Locked Artwork FLIP + Smooth Info FLIP + Zero-Teleport Queue Drag)
 let flipRAF = 0;
 function setFocusMode(on, animate = true) {
   const sh = $('#nowshell'), qEl = $('#nowqueue'), art = $('#npartwrap'), info = $('.np-info'), tr = $('.now-transport');
@@ -1609,10 +1615,10 @@ function setFocusMode(on, animate = true) {
     sh.classList.toggle('focus', on); qEl.style.cssText = '';
     LiquidGL.resizeAll(); return;
   }
-  const bArt = art?.getBoundingClientRect(), bInfo = info?.getBoundingClientRect(), bTr = tr?.getBoundingClientRect();
+  const bArt = art?.getBoundingClientRect(), bInfo = info?.getBoundingClientRect(), bTr = tr?.getBoundingClientRect(), bQ = qEl?.getBoundingClientRect();
   qEl.style.transition = 'none'; qEl.style.transform = '';
   sh.classList.toggle('focus', on);
-  const aArt = art?.getBoundingClientRect(), aInfo = info?.getBoundingClientRect(), aTr = tr?.getBoundingClientRect();
+  const aArt = art?.getBoundingClientRect(), aInfo = info?.getBoundingClientRect(), aTr = tr?.getBoundingClientRect(), aQ = qEl?.getBoundingClientRect();
   const spring = 'cubic-bezier(.22, 1.04, .34, 1)';
   if (art && bArt && aArt && aArt.width) {
     const dx = (bArt.left + bArt.width * 0.5) - (aArt.left + aArt.width * 0.5);
@@ -1622,26 +1628,28 @@ function setFocusMode(on, animate = true) {
     art.style.transform = `translate3d(${dx}px, ${dy}px, 0) scale(${s})`;
   }
   if (info && bInfo && aInfo) {
+    const dy = bInfo.top - aInfo.top;
     info.style.transition = 'none';
-    info.style.opacity = '0';
-    info.style.transform = `translate3d(0, ${on ? 10 : -8}px, 0)`;
+    info.style.transform = `translate3d(0, ${dy}px, 0)`;
+    info.style.opacity = '0.82';
   }
   if (tr && bTr && aTr) {
     const dy = bTr.top - aTr.top;
     tr.style.transition = 'none';
     tr.style.transform = `translate3d(0, ${dy}px, 0)`;
   }
-  if (qEl) {
-    qEl.style.opacity = '0';
-    qEl.style.transform = on ? 'translateX(-50%) translate3d(0, 18px, 0)' : 'translate3d(0, 72px, 0)';
+  if (qEl && bQ && aQ) {
+    const qDy = Math.max(-140, Math.min(140, bQ.top - aQ.top));
+    qEl.style.opacity = '0.55';
+    qEl.style.transform = on ? `translateX(-50%) translate3d(0, ${qDy}px, 0)` : `translate3d(0, ${qDy}px, 0)`;
   }
   void sh.offsetWidth;
   requestAnimationFrame(() => {
     if (art) { art.style.transition = `transform .30s ${spring}`; art.style.transform = ''; }
-    if (info) { const dly = on ? '135ms' : '165ms'; info.style.transition = `transform .20s ease ${dly}, opacity .18s ease ${dly}`; info.style.transform = ''; info.style.opacity = ''; }
+    if (info) { info.style.transition = `transform .30s ${spring}, opacity .20s ease`; info.style.transform = ''; info.style.opacity = ''; }
     if (tr) { tr.style.transition = `transform .30s ${spring}`; tr.style.transform = ''; }
     if (qEl) {
-      qEl.style.transition = `transform .28s ${spring} ${on ? '25ms' : '45ms'}, opacity .18s ease ${on ? '25ms' : '45ms'}`;
+      qEl.style.transition = `transform .28s ${spring}, opacity .20s ease`;
       qEl.style.transform = on ? 'translateX(-50%)' : '';
       qEl.style.opacity = '1';
     }
@@ -1649,7 +1657,7 @@ function setFocusMode(on, animate = true) {
     flipRAF = setTimeout(() => {
       [art, info, tr, qEl].forEach(el => { if (el) { el.style.transition = ''; el.style.transform = ''; el.style.transformOrigin = ''; el.style.opacity = ''; } });
       LiquidGL.resizeAll();
-    }, 420);
+    }, 340);
   });
 }
 $('#npartwrap').onclick = () => { if (!heroSwiped && matchMedia('(max-width: 859px)').matches) setFocusMode(!$('#nowshell').classList.contains('focus')); };
@@ -1934,22 +1942,34 @@ $('#npqueue').addEventListener('pointerdown', e => {
     document.removeEventListener('touchmove', blockTouch);
     qDrag = false; list.style.overflowY = '';
     document.body.classList.remove('q-dragging');
-    wrap.classList.remove('dragging');
-    wraps.forEach(w => { const r = w.querySelector('.qrow'); r.style.removeProperty('--dy'); r.style.removeProperty('--shift'); });
     try { if (grip.hasPointerCapture(pid)) grip.releasePointerCapture(pid); } catch {}
-    if (commit && toPos !== fromPos && S.q?.ids) {
-      qSuppressClick = true; setTimeout(() => { qSuppressClick = false; }, 120);
-      const dest = Math.max(0, Math.min(S.q.ids.length - 1, fromIdx + (toPos - fromPos)));
-      const cid = S.q.cids?.[fromIdx];
-      const [moved] = S.q.ids.splice(fromIdx, 1);
-      if (moved !== undefined) {
-        qLock = Date.now() + 900;
-        S.q.ids.splice(dest, 0, moved);
-        if (S.q.cids) { const [mc] = S.q.cids.splice(fromIdx, 1); if (mc !== undefined) S.q.cids.splice(dest, 0, mc); }
-        renderQueue(true);
-        if (!wsCmd('queue', { from: fromIdx, to: dest, cid })) api('/api/queue/reorder', { method: 'POST', body: JSON.stringify({ from: fromIdx, to: dest, cid }) }).catch(() => {});
-      }
+    const doReorder = commit && toPos !== fromPos && S.q?.ids;
+    const settleRow = wrap.querySelector('.qrow');
+    const targetDy = doReorder ? (toPos - fromPos) * rowH : 0;
+    if (settleRow) {
+      wrap.classList.remove('dragging');
+      settleRow.style.transition = 'transform .14s cubic-bezier(.22, 1, .36, 1), box-shadow .14s ease';
+      settleRow.style.transform = `translate3d(0, ${targetDy}px, 0)`;
     }
+    const finalize = () => {
+      wraps.forEach(w => { const r = w.querySelector('.qrow'); r.style.transition = ''; r.style.transform = ''; r.style.removeProperty('--dy'); r.style.removeProperty('--shift'); });
+      if (doReorder) {
+        qSuppressClick = true; setTimeout(() => { qSuppressClick = false; }, 120);
+        const dest = Math.max(0, Math.min(S.q.ids.length - 1, fromIdx + (toPos - fromPos)));
+        const cid = S.q.cids?.[fromIdx];
+        const [moved] = S.q.ids.splice(fromIdx, 1);
+        if (moved !== undefined) {
+          qLock = Date.now() + 900;
+          S.q.ids.splice(dest, 0, moved);
+          if (S.q.cids) { const [mc] = S.q.cids.splice(fromIdx, 1); if (mc !== undefined) S.q.cids.splice(dest, 0, mc); }
+          const ref = toPos > fromPos ? wraps[toPos].nextSibling : wraps[toPos];
+          if (wrap.parentElement === list) list.insertBefore(wrap, ref);
+          [...list.querySelectorAll('.qrow-wrap')].forEach((el, idx) => { el.dataset.qidx = String(S.q.index + 1 + idx); });
+          if (!wsCmd('queue', { from: fromIdx, to: dest, cid })) api('/api/queue/reorder', { method: 'POST', body: JSON.stringify({ from: fromIdx, to: dest, cid }) }).catch(() => {});
+        }
+      }
+    };
+    setTimeout(finalize, 145);
   };
   const onUp = ev => { if (ev.pointerId === pid) finish(true); };
   const onCancel = ev => { if (ev.pointerId === undefined || ev.pointerId === pid) finish(false); };
@@ -1984,18 +2004,24 @@ $('#npqueue').addEventListener('pointerdown', e => {
     if (!wrap) return;
     const w = wrap, r = row, k = w.dataset.key, qi = +w.dataset.qidx, cid = w.dataset.cid || undefined, d = dx, ax = axis;
     wrap = null; row = null; dx = 0; axis = '';
+    if (ax === 'h' && S.q?.ids && d < -72) {
+      qSuppressClick = true; setTimeout(() => { qSuppressClick = false; }, 180);
+      qLock = Date.now() + 1000;
+      w.classList.remove('swiping');
+      w.classList.add('removing');
+      r.style.setProperty('--sx', '-100%');
+      w.style.height = `${w.offsetHeight}px`;
+      requestAnimationFrame(() => { w.style.opacity = '0'; w.style.height = '0px'; });
+      S.q.ids.splice(qi, 1); if (S.q.cids) S.q.cids.splice(qi, 1);
+      if (!wsCmd('play', { key: k, mode: 'remove', cid })) api('/api/play', { method: 'POST', body: JSON.stringify({ key: k, mode: 'remove', cid }) }).catch(() => {});
+      setTimeout(() => renderQueue(true), 230);
+      toast('Removed from Up next');
+      return;
+    }
     w.classList.remove('swiping', 'swiping-l', 'swiping-r'); r.style.removeProperty('--sx');
     if (ax !== 'h' || !S.q?.ids) return;
     qSuppressClick = true; setTimeout(() => { qSuppressClick = false; }, 160);
-    if (d < -72) {
-      qLock = Date.now() + 1000;
-      w.classList.add('removing'); w.style.height = `${w.offsetHeight}px`; w.style.opacity = '0';
-      requestAnimationFrame(() => { w.style.height = '0px'; });
-      S.q.ids.splice(qi, 1); if (S.q.cids) S.q.cids.splice(qi, 1);
-      if (!wsCmd('play', { key: k, mode: 'remove', cid })) api('/api/play', { method: 'POST', body: JSON.stringify({ key: k, mode: 'remove', cid }) }).catch(() => {});
-      setTimeout(() => renderQueue(true), 220);
-      toast('Removed from Up next');
-    } else if (d > 72 && qi > S.q.index + 1) {
+    if (d > 72 && qi > S.q.index + 1) {
       qLock = Date.now() + 900;
       const to = S.q.index + 1;
       const [m] = S.q.ids.splice(qi, 1);
@@ -2131,7 +2157,7 @@ function positionTabLens(idx, anim = true, dirtyFG = true) {
     dr = false; bar.classList.remove('pressed', 'dragging');
     ['--drag-x', '--drag-sx', '--drag-sy'].forEach(p => bar.style.removeProperty(p));
     removeEventListener('pointermove', onMv); removeEventListener('pointerup', onUp); removeEventListener('pointercancel', onCancel);
-    if (tabBarGL) { tabBarGL.dragging = false; LiquidGL.kick(tabBarGL); }
+    if (tabBarGL) { tabBarGL.dragging = false; tabBarGL.markDirty(); LiquidGL.kick(tabBarGL); }
   };
   const onUp = e => {
     if (!dr) return; cleanup();
@@ -2147,7 +2173,7 @@ function positionTabLens(idx, anim = true, dirtyFG = true) {
     if (!e.target.closest('button[data-tab]')) return;
     dr = true; sx = lx = e.clientX; lt = performance.now();
     bar.classList.add('pressed');
-    if (tabBarGL) { tabBarGL.dragging = true; }
+    if (tabBarGL) { tabBarGL.dragging = true; tabBarGL.markDirty(); }
     addEventListener('pointermove', onMv); addEventListener('pointerup', onUp); addEventListener('pointercancel', onCancel);
     move(e.clientX, 0);
   });
@@ -2676,7 +2702,7 @@ function biquadMagDB(band, f, sr = 48000) {
   const mag2 = (nr * nr + ni * ni) / Math.max(1e-12, dr * dr + di * di);
   return 10 * Math.log10(Math.max(1e-6, mag2));
 }
-let eqCanvasRO = null, eqNodePts = [], eqDragIdx = -1;
+let eqCanvasRO = null, eqNodePts = [], eqDragIdx = -1, eqCanvasW = 340, eqCanvasH = 204;
 const EQ_PAD = { l: 34, r: 12, t: 18, b: 24 };
 function eqPlotMetrics(W, H) {
   const plotW = Math.max(40, W - EQ_PAD.l - EQ_PAD.r);
@@ -2690,12 +2716,17 @@ function eqPlotMetrics(W, H) {
 function renderEQCanvas() {
   const cv = $('#eqcanvas'); if (!cv || !eqState) return;
   if (!eqCanvasRO && window.ResizeObserver) {
-    eqCanvasRO = new ResizeObserver(() => { if (eqState && !$('#view-eq').hidden) renderEQCanvas(); });
+    eqCanvasRO = new ResizeObserver(entries => {
+      const r = entries[0]?.contentRect;
+      if (r && r.width > 20 && r.height > 20) { eqCanvasW = Math.round(r.width); eqCanvasH = Math.round(r.height); }
+      if (eqState && !$('#view-eq').hidden) renderEQCanvas();
+    });
     eqCanvasRO.observe(cv.parentElement || cv);
+    const initR = cv.getBoundingClientRect();
+    if (initR.width > 20 && initR.height > 20) { eqCanvasW = Math.round(initR.width); eqCanvasH = Math.round(initR.height); }
   }
-  const rect = cv.getBoundingClientRect();
-  const W = Math.max(280, Math.round(rect.width || cv.clientWidth || 340));
-  const H = Math.max(160, Math.round(rect.height || cv.clientHeight || 204));
+  const W = Math.max(280, eqCanvasW || cv.clientWidth || 340);
+  const H = Math.max(160, eqCanvasH || cv.clientHeight || 204);
   const dpr = Math.min(2, window.devicePixelRatio || 1);
   if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) {
     cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
@@ -2840,20 +2871,39 @@ function renderEQCanvas() {
   }
 }
 const fmtDB = v => { const n = +v || 0; const s = (Math.abs(n) >= 10 && window.innerWidth < 385 && Number.isInteger(n)) ? String(n) : n.toFixed(1); return `${n > 0 ? '+' : ''}${s}`; };
-function renderParametricUI() {
+function renderParametricUI(dragFast = false) {
   const pb = ensureParametricBands();
   if (selParamIdx >= pb.length) selParamIdx = Math.max(0, pb.length - 1);
   const pills = $('#eqparampills');
   if (pills) {
-    const bandHTML = pb.map((b, i) => `<button type="button" class="eq-pb-pill ${i === selParamIdx ? 'on' : ''} ${b.enabled === false ? 'bypassed' : ''}" data-pbi="${i}">B${i + 1} · ${fmtFreq(b.freq)}</button>`).join('');
-    const addHTML = pb.length < 16 ? '<button type="button" class="eq-pb-pill add-pill" id="eqpadd" aria-label="Add band">+ Band</button>' : '';
-    pills.innerHTML = bandHTML + addHTML;
+    const expectedCount = pb.length + (pb.length < 16 ? 1 : 0);
+    if (pills.children.length === expectedCount) {
+      if (dragFast) {
+        const pBtn = pills.children[selParamIdx];
+        if (pBtn) pBtn.textContent = `B${selParamIdx + 1} · ${fmtFreq(pb[selParamIdx].freq)}`;
+      } else {
+        for (let i = 0; i < pb.length; i++) {
+          const btn = pills.children[i];
+          if (!btn) continue;
+          btn.classList.toggle('on', i === selParamIdx);
+          btn.classList.toggle('bypassed', pb[i].enabled === false);
+          const lbl = `B${i + 1} · ${fmtFreq(pb[i].freq)}`;
+          if (btn.textContent !== lbl) btn.textContent = lbl;
+        }
+      }
+    } else {
+      const bandHTML = pb.map((b, i) => `<button type="button" class="eq-pb-pill ${i === selParamIdx ? 'on' : ''} ${b.enabled === false ? 'bypassed' : ''}" data-pbi="${i}">B${i + 1} · ${fmtFreq(b.freq)}</button>`).join('');
+      const addHTML = pb.length < 16 ? '<button type="button" class="eq-pb-pill add-pill" id="eqpadd" aria-label="Add band">+ Band</button>' : '';
+      pills.innerHTML = bandHTML + addHTML;
+    }
   }
   const cur = pb[selParamIdx];
   if (!cur) return;
-  const btNames = { peak: 'Peak', lowShelf: 'Low Shelf', highShelf: 'High Shelf', highPass: 'High-Pass', lowPass: 'Low-Pass' };
-  if ($('#eqpbandlab')) $('#eqpbandlab').textContent = `Band ${selParamIdx + 1} · ${btNames[cur.type || 'peak'] || 'Peak'}`;
-  $$('#eqparamtypes button').forEach(b => b.classList.toggle('on', b.dataset.bt === (cur.type || 'peak')));
+  if (!dragFast) {
+    const btNames = { peak: 'Peak', lowShelf: 'Low Shelf', highShelf: 'High Shelf', highPass: 'High-Pass', lowPass: 'Low-Pass' };
+    if ($('#eqpbandlab')) $('#eqpbandlab').textContent = `Band ${selParamIdx + 1} · ${btNames[cur.type || 'peak'] || 'Peak'}`;
+    $$('#eqparamtypes button').forEach(b => b.classList.toggle('on', b.dataset.bt === (cur.type || 'peak')));
+  }
   const fSl = $('#eqpfreq'), gSl = $('#eqpgain'), qSl = $('#eqpq');
   if (fSl && !held(fSl)) { fSl.value = freqToSlider(cur.freq); setFill(fSl); }
   if (gSl && !held(gSl)) { gSl.value = cur.gain; setFill(gSl); }
@@ -2861,10 +2911,12 @@ function renderParametricUI() {
   if ($('#eqpfreqv')) $('#eqpfreqv').textContent = fmtFreqLong(cur.freq);
   if ($('#eqpgainv')) $('#eqpgainv').textContent = `${fmtDB(cur.gain)} dB`;
   if ($('#eqpqv')) $('#eqpqv').textContent = Number(cur.q || 1.41).toFixed(1);
-  const gRow = gSl?.closest('.eq-param-row');
-  if (gRow) gRow.style.opacity = (cur.type === 'highPass' || cur.type === 'lowPass') ? '.4' : '';
-  const tog = $('#eqptoggle'); if (tog) { tog.textContent = cur.enabled === false ? 'Off' : 'On'; tog.classList.toggle('on', cur.enabled !== false); }
-  if ($('#eqprem')) $('#eqprem').disabled = pb.length <= 1;
+  if (!dragFast) {
+    const gRow = gSl?.closest('.eq-param-row');
+    if (gRow) gRow.style.opacity = (cur.type === 'highPass' || cur.type === 'lowPass') ? '.4' : '';
+    const tog = $('#eqptoggle'); if (tog) { tog.textContent = cur.enabled === false ? 'Off' : 'On'; tog.classList.toggle('on', cur.enabled !== false); }
+    if ($('#eqprem')) $('#eqprem').disabled = pb.length <= 1;
+  }
 }
 function commitParametric(force = false) {
   if (!eqState) return;
@@ -2873,7 +2925,7 @@ function commitParametric(force = false) {
   eqState.enabled = true;
   eqState.preset = 'custom';
   eqState.profileName = 'Parametric';
-  renderParametricUI();
+  renderParametricUI(!force);
   renderEQCanvas();
   eqSend({ eqMode: 'parametric', parametric: eqState.parametric }, force);
 }
@@ -2949,19 +3001,20 @@ $('#eqprem')?.addEventListener('click', () => {
   pb.splice(selParamIdx, 1); selParamIdx = Math.max(0, Math.min(selParamIdx, pb.length - 1));
   commitParametric(true);
 });
-// Direct Interactive Touch/Mouse Drag on Retina Parametric EQ Canvas (+ double-tap reset + live readout pill)
+// Direct Interactive Touch/Mouse Drag on Retina Parametric EQ Canvas (+ double-tap reset + auto-flip readout pill)
 (() => {
   const cv = $('#eqcanvas'), pill = $('#eqdragpill'); if (!cv) return;
-  let lastTapAt = 0, lastTapIdx = -1;
-  const showPill = b => {
+  let lastTapAt = 0, lastTapIdx = -1, dragRect = null;
+  const showPill = (b, nodeY = 999) => {
     if (!pill || !b) return;
     pill.textContent = `${fmtFreqLong(b.freq)} · ${fmtDB(b.gain)} dB · Q ${Number(b.q || 1.41).toFixed(1)}`;
+    pill.classList.toggle('at-bottom', nodeY < (eqCanvasH || 204) * 0.45);
     pill.hidden = false;
   };
   cv.addEventListener('pointerdown', e => {
     if (!eqState) return;
-    const r = cv.getBoundingClientRect();
-    const x = e.clientX - r.left, y = e.clientY - r.top;
+    dragRect = cv.getBoundingClientRect();
+    const x = e.clientX - dragRect.left, y = e.clientY - dragRect.top;
     let best = -1, bestD = 34;
     for (const pt of eqNodePts) {
       const d = Math.hypot(pt.x - x, pt.y - y);
@@ -2983,23 +3036,23 @@ $('#eqprem')?.addEventListener('click', () => {
     eqDragIdx = best; selParamIdx = best;
     cv.classList.add('dragging');
     renderParametricUI(); renderEQCanvas();
-    showPill(ensureParametricBands()[best]);
+    showPill(ensureParametricBands()[best], eqNodePts[best]?.y ?? 100);
     try { cv.setPointerCapture(e.pointerId); } catch {}
   });
   cv.addEventListener('pointermove', e => {
-    if (eqDragIdx < 0 || !eqState) return;
-    const r = cv.getBoundingClientRect();
-    const m = eqPlotMetrics(r.width, r.height);
+    if (eqDragIdx < 0 || !eqState || !dragRect) return;
+    const m = eqPlotMetrics(dragRect.width, dragRect.height);
     const pb = ensureParametricBands(); const b = pb[eqDragIdx]; if (!b) return;
-    b.freq = m.fOfX(e.clientX - r.left);
-    if (b.type !== 'highPass' && b.type !== 'lowPass') b.gain = m.dbOfY(e.clientY - r.top);
-    showPill(b);
+    const lx = e.clientX - dragRect.left, ly = e.clientY - dragRect.top;
+    b.freq = m.fOfX(lx);
+    if (b.type !== 'highPass' && b.type !== 'lowPass') b.gain = m.dbOfY(ly);
+    showPill(b, ly);
     commitParametric(false);
   });
   const end = () => {
     if (eqDragIdx >= 0) {
-      eqDragIdx = -1; cv.classList.remove('dragging');
-      if (pill) pill.hidden = true;
+      eqDragIdx = -1; dragRect = null; cv.classList.remove('dragging');
+      if (pill) { pill.hidden = true; pill.classList.remove('at-bottom'); }
       commitParametric(true);
     }
   };
@@ -3496,7 +3549,7 @@ function updateLyricsFrame(forceScroll = false) {
       const relTop = Math.max(0, targetEl.offsetTop - ($('#lyrlines')?.offsetTop || 0));
       const anchor = sc.clientHeight * 0.26;
       const top = (active === 0 || relTop <= anchor) ? 0 : Math.max(0, relTop - anchor);
-      lyricsAutoScrollUntil = performance.now() + 550;
+      lyricsAutoScrollUntil = performance.now() + 900;
       sc.scrollTo({ top, behavior: forceScroll ? 'auto' : 'smooth' });
     }
   }
@@ -3581,7 +3634,20 @@ let lyricsAutoScrollUntil = 0;
   const onUser = () => {
     lyricsUserScrollUntil = performance.now() + 4200;
     sc?.classList.add('user-scrolling');
-    clearTimeout(tm); tm = setTimeout(() => sc?.classList.remove('user-scrolling'), 4200);
+    clearTimeout(tm);
+    tm = setTimeout(() => {
+      sc?.classList.remove('user-scrolling');
+      lyricsUserScrollUntil = 0;
+      // Smoothly return viewport to the currently singing lyric line!
+      const targetEl = lyricsEls[lyricsLastIdx];
+      if (lyricsOpen && sc && targetEl) {
+        const relTop = Math.max(0, targetEl.offsetTop - ($('#lyrlines')?.offsetTop || 0));
+        const anchor = sc.clientHeight * 0.26;
+        const top = (lyricsLastIdx === 0 || relTop <= anchor) ? 0 : Math.max(0, relTop - anchor);
+        lyricsAutoScrollUntil = performance.now() + 900;
+        sc.scrollTo({ top, behavior: 'smooth' });
+      }
+    }, 4200);
   };
   sc?.addEventListener('wheel', onUser, { passive: true });
   sc?.addEventListener('touchstart', onUser, { passive: true });
@@ -4331,29 +4397,53 @@ function onDJStatePush(st) {
   if (djOpen) { renderDJ(); evaluateDJCoach(); }
 }
 
+let djWaveSizes = { A: [600, 30], B: [600, 30], Bov: [600, 10] }, djWaveRO = null;
+let djExtPosB = 0, djExtSlipPosB = 0, djLastMeterAt = 0;
+function ensureDJWaveRO() {
+  if (djWaveRO || !window.ResizeObserver) return;
+  const map = [['A', $('#djwaveA')], ['B', $('#djwaveB')], ['Bov', $('#djwaveBov')]];
+  djWaveRO = new ResizeObserver(() => {
+    for (const [k, cv] of map) {
+      if (!cv) continue;
+      const w = cv.clientWidth || cv.offsetWidth, h = cv.clientHeight || cv.offsetHeight;
+      if (w > 20 && h > 4) djWaveSizes[k] = [w, h];
+    }
+  });
+  for (const [k, cv] of map) {
+    if (!cv) continue;
+    djWaveRO.observe(cv);
+    const w = cv.clientWidth || cv.offsetWidth, h = cv.clientHeight || cv.offsetHeight;
+    if (w > 20 && h > 4) djWaveSizes[k] = [w, h];
+  }
+}
+
 function onDJMeterFrame(m) {
   if (!djOpen || !m) return;
   djPhaseA = m.ph || 0;
   djAutoBpmA = m.ab || djAutoBpmA;
   djEchoTailRMS = m.et || 0;
-  const setW = (id, v) => { const el = $(id); if (el) el.style.width = `${Math.min(100, Math.round((v || 0) * 100))}%`; };
-  const setL = (id, v) => { const el = $(id); if (el) el.style.left = `${Math.min(98, Math.round((v || 0) * 100))}%`; };
-  setW('#djvul', m.mL); setW('#djvur', m.mR);
-  setL('#djvupkl', m.pL); setL('#djvupkr', m.pR);
-  setW('#djvuA', Math.max(m.aL || 0, m.aR || 0));
-  setW('#djvuB', Math.max(m.bL || 0, m.bR || 0));
+  djLastMeterAt = performance.now();
+  // Pure compositor transforms (ZERO width/left layout recalculation at 30 Hz!)
+  const setSX = (id, v) => { const el = $(id); if (el) el.style.transform = `scaleX(${Math.max(0, Math.min(1, v || 0)).toFixed(3)})`; };
+  const setPk = (id, v) => { const el = $(id); if (el) el.style.transform = `translate3d(${(Math.max(0, Math.min(1, v || 0)) * 52).toFixed(1)}px, 0, 0)`; };
+  setSX('#djvul', m.mL); setSX('#djvur', m.mR);
+  setPk('#djvupkl', m.pL); setPk('#djvupkr', m.pR);
+  setSX('#djvuA', Math.max(m.aL || 0, m.aR || 0));
+  setSX('#djvuB', Math.max(m.bL || 0, m.bR || 0));
   $('#djclipled')?.classList.toggle('on', !!m.cl);
   if (djState?.deckB?.loaded) {
     djState.deckB.pos = m.bp ?? djState.deckB.pos;
     djState.deckB.slipPos = m.bs ?? djState.deckB.slipPos;
     djState.deckB.playing = !!m.bpl;
+    djExtPosB = djState.deckB.pos || 0;
+    djExtSlipPosB = djState.deckB.slipPos || 0;
   }
   if (djState) {
     djState.seqStep = m.sq ?? djState.seqStep;
     djState.autoBpmA = m.ab ?? djState.autoBpmA;
     if (djState.autoBpmLock && m.ab && $('#djbpmval')) $('#djbpmval').textContent = Number(m.ab).toFixed(1);
   }
-  // Beat phase indicator: compares Deck A beat phase against Deck B beat phase
+  // Beat phase indicator: pure translate3d (zero layout)
   const pb = $('#djphasebar');
   if (pb) {
     let diff = 0;
@@ -4367,7 +4457,8 @@ function onDJMeterFrame(m) {
     } else {
       diff = (djPhaseA - 0.5) * 0.25;
     }
-    pb.style.left = `${Math.max(8, Math.min(92, 50 + diff * 84))}%`;
+    const px = Math.max(2, Math.min(44, 23 + diff * 40));
+    pb.style.transform = `translate3d(${px.toFixed(1)}px, 0, 0)`;
     pb.style.background = Math.abs(diff) < 0.08 ? '#22c55e' : (Math.abs(diff) < 0.22 ? '#f59e0b' : '#ef4444');
   }
   // Update sequencer active column without full DOM thrash
@@ -4430,12 +4521,12 @@ function updateDJRemainAlarms() {
 }
 
 function drawDJWaveforms() {
+  ensureDJWaveRO();
   const dpr = Math.min(2, window.devicePixelRatio || 1);
-  // 1. Deck A Live Scrolling 3-Band Waveform (playhead at center 50% — past on left, live pulse on right)
+  // 1. Deck A Live Scrolling 3-Band Waveform (zero getBoundingClientRect per frame!)
   const cvA = $('#djwaveA');
   if (cvA) {
-    const r = cvA.getBoundingClientRect();
-    const W = Math.max(200, Math.round(r.width || 600)), H = Math.max(24, Math.round(r.height || 30));
+    const W = Math.max(200, djWaveSizes.A[0]), H = Math.max(24, djWaveSizes.A[1]);
     if (cvA.width !== Math.round(W * dpr) || cvA.height !== Math.round(H * dpr)) { cvA.width = Math.round(W * dpr); cvA.height = Math.round(H * dpr); }
     const c = cvA.getContext('2d'); c.setTransform(dpr, 0, 0, dpr, 0, 0);
     c.clearRect(0, 0, W, H);
@@ -4465,18 +4556,19 @@ function drawDJWaveforms() {
     c.fillStyle = '#38bdf8'; c.fillRect(playX - 1, 0, 2, H);
   }
 
-  // 2. Deck B Zoomed Scrolling Beatgrid Waveform + Hot Cues + Loop Bracket + Slip Ghost
+  // 2. Deck B Zoomed Scrolling Beatgrid Waveform + Hot Cues + Loop Bracket + Distinct Dashed Yellow Slip Ghost
   const cvB = $('#djwaveB'), db = djState?.deckB;
+  const smoothPosB = db?.loaded ? (db.playing && !djActiveDrag.has('jogB') ? djExtPosB : (db.pos || 0)) : 0;
+  const smoothSlipB = db?.loaded ? (db.playing && db.slip ? djExtSlipPosB : (db.slipPos || 0)) : 0;
   if (cvB) {
-    const r = cvB.getBoundingClientRect();
-    const W = Math.max(200, Math.round(r.width || 600)), H = Math.max(24, Math.round(r.height || 30));
+    const W = Math.max(200, djWaveSizes.B[0]), H = Math.max(24, djWaveSizes.B[1]);
     if (cvB.width !== Math.round(W * dpr) || cvB.height !== Math.round(H * dpr)) { cvB.width = Math.round(W * dpr); cvB.height = Math.round(H * dpr); }
     const c = cvB.getContext('2d'); c.setTransform(dpr, 0, 0, dpr, 0, 0);
     c.clearRect(0, 0, W, H);
     const playX = Math.round(W * 0.5);
     if (db?.loaded && djDeckBScroll && djDeckBScroll.length >= 3 && db.durationSec > 0) {
       const totalCols = Math.floor(djDeckBScroll.length / 3);
-      const curCol = (db.pos || 0) * totalCols;
+      const curCol = smoothPosB * totalCols;
       const colW = 2.5, halfCols = Math.ceil(playX / colW);
       // Loop highlight
       if (db.loop && db.loopEnd > db.loopStart) {
@@ -4522,10 +4614,14 @@ function drawDJWaveforms() {
           c.fillRect(hx - 1, 0, 7, 7);
         });
       }
-      // Slip ghost playhead
+      // Distinct dashed yellow Slip ghost playhead
       if (db.slip) {
-        const sx = playX + ((db.slipPos || 0) * totalCols - curCol) * colW;
-        if (sx >= 0 && sx <= W) { c.fillStyle = 'rgba(251,146,60,0.85)'; c.fillRect(sx - 1, 0, 2, H); }
+        const sx = playX + (smoothSlipB * totalCols - curCol) * colW;
+        if (sx >= 0 && sx <= W) {
+          c.save(); c.strokeStyle = '#facc15'; c.lineWidth = 2; c.setLineDash([4, 3]);
+          c.beginPath(); c.moveTo(sx, 0); c.lineTo(sx, H); c.stroke();
+          c.restore();
+        }
       }
     } else {
       c.strokeStyle = 'rgba(251,146,60,0.18)'; c.lineWidth = 1;
@@ -4541,8 +4637,7 @@ function drawDJWaveforms() {
   // 3. Deck B Full-Track Overview Strip (#djwaveBov)
   const cvOv = $('#djwaveBov');
   if (cvOv) {
-    const r = cvOv.getBoundingClientRect();
-    const W = Math.max(200, Math.round(r.width || 600)), H = Math.max(8, Math.round(r.height || 10));
+    const W = Math.max(200, djWaveSizes.Bov[0]), H = Math.max(8, djWaveSizes.Bov[1]);
     if (cvOv.width !== Math.round(W * dpr) || cvOv.height !== Math.round(H * dpr)) { cvOv.width = Math.round(W * dpr); cvOv.height = Math.round(H * dpr); }
     const c = cvOv.getContext('2d'); c.setTransform(dpr, 0, 0, dpr, 0, 0);
     c.clearRect(0, 0, W, H);
@@ -4566,7 +4661,7 @@ function drawDJWaveforms() {
           c.fillRect(hc * W - 1, 0, 2, H);
         });
       }
-      const px = Math.max(0, Math.min(W - 2, (db.pos || 0) * W));
+      const px = Math.max(0, Math.min(W - 2, smoothPosB * W));
       c.fillStyle = '#ffffff'; c.fillRect(px, 0, 2, H);
     }
   }
@@ -4575,21 +4670,35 @@ function drawDJWaveforms() {
 function tickDJLoop(now) {
   djAnimRAF = 0;
   if (!djOpen) return;
+  if (!djManual && !isMobileLandscape()) { setDJOpen(false, true); return; }
   const dt = djLastFrameAt ? Math.min(0.06, (now - djLastFrameAt) / 1000) : 0.016;
   djLastFrameAt = now;
-  // Smooth 33.3 RPM hardware jog platter needles (200 deg/sec)
+  // Smooth 33.3 RPM hardware jog platter needles (200 deg/sec) + 60 Hz Deck B extrapolation!
   if (!djActiveDrag.has('jogA') && S.s.state === 'playing' && !djState?.brake) {
     djAngleA = (djAngleA + (djState?.reverse ? -200 : 200) * dt) % 360;
     const na = $('#djneedleA'); if (na) na.style.transform = `rotate(${djAngleA.toFixed(1)}deg)`;
   }
   const db = djState?.deckB;
-  if (!djActiveDrag.has('jogB') && db?.loaded && db.playing) {
+  if (db?.loaded && db.playing) {
     const rate = (db.rate || 1) * (db.reverse ? -1 : 1);
-    djAngleB = (djAngleB + 200 * rate * dt) % 360;
-    const nb = $('#djneedleB'); if (nb) nb.style.transform = `rotate(${djAngleB.toFixed(1)}deg)`;
+    if (!djActiveDrag.has('jogB')) {
+      djAngleB = (djAngleB + 200 * rate * dt) % 360;
+      const nb = $('#djneedleB'); if (nb) nb.style.transform = `rotate(${djAngleB.toFixed(1)}deg)`;
+      if (db.durationSec > 0) {
+        djExtPosB += (dt * rate) / db.durationSec;
+        if (db.loop && db.loopEnd > db.loopStart) {
+          if (djExtPosB >= db.loopEnd) djExtPosB = db.loopStart + (djExtPosB - db.loopEnd);
+          else if (djExtPosB < db.loopStart) djExtPosB = db.loopEnd - (db.loopStart - djExtPosB);
+        } else {
+          djExtPosB = ((djExtPosB % 1) + 1) % 1;
+        }
+      }
+    }
+    // Slip ghost needle ALWAYS keeps spinning independently even while scratching Deck B!
     if (db.slip) {
       djSlipAngleB = (djSlipAngleB + 200 * (db.rate || 1) * dt) % 360;
       const sb = $('#djslipneedleB'); if (sb) { sb.hidden = false; sb.style.transform = `rotate(${djSlipAngleB.toFixed(1)}deg)`; }
+      if (db.durationSec > 0) djExtSlipPosB = (((djExtSlipPosB + (dt * (db.rate || 1)) / db.durationSec) % 1) + 1) % 1;
     }
   }
   drawDJWaveforms();
@@ -4682,26 +4791,25 @@ function syncVerticalFader(el, val) {
   if (!el) return;
   const v = Math.max(0, Math.min(1, val ?? 1));
   const fill = el.querySelector('.dj-vf-fill'), thumb = el.querySelector('.dj-vf-thumb');
-  const pct = 8 + (1 - v) * 84;
-  if (thumb) thumb.style.top = `${pct.toFixed(1)}%`;
-  if (fill) fill.style.height = `${Math.max(0, v * 84).toFixed(1)}%`;
+  if (thumb) thumb.style.top = `calc(8px + (100% - 16px) * ${(1 - v).toFixed(4)})`;
+  if (fill) fill.style.height = `calc((100% - 14px) * ${v.toFixed(4)})`;
 }
 
 function syncCrossfader(val) {
   const th = $('#djxfthumb'), tr = $('#djxftrack');
   const v = Math.max(-1, Math.min(1, val ?? -1));
-  const pct = 6 + ((v + 1) * 0.5) * 88;
-  if (th) th.style.left = `${pct.toFixed(1)}%`;
+  const u = (v + 1) * 0.5;
+  if (th) th.style.left = `calc(12px + (100% - 24px) * ${u.toFixed(4)})`;
   if (tr) tr.setAttribute('aria-valuenow', String(Math.round(v * 100)));
 }
 
 function syncPitchFader(rate, range = 0.08) {
   const th = $('#djpitchthumb');
   const delta = (rate ?? 1) - 1;
-  // Club polarity: DOWN = faster (+), UP = slower (-)
+  // Club polarity: DOWN = faster (+), UP = slower (-), pixel-clamped strictly inside track borders!
   const norm = Math.max(-1, Math.min(1, delta / Math.max(0.01, range)));
-  const pct = 50 + norm * 42;
-  if (th) th.style.top = `${pct.toFixed(1)}%`;
+  const u = 0.5 + norm * 0.5;
+  if (th) th.style.top = `calc(7px + (100% - 14px) * ${u.toFixed(4)})`;
   const rst = $('#djpitchreset');
   if (rst) rst.textContent = `${delta >= 0 ? '+' : ''}${(delta * 100).toFixed(1)}%`;
   const rng = $('#djpitchrange');
@@ -4897,7 +5005,8 @@ $('#npdjbtn')?.addEventListener('click', () => setDJOpen(!djOpen, false));
 $('#djclose')?.addEventListener('click', () => setDJOpen(false, false));
 $('#rgopendj')?.addEventListener('click', () => {
   if (activeTab !== 'now') switchTab('now', 'none');
-  setDJOpen(true, false);
+  djManual = false;
+  setDJOpen(true, true);
 });
 $('#djtutbtn')?.addEventListener('click', () => djCoachOpen ? closeDJAcademy() : showDJAcademy(djCoachIdx));
 $('#djcoachclose')?.addEventListener('click', closeDJAcademy);
@@ -4911,9 +5020,12 @@ $('#djblindbtn')?.addEventListener('click', () => {
 
 // Strict Mobile Landscape Routing: Now tab rotates into DJ Deck; other tabs show #rotateguard
 const landscapeDJMQ = matchMedia('(orientation: landscape) and (max-height: 500px)');
+function isMobileLandscape() {
+  return window.innerWidth > window.innerHeight && window.innerHeight <= 500;
+}
 function checkAutoLandscapeDJ() {
   if (!$('#auth').hidden) return;
-  const isLand = landscapeDJMQ.matches;
+  const isLand = isMobileLandscape();
   if (isLand && activeTab === 'now' && !lyricsOpen && !djOpen && !apDlg.open && !homeDlg.open && !renDlg.open && $('#sheet').hidden) {
     setDJOpen(true, true);
   } else if (!isLand && djOpen && !djManual) {
@@ -4921,6 +5033,9 @@ function checkAutoLandscapeDJ() {
   }
 }
 landscapeDJMQ.addEventListener?.('change', checkAutoLandscapeDJ);
+addEventListener('resize', checkAutoLandscapeDJ, { passive: true });
+window.visualViewport?.addEventListener?.('resize', checkAutoLandscapeDJ, { passive: true });
+if (window.ResizeObserver) new ResizeObserver(checkAutoLandscapeDJ).observe(document.documentElement);
 addEventListener('orientationchange', () => setTimeout(checkAutoLandscapeDJ, 120));
 
 // Zone 1A / 1B Controls: BPM Popover, Waveform Palette, PFL Split, Load Lock
@@ -5009,31 +5124,41 @@ $('#djwaveBov')?.addEventListener('pointerdown', e => {
         }
       });
     }
-    let down = false, startY = 0, startVal = def, curVal = def;
-    const posTip = e => {
+    let down = false, startY = 0, startVal = def, curVal = def, anchorX = 0, anchorY = 0, tipFlashT = 0;
+    const knobEl = box.querySelector('.dj-knob') || box;
+    const showTipAtAnchor = val => {
       if (!tip) return;
-      tip.textContent = formatKnobTip(key, curVal);
-      tip.style.left = `${Math.max(46, Math.min(innerWidth - 46, e.clientX))}px`;
-      tip.style.top = `${Math.max(36, e.clientY - 26)}px`;
+      tip.textContent = formatKnobTip(key, val);
+      tip.style.left = `${Math.max(46, Math.min(innerWidth - 46, anchorX))}px`;
+      const above = anchorY > 44;
+      tip.style.top = `${above ? (anchorY - 6) : (anchorY + 34)}px`;
+      tip.style.transform = above ? 'translate(-50%, -100%)' : 'translate(-50%, 0)';
       tip.hidden = false;
     };
     box.addEventListener('pointerdown', e => {
       if (e.target.closest('button.dj-klab')) return;
       e.preventDefault();
+      const kr = knobEl.getBoundingClientRect();
+      anchorX = kr.left + kr.width * 0.5;
+      anchorY = kr.top;
       const now = performance.now();
       if (lastTap.k === key && now - lastTap.at < 270) {
         lastTap = { k: '', at: 0 };
         if (djState) { djState[key] = def; if (killKey) djState[killKey] = false; }
         setKnobVisual(box, def);
         djSend(killKey ? { [key]: def, [killKey]: false } : { [key]: def }, true);
+        showTipAtAnchor(def);
+        clearTimeout(tipFlashT);
+        tipFlashT = setTimeout(() => { if (!down && tip) tip.hidden = true; }, 550);
         renderDJ(); evaluateDJCoach();
         return;
       }
       lastTap = { k: key, at: now };
+      clearTimeout(tipFlashT);
       down = true; startY = e.clientY;
       startVal = djState?.[key] ?? def; curVal = startVal;
       djActiveDrag.add(key); box.classList.add('dragging');
-      posTip(e);
+      showTipAtAnchor(curVal);
       try { box.setPointerCapture(e.pointerId); } catch {}
     });
     box.addEventListener('pointermove', e => {
@@ -5045,7 +5170,7 @@ $('#djwaveBov')?.addEventListener('pointerdown', e => {
       if (Math.abs(v - def) < (max - min) * 0.04) v = def;
       curVal = Math.round(v * 1000) / 1000;
       if (djState) djState[key] = curVal;
-      setKnobVisual(box, curVal); posTip(e);
+      setKnobVisual(box, curVal); showTipAtAnchor(curVal);
       djSend({ [key]: curVal }, false);
     });
     const end = () => {
@@ -5166,17 +5291,25 @@ function bindDualZoneJog(el, isDeckB) {
       const vel = Math.max(-4, Math.min(4, (da / dt) / 3.4));
       if (innerZone) djSend({ deckBJogVel: +vel.toFixed(3) }, false);
       else djSend({ deckBPitchBend: +Math.max(-0.06, Math.min(0.06, vel * 0.025)).toFixed(4) }, false);
-    } else {
+    } else if (innerZone) {
       djAngleA = (djAngleA + degDelta) % 360;
       const na = $('#djneedleA'); if (na) na.style.transform = `rotate(${djAngleA.toFixed(1)}deg)`;
       const vel = Math.max(-4, Math.min(1, (da / dt) / 3.4));
-      if (innerZone) djSend({ jogVelA: +vel.toFixed(3) }, false);
+      djSend({ jogVelA: +vel.toFixed(3) }, false);
     }
   });
   const end = () => {
     if (!down) return; down = false; djActiveDrag.delete(dragKey); el.classList.remove('active');
-    if (isDeckB) djSend(innerZone ? { deckBJogTouch: false, deckBJogVel: 0 } : { deckBPitchBend: 0 }, true);
-    else if (innerZone) djSend({ jogTouchA: false }, true);
+    if (isDeckB) {
+      if (innerZone && djState?.deckB?.slip) {
+        djAngleB = djSlipAngleB;
+        djExtPosB = djExtSlipPosB;
+        const nb = $('#djneedleB'); if (nb) nb.style.transform = `rotate(${djAngleB.toFixed(1)}deg)`;
+      }
+      djSend(innerZone ? { deckBJogTouch: false, deckBJogVel: 0 } : { deckBPitchBend: 0 }, true);
+    } else if (innerZone) {
+      djSend({ jogTouchA: false }, true);
+    }
   };
   el.addEventListener('pointerup', end); el.addEventListener('pointercancel', end);
 }

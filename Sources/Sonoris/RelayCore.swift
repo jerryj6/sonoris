@@ -2121,6 +2121,7 @@ final class RelayCore: ObservableObject {
                     try? await Task.sleep(nanoseconds: 33_000_000) // 30 Hz smooth meters + live RGB columns!
                     guard let self, !Task.isCancelled else { break }
                     if self.clientCount == 0 || !AudioDSPEngine.shared.isDJActive { break }
+                    AudioDSPEngine.shared.tickIdleClock(dt: 0.033)
                     if let frame = AudioDSPEngine.shared.popMeterTelemetryJSON() {
                         await self.hub.broadcast(frame)
                     }
@@ -2135,10 +2136,10 @@ final class RelayCore: ObservableObject {
     func updateDJ(_ o: [String: Any]) {
         AudioDSPEngine.shared.updateDJ(o)
         updateDJMeterLoop()
-        if !isDemoMode && musicRunning && AudioDSPEngine.shared.needsDSPProcessing {
+        if !isDemoMode && AudioDSPEngine.shared.needsDSPProcessing {
             Task.detached(priority: .userInitiated) { _ = CoreAudioTap.shared.ensureStarted() }
         }
-        if o["enabled"] != nil || o["hotCue"] != nil || o["deckBCue"] != nil || o["deckBAutoLoop"] != nil || o["deckBLoopScale"] != nil || o["deckBBeatJump"] != nil || o["deckBClear"] != nil || o["deckBSync"] != nil || o["deckBKeyLock"] != nil || o["deckBSlip"] != nil || o["deckBLoadLock"] != nil || o["seqPreset"] != nil || o["resetFX"] != nil || o["xfCurve"] != nil || o["isoMode"] != nil || o["pflSplit"] != nil || o["deckBPlaying"] != nil {
+        if o["enabled"] != nil || o["hotCue"] != nil || o["deckBCue"] != nil || o["deckBAutoLoop"] != nil || o["deckBLoopScale"] != nil || o["deckBBeatJump"] != nil || o["deckBClear"] != nil || o["deckBSync"] != nil || o["deckBKeyLock"] != nil || o["deckBSlip"] != nil || o["deckBLoadLock"] != nil || o["seqPreset"] != nil || o["seqPlaying"] != nil || o["resetFX"] != nil || o["xfCurve"] != nil || o["isoMode"] != nil || o["pflSplit"] != nil || o["deckBPlaying"] != nil {
             pushDJState()
         }
     }
@@ -2442,6 +2443,7 @@ final class RelayCore: ObservableObject {
         let popComp = EQCatalog.composedParametric(profile: pop, target: demoTarget)
         eq = EQState(enabled: true, preamp: popComp.preamp, bands: popComp.bands10, preset: pop.id, profileName: pop.name, autoEQ: true, autoReason: "Matched Pop · \(demoTarget.shortLabel)")
         parametricBands = popComp.parametric
+        AudioDSPEngine.shared.loadDemoTrackToDeckB()
         prefetchLyrics(for: firstTr)
         Task { self.currentArtwork = (await self.sizedArtwork(trackID: "1538003843", playlist: "library", width: 600)).flatMap(NSImage.init(data:)); await self.refreshAirPlayCache() }
     }
