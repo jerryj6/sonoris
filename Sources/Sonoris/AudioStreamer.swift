@@ -6,6 +6,7 @@ import AudioToolbox
 import ScreenCaptureKit
 import FlyingSocks
 import os
+import Synchronization
 
 /// Captures Music.app audio via ScreenCaptureKit at native hardware sample rate (44.1 / 48 / 88.2 / 96 / 176.4 / 192 kHz):
 /// - `/ws-audio-alac`:     24-bit Stereo Bit-Exact Apple Lossless (ALAC) in ISO BMFF fMP4 (iOS Safari ManagedMediaSource)
@@ -36,8 +37,8 @@ final class AudioStreamer: NSObject, @unchecked Sendable, SCStreamOutput, SCStre
         p.initialize(repeating: 0, count: 65_536)
         return p
     }()
-    private var halWr: Int = 0
-    private var halRd: Int = 0
+    private let halWr = Atomic<Int>(0)
+    private let halRd = Atomic<Int>(0)
     private var halDrainScratch: [Float] = [Float](repeating: 0, count: 8192)
 
     var onClientCountChanged: (@Sendable (Int) -> Void)?
@@ -469,16 +470,18 @@ final class AudioStreamer: NSObject, @unchecked Sendable, SCStreamOutput, SCStre
         let sampleCount = frameCount * 2
         let mask = halRingCap - 1
         let ring = halRingBuf
-        let avail = halRingCap - (halWr - halRd)
+        let wr = halWr.load(ordering: .relaxed)
+        let rd = halRd.load(ordering: .acquiring)
+        let avail = halRingCap - (wr &- rd)
         let toWrite = min(sampleCount, max(0, avail - 4))
         if toWrite > 0 {
-            let start = halWr & mask
+            let start = wr & mask
             let first = min(toWrite, halRingCap - start)
             memcpy(ring.advanced(by: start), ptr, first * MemoryLayout<Float>.size)
             if toWrite > first {
                 memcpy(ring, ptr.advanced(by: first), (toWrite - first) * MemoryLayout<Float>.size)
             }
-            halWr &+= toWrite
+            halWr.store(wr &+ toWrite, ordering: .releasing)
         }
         let shouldSchedule: Bool = fastState.withLock { st in
             st.sr = sampleRate
@@ -495,10 +498,12 @@ final class AudioStreamer: NSObject, @unchecked Sendable, SCStreamOutput, SCStre
         let mask = halRingCap - 1
         let ring = halRingBuf
         while true {
-            let avail = halWr - halRd
+            let wr = halWr.load(ordering: .acquiring)
+            let rd = halRd.load(ordering: .relaxed)
+            let avail = wr &- rd
             if avail < 2 {
                 let more: Bool = fastState.withLock { st in
-                    if halWr - halRd >= 2 { return true }
+                    if halWr.load(ordering: .acquiring) &- halRd.load(ordering: .relaxed) >= 2 { return true }
                     st.drainScheduled = false
                     return false
                 }
@@ -506,7 +511,7 @@ final class AudioStreamer: NSObject, @unchecked Sendable, SCStreamOutput, SCStre
                 continue
             }
             let samples = min(avail & ~1, halDrainScratch.count)
-            let start = halRd & mask
+            let start = rd & mask
             let first = min(samples, halRingCap - start)
             halDrainScratch.withUnsafeMutableBufferPointer { dst in
                 guard let base = dst.baseAddress else { return }
@@ -515,7 +520,7 @@ final class AudioStreamer: NSObject, @unchecked Sendable, SCStreamOutput, SCStre
                     memcpy(base.advanced(by: first), ring, (samples - first) * MemoryLayout<Float>.size)
                 }
             }
-            halRd &+= samples
+            halRd.store(rd &+ samples, ordering: .releasing)
             let sr = fastState.withLock { $0.sr }
             emitProcessedBlock(halDrainScratch, frameCount: samples >> 1, sampleRate: sr)
         }
@@ -523,9 +528,21 @@ final class AudioStreamer: NSObject, @unchecked Sendable, SCStreamOutput, SCStre
 
     private func emitProcessedBlock(_ interleaved: [Float], frameCount: Int, sampleRate: Double) {
         let nowSC = CFAbsoluteTimeGetCurrent()
-        let snap = withLock { () -> (Bool, Bool, Bool, Bool, LosslessFMP4Encoder?, LosslessFMP4Encoder?) in
+        let incomingSR = Int(sampleRate.rounded())
+        let (snap, staleConts) = withLock { () -> ((Bool, Bool, Bool, Bool, LosslessFMP4Encoder?, LosslessFMP4Encoder?), [AsyncStream<Data>.Continuation]) in
             lastSCAt = nowSC; lastAudioAt = nowSC; scSampleRate = sampleRate
-            return (!wavClients.isEmpty, !pcmClients.isEmpty, !alacClients.isEmpty, !flacClients.isEmpty, alacEncoder, flacEncoder)
+            var stale: [AsyncStream<Data>.Continuation] = []
+            if incomingSR >= 44_100 && incomingSR <= 192_000 && incomingSR != activeSampleRate {
+                ensureEncodersLocked(desiredSR: incomingSR)
+                stale = Array(alacClients.values.map(\.cont)) + Array(flacClients.values.map(\.cont)) + Array(wavClients.values.map(\.cont))
+                alacClients.removeAll(); flacClients.removeAll(); wavClients.removeAll()
+            }
+            return ((!wavClients.isEmpty, !pcmClients.isEmpty, !alacClients.isEmpty, !flacClients.isEmpty, alacEncoder, flacEncoder), stale)
+        }
+        if !staleConts.isEmpty {
+            logDebugEvent("server", "sr_change_reset", extra: ["newSR": incomingSR, "closed": staleConts.count])
+            for c in staleConts { c.finish() }
+            notifyClientCount()
         }
         guard snap.0 || snap.1 || snap.2 || snap.3 else { return }
 
@@ -640,8 +657,15 @@ final class AudioStreamer: NSObject, @unchecked Sendable, SCStreamOutput, SCStre
             cfg.minimumFrameInterval = CMTime(value: 1, timescale: 1)
             let sc = SCStream(filter: filter, configuration: cfg, delegate: self)
             try sc.addStreamOutput(self, type: .audio, sampleHandlerQueue: queue)
+            let stillWantedBefore = withLock { isCapturing && (!wavClients.isEmpty || !pcmClients.isEmpty || !alacClients.isEmpty || !flacClients.isEmpty) }
+            guard stillWantedBefore else { return }
             try await sc.startCapture()
-            withLock { stream = sc }
+            let attached: Bool = withLock {
+                guard isCapturing && (!wavClients.isEmpty || !pcmClients.isEmpty || !alacClients.isEmpty || !flacClients.isEmpty) else { return false }
+                stream = sc
+                return true
+            }
+            if !attached { try? await sc.stopCapture() }
         } catch {
             NSLog("[Sonoris] AudioStreamer start failed: \(error)")
             await stopCapture(force: true)
@@ -684,9 +708,9 @@ final class AudioStreamer: NSObject, @unchecked Sendable, SCStreamOutput, SCStre
     }
 
     func stopCapture(force: Bool = false) async {
-        let state = withLock { () -> (Bool, SCStream?, DispatchSourceTimer?, DispatchSourceTimer?, Int?, Bool?) in
+        let state = withLock { () -> (Bool, SCStream?, DispatchSourceTimer?, DispatchSourceTimer?, Int?, Bool?, [AsyncStream<Data>.Continuation]) in
             if !force && (!wavClients.isEmpty || !pcmClients.isEmpty || !alacClients.isEmpty || !flacClients.isEmpty) {
-                return (false, nil, nil, nil, nil, nil)
+                return (false, nil, nil, nil, nil, nil, [])
             }
             let sc = stream; stream = nil
             let dt = demoTimer; demoTimer = nil
@@ -694,9 +718,19 @@ final class AudioStreamer: NSObject, @unchecked Sendable, SCStreamOutput, SCStre
             let restoreVol = preStreamMacVolume; preStreamMacVolume = nil
             let restoreMute = preStreamMacMuted; preStreamMacMuted = nil
             isCapturing = false; pcmAccum.removeAll(keepingCapacity: false)
-            return (true, sc, dt, kt, restoreVol, restoreMute)
+            var toClose: [AsyncStream<Data>.Continuation] = []
+            if force {
+                toClose = Array(wavClients.values.map(\.cont)) + Array(pcmClients.values.map(\.cont))
+                    + Array(alacClients.values.map(\.cont)) + Array(flacClients.values.map(\.cont))
+                wavClients.removeAll(); pcmClients.removeAll(); alacClients.removeAll(); flacClients.removeAll()
+            }
+            return (true, sc, dt, kt, restoreVol, restoreMute, toClose)
         }
         guard state.0 else { return }
+        if !state.6.isEmpty {
+            for c in state.6 { c.finish() }
+            notifyClientCount()
+        }
         state.2?.cancel(); state.3?.cancel()
         guardQueue.sync { self.removeMacMuteGuard() }
         if let sc = state.1 { try? await sc.stopCapture() }

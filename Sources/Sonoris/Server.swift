@@ -1,5 +1,6 @@
 import Foundation
 import Darwin
+import os
 import FlyingFox
 import FlyingSocks
 
@@ -39,6 +40,7 @@ final class RelayServer: @unchecked Sendable {
     private var server: HTTPServer?
     private weak var core: RelayCore?
     private var fileCache: [String: CachedAsset] = [:]
+    private let pairLimiter = OSAllocatedUnfairLock(initialState: [String: (fails: Int, until: CFAbsoluteTime)]())
     private let publicFiles: Set<String> = [
         "app.css", "app.js", "sw.js", "manifest.webmanifest",
         "icon-192.png", "icon-512.png", "icon-maskable-512.png", "apple-touch-icon.png", "favicon.png", "favicon.ico"
@@ -173,15 +175,32 @@ final class RelayServer: @unchecked Sendable {
         if publicFiles.contains(file) { return serveAsset(file, req: req) ?? Self.notFound() }
 
         if path == "/api/pair" && req.method == .POST {
+            let now = CFAbsoluteTimeGetCurrent()
+            let clientKey = ip ?? "unknown"
+            let blocked: Bool = pairLimiter.withLock { tbl in
+                if tbl.count > 256 { tbl = tbl.filter { $0.value.until > now } }
+                if let entry = tbl[clientKey], entry.until > now { return true }
+                return false
+            }
+            if blocked {
+                return HTTPResponse(statusCode: .tooManyRequests, headers: [.contentType: "application/json"], body: Data("{\"error\":\"rate_limited\"}".utf8))
+            }
             let body = try await req.bodyData
             if let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
                let code = obj["code"] as? String, await core.verifyPairingCode(code) {
+                pairLimiter.withLock { $0.removeValue(forKey: clientKey) }
                 let key = await core.accessKey
                 let dID = (obj["deviceId"] as? String) ?? deviceID ?? UUID().uuidString
                 await core.unrevokeDevice(dID)
                 await core.touchDevice(id: dID, name: (obj["deviceName"] as? String) ?? deviceName, userAgent: ua, ip: ip, pwa: (obj["pwa"] as? Bool) ?? isPWA, online: nil)
                 let d = (try? JSONSerialization.data(withJSONObject: ["ok": true, "key": key, "deviceId": dID])) ?? Data()
                 return jsonRes(String(data: d, encoding: .utf8) ?? "{\"ok\":true}", req: req)
+            }
+            pairLimiter.withLock { tbl in
+                let prev = tbl[clientKey]?.fails ?? 0
+                let next = prev + 1
+                let delay: Double = next >= 12 ? 60.0 : (next >= 8 ? 15.0 : (next >= 5 ? 2.0 : 0.0))
+                tbl[clientKey] = (next, now + delay)
             }
             return HTTPResponse(statusCode: .unauthorized, headers: [.contentType: "application/json"], body: Data("{\"error\":\"invalid_code\"}".utf8))
         }
@@ -242,7 +261,10 @@ final class RelayServer: @unchecked Sendable {
             if let o = try? JSONSerialization.jsonObject(with: await req.bodyData) as? [String: Any],
                let mode = o["mode"] as? String, let meta = parseCat(o["track"] as? [String: Any]) {
                 let r = await core.executeCatalogAction(meta: meta, mode: mode)
-                return jsonRes(r.error.map { "{\"ok\":\(r.ok),\"error\":\"\($0)\"}" } ?? "{\"ok\":\(r.ok)}")
+                var obj: [String: Any] = ["ok": r.ok]
+                if let err = r.error { obj["error"] = err }
+                let body = (try? JSONSerialization.data(withJSONObject: obj)).flatMap { String(data: $0, encoding: .utf8) } ?? "{\"ok\":\(r.ok)}"
+                return jsonRes(body)
             }
             return jsonRes("{\"ok\":false}")
         case "/api/devices":

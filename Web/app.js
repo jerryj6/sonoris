@@ -582,7 +582,7 @@ const LiquidGL = (() => {
   };
 })();
 
-const sliderWidgets = new Map();
+const sliderWidgets = new WeakMap();
 function mountSlider(shell, input, opts = {}) {
   const canvas = shell?.querySelector('canvas.liquid-gl'); if (!canvas || !input) return null;
   const mn = () => +input.min || 0, mx = () => +input.max || 100;
@@ -617,7 +617,7 @@ function mountSlider(shell, input, opts = {}) {
   return reg;
 }
 
-const switchWidgets = new Map();
+const switchWidgets = new WeakMap();
 function mountSwitch(labelEl) {
   const input = labelEl?.querySelector('input[type=checkbox]'), canvas = labelEl?.querySelector('canvas.ui-switch-gl');
   if (!input || !canvas) return null;
@@ -669,7 +669,7 @@ function mountSwitch(labelEl) {
 }
 
 const FONT_UI = '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif';
-const segWidgets = new Map();
+const segWidgets = new WeakMap();
 function mountSeg(segEl, onSelect) {
   const canvas = segEl?.querySelector('canvas.seg-gl'); if (!canvas) return null;
   const fgCanvas = document.createElement('canvas');
@@ -1167,6 +1167,10 @@ document.addEventListener('visibilitychange', () => {
   dragging.clear();
   if (document.hidden) return;
   if (streamOn && streamCtx && streamCtx.state !== 'running') streamCtx.resume?.().catch(() => {});
+  if (streamOn && streamMS) {
+    const au = $('#liveaudio');
+    if (au && au.paused) au.play().catch(() => {});
+  }
   LiquidGL.ensureHealthy();
   if (KEY && !wsOpen && (!ws || ws.readyState > 1)) { backoff = 300; connect(); }
 });
@@ -3199,12 +3203,22 @@ function copyTextReliable(text) {
   try {
     const ta = document.createElement('textarea');
     ta.value = text;
-    ta.setAttribute('readonly', '');
-    ta.style.cssText = 'position:fixed;top:0;left:0;width:2px;height:2px;opacity:0.01;font-size:16px;pointer-events:none;';
+    ta.contentEditable = 'true';
+    ta.readOnly = false;
+    ta.style.cssText = 'position:fixed;top:0;left:0;width:2px;height:2px;opacity:0.01;font-size:16px;pointer-events:none;border:0;padding:0;';
     document.body.appendChild(ta);
     ta.focus({ preventScroll: true });
-    ta.select();
-    ta.setSelectionRange(0, text.length);
+    if (IS_IOS()) {
+      const range = document.createRange();
+      range.selectNodeContents(ta);
+      const sel = window.getSelection();
+      sel?.removeAllRanges();
+      sel?.addRange(range);
+      ta.setSelectionRange(0, text.length);
+    } else {
+      ta.select();
+      ta.setSelectionRange(0, text.length);
+    }
     ok = !!document.execCommand('copy');
     ta.remove();
   } catch {}
@@ -3489,9 +3503,10 @@ function renderLyrics() {
     }
   }
   lyricsItems = items;
+  const numMs = v => { const n = Number(v); return Number.isFinite(n) && n >= 0 ? Math.round(n) : 0; };
   box.innerHTML = items.map((it, idx) => {
     if (it.kind === 'dots') {
-      return `<div class="lyr-interlude" data-idx="${idx}" data-s="${it.s}" data-e="${it.e}" data-dist="2" aria-label="Instrumental interlude"><i></i><i></i><i></i></div>`;
+      return `<div class="lyr-interlude" data-idx="${idx}" data-s="${numMs(it.s)}" data-e="${numMs(it.e)}" data-dist="2" aria-label="Instrumental interlude"><i></i><i></i><i></i></div>`;
     }
     const ln = it.ln;
     const cls = ['lyr-line', ln.right ? 'is-right' : '', isLine ? 'is-line-sync' : '', isPlain ? 'is-plain' : ''].filter(Boolean).join(' ');
@@ -3499,17 +3514,17 @@ function renderLyrics() {
     if (isSyl && Array.isArray(ln.words) && ln.words.length) {
       inner = ln.words.map((w, wi) => {
         const sp = (!w.p && wi < ln.words.length - 1) ? ' ' : '';
-        return `<span class="lyr-w" data-s="${w.s}" data-e="${w.e}">${esc(w.t)}${sp}</span>`;
+        return `<span class="lyr-w" data-s="${numMs(w.s)}" data-e="${numMs(w.e)}">${esc(w.t)}${sp}</span>`;
       }).join('');
     } else {
       inner = esc(ln.text || '');
     }
     if (ln.bg?.length) {
-      inner += `<span class="lyr-bg-line">${ln.bg.map((w, wi) => `<span class="lyr-w" data-s="${w.s}" data-e="${w.e}">${esc(w.t)}${(!w.p && wi < ln.bg.length - 1) ? ' ' : ''}</span>`).join('')}</span>`;
+      inner += `<span class="lyr-bg-line">${ln.bg.map((w, wi) => `<span class="lyr-w" data-s="${numMs(w.s)}" data-e="${numMs(w.e)}">${esc(w.t)}${(!w.p && wi < ln.bg.length - 1) ? ' ' : ''}</span>`).join('')}</span>`;
     } else if (ln.bgText) {
       inner += `<span class="lyr-bg-line">${esc(ln.bgText)}</span>`;
     }
-    return `<button type="button" class="${cls}" data-idx="${it.lineIdx}" data-s="${ln.s || 0}" data-e="${it.e}" data-dist="3">${inner}</button>`;
+    return `<button type="button" class="${cls}" data-idx="${numMs(it.lineIdx)}" data-s="${numMs(ln.s)}" data-e="${numMs(it.e)}" data-dist="3">${inner}</button>`;
   }).join('');
   lyricsEls = [...box.children];
   lyricsWordSets = lyricsEls.map(el => el.classList.contains('lyr-line')
@@ -3851,19 +3866,54 @@ async function startLosslessFMP4Stream(candidates, idx = 0) {
     } catch (e) {
       logStreamEvent('sb_append_err', { codec: cand.codec, msg: String(e?.message || e), qLen: q.length });
       if (e?.name === 'QuotaExceededError' && au.buffered.length) {
+        q.unshift(nextBuf);
         try { sb.remove(0, Math.max(0, au.currentTime - 10)); } catch {}
       } else {
         failover('sb_append_err');
       }
     }
   };
-  const governLiveEdge = () => {
-    if (!au.buffered.length) return;
+  let lastGapJumpAt = 0;
+  const inspectBufferedAndRepairGap = () => {
+    const n = au.buffered.length;
+    if (!n) return null;
     const bStart = au.buffered.start(0);
-    const end = au.buffered.end(au.buffered.length - 1);
+    const totalEnd = au.buffered.end(n - 1);
     if ((au.currentTime || 0) < bStart) { try { au.currentTime = bStart; } catch {} }
-    const cur = au.currentTime || bStart;
-    const lead = Math.max(0, end - cur);
+    let cur = au.currentTime || bStart;
+    let curIdx = -1;
+    for (let i = 0; i < n; i++) {
+      if (cur >= au.buffered.start(i) - 0.06 && cur <= au.buffered.end(i) + 0.06) { curIdx = i; break; }
+    }
+    // If cur fell into a disjoint TimeRanges hole OR hit within 80 ms of the end of a range with a later range ready, jump across immediately!
+    let jumped = false;
+    if (curIdx === -1) {
+      for (let i = 0; i < n; i++) {
+        if (au.buffered.start(i) > cur) {
+          const target = au.buffered.start(i) + 0.01;
+          try { au.currentTime = target; cur = target; curIdx = i; jumped = true; } catch {}
+          break;
+        }
+      }
+    } else if (curIdx + 1 < n && (au.buffered.end(curIdx) - cur) <= 0.08) {
+      const target = au.buffered.start(curIdx + 1) + 0.01;
+      try { au.currentTime = target; cur = target; curIdx = curIdx + 1; jumped = true; } catch {}
+    }
+    if (jumped) {
+      const nowJ = performance.now();
+      if (nowJ - lastGapJumpAt > 120) {
+        lastGapJumpAt = nowJ;
+        stStats.blips++;
+        logStreamEvent('gap_jump', { codec: cand.codec, to: +cur.toFixed(3), ranges: n });
+      }
+    }
+    const activeEnd = curIdx >= 0 ? au.buffered.end(curIdx) : totalEnd;
+    return { bStart, cur, activeEnd, totalEnd, lead: Math.max(0, activeEnd - cur), jumped };
+  };
+  const governLiveEdge = () => {
+    const info = inspectBufferedAndRepairGap();
+    if (!info) return;
+    const { bStart, cur, totalEnd, lead } = info;
     stStats.leadMs = Math.round(lead * 1000);
     stStats.currentTime = +cur.toFixed(3);
     const elapsedS = Math.max(0.5, (Date.now() - stStats.startedAt) / 1000);
@@ -3878,10 +3928,11 @@ async function startLosslessFMP4Stream(candidates, idx = 0) {
     }
     const tgtSec = Math.max(0.68, (stStats.targetMs || 680) / 1000);
     const highEdge = Math.max(1.85, tgtSec * 1.9);
-    if (lead > 10.5) {
-      au.currentTime = Math.max(cur, end - Math.max(0.85, tgtSec));
+    const totalLead = Math.max(0, totalEnd - cur);
+    if (totalLead > 10.5) {
+      au.currentTime = Math.max(cur, totalEnd - Math.max(0.85, tgtSec));
       au.playbackRate = 1.0;
-      logStreamEvent('drift_recover', { codec: cand.codec, fromLeadMs: Math.round(lead * 1000) });
+      logStreamEvent('drift_recover', { codec: cand.codec, fromLeadMs: Math.round(totalLead * 1000) });
     } else {
       const curRate = au.playbackRate || 1.0;
       let nextRate = curRate;
@@ -3913,6 +3964,16 @@ async function startLosslessFMP4Stream(candidates, idx = 0) {
       failover('sb_init_err');
     }
   }, { once: true });
+  ms.addEventListener('startstreaming', () => {
+    if (!streamOn || streamMS !== ms) return;
+    logStreamEvent('mms_startstreaming', { codec: cand.codec });
+    flushQ();
+    if (au.paused && stStats.playing) au.play().catch(() => {});
+  });
+  ms.addEventListener('endstreaming', () => {
+    if (!streamOn || streamMS !== ms) return;
+    logStreamEvent('mms_endstreaming', { codec: cand.codec });
+  });
 
   au.onwaiting = () => {
     if (stStats.playing) {
@@ -3958,19 +4019,25 @@ async function startLosslessFMP4Stream(candidates, idx = 0) {
   };
   losslessWS.onerror = () => { logStreamEvent('lossless_ws_err', { codec: cand.codec }); try { losslessWS.close(); } catch {} };
 
-  // 20 Hz (50 ms) Sub-Frame Glitch & AVPlayer Clock-Slip Detector (catches 1-frame freezes invisible to onwaiting!)
-  let prevMonWall = 0, prevMonCur = 0, slipAccumMs = 0;
+  // 20 Hz (50 ms) Sub-Frame Glitch & AVPlayer Clock-Slip Detector (catches 1-frame freezes + live stalls!)
+  let prevMonWall = 0, prevMonCur = 0, slipAccumMs = 0, lastFreezeReportAt = 0;
+  let lastTargetBumpAt = 0, lastGlitchAt = performance.now(), lastDecayAt = performance.now();
+  const bumpTargetMs = (delta, nowW) => {
+    if (nowW - lastTargetBumpAt < 4000) return;
+    lastTargetBumpAt = nowW;
+    stStats.targetMs = Math.min(1250, stStats.targetMs + delta);
+  };
   clearInterval(streamHiResTimer);
   streamHiResTimer = setInterval(() => {
     if (!streamOn || streamMS !== ms) return;
     const nowW = performance.now();
+    const bInfo = inspectBufferedAndRepairGap();
     let leadMs = stStats.leadMs;
-    if (au.buffered.length) {
-      const end = au.buffered.end(au.buffered.length - 1);
-      leadMs = Math.max(0, Math.round((end - (au.currentTime || 0)) * 1000));
+    if (bInfo) {
+      leadMs = Math.round(bInfo.lead * 1000);
       stStats.leadMs = leadMs;
     }
-    let blipMs = 0;
+    let blipMs = bInfo?.jumped ? 100 : 0;
     if (stStats.playing && !au.paused && prevMonWall > 0) {
       const wallDt = nowW - prevMonWall;
       const expectedAudDt = wallDt * (au.playbackRate || 1.0);
@@ -3978,18 +4045,33 @@ async function startLosslessFMP4Stream(candidates, idx = 0) {
       const slip = expectedAudDt - audDt;
       if (audDt <= 1 && wallDt >= 35) {
         slipAccumMs += wallDt;
-      } else {
-        if (slipAccumMs >= 45 || slip >= 45) {
-          blipMs = Math.round(Math.max(slipAccumMs, slip));
+        // Emit live blip ticks during sustained freezes so Diagnostics & #diagchart show red spikes immediately!
+        if (slipAccumMs >= 100 && (nowW - lastFreezeReportAt >= 250)) {
+          lastFreezeReportAt = nowW;
+          blipMs = Math.max(blipMs, Math.round(slipAccumMs));
           stStats.blips++;
           if (blipMs > stStats.maxSlipMs) stStats.maxSlipMs = blipMs;
-          stStats.targetMs = Math.min(1250, stStats.targetMs + 160);
+          lastGlitchAt = nowW;
+          bumpTargetMs(140, nowW);
+          logStreamEvent('audio_freeze', { codec: cand.codec, slipMs: blipMs, leadMs, targetMs: stStats.targetMs });
+        }
+      } else {
+        if ((slipAccumMs >= 45 && lastFreezeReportAt === 0) || slip >= 45) {
+          blipMs = Math.max(blipMs, Math.round(Math.max(slipAccumMs, slip)));
+          stStats.blips++;
+          if (blipMs > stStats.maxSlipMs) stStats.maxSlipMs = blipMs;
+          lastGlitchAt = nowW;
+          bumpTargetMs(140, nowW);
           logStreamEvent('audio_blip', { codec: cand.codec, slipMs: blipMs, leadMs, targetMs: stStats.targetMs });
         }
-        slipAccumMs = 0;
+        slipAccumMs = 0; lastFreezeReportAt = 0;
       }
       if (leadMs < 200 && stStats.targetMs < 1250) {
-        stStats.targetMs = Math.min(1250, stStats.targetMs + 120);
+        lastGlitchAt = nowW;
+        bumpTargetMs(120, nowW);
+      } else if (stStats.targetMs > 680 && (nowW - lastGlitchAt) > 30000 && (nowW - lastDecayAt) > 10000 && leadMs > stStats.targetMs + 150) {
+        lastDecayAt = nowW;
+        stStats.targetMs = Math.max(680, stStats.targetMs - 40);
       }
     }
     prevMonWall = nowW;
@@ -4078,7 +4160,7 @@ async function startPCMStream() {
   if (!streamOn || streamCtx !== ctx) return false;
   logStreamEvent('pcm_start', { sr: ctx.sampleRate, worklet: !!workletNode, ios: IS_IOS(), pwa: IS_PWA() });
 
-  let nextAt = 0, pcmBufL = new Float32Array(3840), pcmBufR = new Float32Array(3840), pcmFill = 0, pcmSR = 48000, targetLead = 0.36, needsFadeIn = false;
+  let nextAt = 0, pcmBufL = new Float32Array(3840), pcmBufR = new Float32Array(3840), pcmFill = 0, pcmSR = 48000, targetLead = 0.36, needsFadeIn = false, lastPCMFragAt = 0;
   const flushPCM = () => {
     if (pcmFill < 1) return;
     const frames = pcmFill; pcmFill = 0;
@@ -4087,9 +4169,13 @@ async function startPCMStream() {
     chL.set(pcmBufL.subarray(0, frames));
     chR.set(pcmBufR.subarray(0, frames));
     const now = ctx.currentTime;
+    let blipMs = 0;
     if (nextAt < now + 0.025) {
       if (stStats.playing) {
         stStats.underruns++;
+        stStats.blips++;
+        blipMs = 80;
+        if (blipMs > stStats.maxSlipMs) stStats.maxSlipMs = blipMs;
         targetLead = Math.min(0.60, targetLead + 0.06);
         needsFadeIn = true;
       }
@@ -4114,6 +4200,7 @@ async function startPCMStream() {
     stStats.leadMs = Math.round(Math.max(0, (nextAt - now) * 1000));
     stStats.targetMs = Math.round(targetLead * 1000);
     stStats.currentTime = +now.toFixed(2);
+    recordHiResSample(stStats.leadMs, 0, blipMs, stStats.targetMs);
     if (!stStats.playing) { stStats.playing = true; logStreamEvent('pcm_playing', { leadMs: stStats.leadMs }); }
   };
 
@@ -4125,7 +4212,12 @@ async function startPCMStream() {
   ws.onmessage = e => {
     if (!streamOn || streamPCMWS !== ws || !(e.data instanceof ArrayBuffer) || e.data.byteLength < 12) return;
     if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+    const nowP = performance.now();
+    const fragGap = lastPCMFragAt ? Math.round(nowP - lastPCMFragAt) : 0;
+    lastPCMFragAt = nowP;
+    if (fragGap > stStats.maxFragGapMs) stStats.maxFragGapMs = fragGap;
     stStats.fragsRx++; stStats.bytesRx += e.data.byteLength;
+    if (!workletNode && fragGap >= 50) recordHiResSample(stStats.leadMs, fragGap, 0, stStats.targetMs);
     const dv = new DataView(e.data);
     pcmSR = dv.getUint32(4, true) || 48000;
     const samples = (e.data.byteLength - 8) >> 1;
@@ -4167,13 +4259,33 @@ function startWAVStream() {
   const au = $('#liveaudio');
   if (!au) return false;
   streamOn = true;
-  const stStats = { mode: 'wav-24bit-lossless', codec: 'wav', label: '24-bit WAV', fragsRx: 0, bytesRx: 0, stalls: 0, underruns: 0, leadMs: 350, targetMs: 350, currentTime: 0, bitrateKbps: 2304, startedAt: Date.now(), playing: false, lossless: true };
+  const stStats = { mode: 'wav-24bit-lossless', codec: 'wav', label: '24-bit WAV', fragsRx: 0, bytesRx: 0, stalls: 0, underruns: 0, blips: 0, maxSlipMs: 0, maxFragGapMs: 0, leadMs: 350, targetMs: 350, currentTime: 0, bitrateKbps: 2304, startedAt: Date.now(), playing: false, lossless: true };
   window.__sonorisStreamStats = stStats;
   au.disableRemotePlayback = true; au.loop = false; au.srcObject = null;
   au.src = qs(`/stream?did=${encodeURIComponent(DEVICE_ID)}`);
   applyLocalStreamVol();
   au.onplaying = () => { stStats.playing = true; };
+  au.onwaiting = () => { if (stStats.playing) { stStats.stalls++; stStats.underruns++; stStats.blips++; } };
   au.play().catch(() => {});
+  let prevCur = 0, prevW = 0;
+  clearInterval(streamHiResTimer);
+  streamHiResTimer = setInterval(() => {
+    if (!streamOn || window.__sonorisStreamStats !== stStats) return;
+    const nowW = performance.now(), cur = au.currentTime || 0;
+    let leadMs = stStats.leadMs;
+    if (au.buffered.length) {
+      leadMs = Math.max(0, Math.round((au.buffered.end(au.buffered.length - 1) - cur) * 1000));
+      stStats.leadMs = leadMs;
+    }
+    stStats.currentTime = +cur.toFixed(3);
+    let blip = 0;
+    if (stStats.playing && !au.paused && prevW > 0) {
+      const slip = (nowW - prevW) - (cur - prevCur) * 1000;
+      if (slip >= 80) { blip = Math.round(slip); stStats.blips++; if (blip > stStats.maxSlipMs) stStats.maxSlipMs = blip; }
+    }
+    prevW = nowW; prevCur = cur;
+    recordHiResSample(leadMs, 0, blip, stStats.targetMs);
+  }, 250);
   updateAirPlayBtn(); renderPlayer(); renderAP(apList); updateMediaSession(S.tr);
   toast('Streaming 24-bit Lossless WAV (Mac muted)');
   return true;

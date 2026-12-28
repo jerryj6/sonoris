@@ -1830,13 +1830,17 @@ final class RelayCore: ObservableObject {
             pushState(force: true)
             if !isDemoMode { Task.detached { [music] in try? music.pause() } }
         case "seek":
-            let p = max(0, value ?? 0); optPos = p; seekGrace = now.addingTimeInterval(1.0); snapshot.position = p
+            let rawP = value ?? 0
+            let p = rawP.isFinite ? max(0, rawP) : 0
+            optPos = p; seekGrace = now.addingTimeInterval(1.0); snapshot.position = p
             posTimestampMs = now.timeIntervalSince1970 * 1000.0
             pushState(force: true)
             if !isDemoMode { Task.detached { [music] in try? music.seek(p) } }
         case "volume":
             if AudioStreamer.shared.activeClientCount > 0 { return }
-            let v = max(0, min(100, Int(value ?? 0))); optVol = v; volGrace = now.addingTimeInterval(1.2); snapshot.volume = v; snapshot.mute = (v == 0)
+            let rawV = value ?? 0
+            let v = rawV.isFinite ? Int(max(0.0, min(100.0, rawV)).rounded()) : 0
+            optVol = v; volGrace = now.addingTimeInterval(1.2); snapshot.volume = v; snapshot.mute = (v == 0)
             pushState(force: true)
             if !isDemoMode { Task.detached { [music] in try? music.setVolume(v) } }
         case "mute":
@@ -2086,8 +2090,13 @@ final class RelayCore: ObservableObject {
                 Task.detached { [music] in try? music.writeManual(preamp: pr, bands: bs); try? music.setEQEnabled(true, ensureManual: true) }
             }
         }
-        if let pr = preamp { eq.preamp = pr; eq.preset = "custom"; eq.profileName = "Custom"; if !isDemoMode && !nativeLive { Task.detached { [music] in try? music.setEQBand(index: 0, value: pr) } } }
-        if let (idx, v) = band, (1...10).contains(idx) {
+        if let rawPr = preamp {
+            let pr = rawPr.isFinite ? max(-15.0, min(15.0, rawPr)) : 0.0
+            eq.preamp = pr; eq.preset = "custom"; eq.profileName = "Custom"
+            if !isDemoMode && !nativeLive { Task.detached { [music] in try? music.setEQBand(index: 0, value: pr) } }
+        }
+        if let (idx, rawV) = band, (1...10).contains(idx) {
+            let v = rawV.isFinite ? max(-15.0, min(15.0, rawV)) : 0.0
             eq.bands[idx - 1] = v; eq.preset = "custom"; eq.profileName = "Custom"
             if parametricBands.count >= idx { parametricBands[idx - 1].gain = v; saveParametricBands() }
             if !isDemoMode && !nativeLive { Task.detached { [music] in try? music.setEQBand(index: idx, value: v) } }

@@ -22,14 +22,18 @@ struct StereoBiquad {
     }
 
     mutating func configure(type: EQBandType, freq: Double, gainDB: Double, q: Double, sampleRate: Double) {
+        guard freq.isFinite, gainDB.isFinite, q.isFinite, sampleRate.isFinite, sampleRate > 1000 else {
+            setBypass(); return
+        }
         let fc = max(20.0, min(sampleRate * 0.45, freq))
         let qv = max(0.3, min(12.0, q))
-        if (type == .peak || type == .lowShelf || type == .highShelf) && abs(gainDB) < 0.02 {
+        let gDB = max(-24.0, min(24.0, gainDB))
+        if (type == .peak || type == .lowShelf || type == .highShelf) && abs(gDB) < 0.02 {
             setBypass(); return
         }
         let w0 = 2.0 * Double.pi * fc / sampleRate
         let cw = cos(w0), sw = sin(w0)
-        let A = pow(10.0, gainDB / 40.0)
+        let A = pow(10.0, gDB / 40.0)
         let alpha = sw / (2.0 * qv)
         let nb0: Double, nb1: Double, nb2: Double, na0: Double, na1: Double, na2: Double
         switch type {
@@ -51,8 +55,11 @@ struct StereoBiquad {
             nb0 = (1 - cw) * 0.5; nb1 = 1 - cw; nb2 = (1 - cw) * 0.5
             na0 = 1 + alpha; na1 = -2 * cw; na2 = 1 - alpha
         }
-        b0 = Float(nb0 / na0); b1 = Float(nb1 / na0); b2 = Float(nb2 / na0)
-        a1 = Float(na1 / na0); a2 = Float(na2 / na0)
+        guard na0.isFinite, abs(na0) > 1e-12 else { setBypass(); return }
+        let fb0 = Float(nb0 / na0), fb1 = Float(nb1 / na0), fb2 = Float(nb2 / na0)
+        let fa1 = Float(na1 / na0), fa2 = Float(na2 / na0)
+        guard fb0.isFinite, fb1.isFinite, fb2.isFinite, fa1.isFinite, fa2.isFinite else { setBypass(); return }
+        b0 = fb0; b1 = fb1; b2 = fb2; a1 = fa1; a2 = fa2
         active = true
     }
 
@@ -380,6 +387,8 @@ final class DeckBBuffer: @unchecked Sendable {
     let peaks: [Float]          // 96 overview amplitude peaks (backwards-compatible)
     let rgbOverview: [UInt8]    // 180 * 3 (low, mid, high 0..255) for crisp overview strip
     let rgbScroll: [UInt8]      // ~50 cols/sec * 3 (low, mid, high 0..255) for real-time scrolling 3-band RGB waveform!
+    let rgbOverviewB64: String  // Pre-encoded off-lock so djStateDict() never allocates/encodes inside HAL lock!
+    let rgbScrollB64: String
     let scrollColsPerSec: Double
     let detectedBPM: Double
     let beatOffsetSec: Double
@@ -461,6 +470,7 @@ final class DeckBBuffer: @unchecked Sendable {
             rgb[c * 3 + 2] = UInt8(min(255, Int(rawH[c] * invMax)))
         }
         self.rgbScroll = rgb
+        self.rgbScrollB64 = Data(rgb).base64EncodedString()
 
         // 3. Downsample to 96 overview peaks + 180 RGB overview bars
         var p96 = [Float](repeating: 0, count: 96)
@@ -487,6 +497,7 @@ final class DeckBBuffer: @unchecked Sendable {
             ov180[b * 3] = ml; ov180[b * 3 + 1] = mm; ov180[b * 3 + 2] = mh
         }
         self.rgbOverview = ov180
+        self.rgbOverviewB64 = Data(ov180).base64EncodedString()
 
         // 4. Autocorrelation BPM & Downbeat Offset Detection from Low+Mid Onset Flux
         if let h = hintBPM, mode == "loop" {
@@ -1005,10 +1016,12 @@ final class AudioDSPEngine: @unchecked Sendable {
                 jogBackspin = true
             }
             let rollVal = (o["roll"] as? NSNumber)?.doubleValue ?? ((o["stutter"] as? NSNumber)?.intValue).map { $0 > 0 ? 1.0 / Double($0) : 0.0 }
-            if let rb = rollVal {
+            if let rawRb = rollVal, rawRb.isFinite {
+                let rb = max(0.0, min(16.0, rawRb))
                 if rb > 0 && abs(rb - rollBeats) > 0.001 && djBuffersAllocated {
                     let beatFrames = sampleRate * 60.0 / max(60.0, bpm)
-                    let slice = max(256, min(ringCapacity / 4, Int((beatFrames * rb).rounded())))
+                    let rawSlice = max(256.0, min(Double(max(256, ringCapacity / 4)), (beatFrames * rb).rounded()))
+                    let slice = Int(rawSlice)
                     rollLen = slice
                     rollStartIdx = (ringWritePos - slice + ringCapacity) % ringCapacity
                     rollReadOff = 0
@@ -1017,7 +1030,7 @@ final class AudioDSPEngine: @unchecked Sendable {
                     if rollActive { rollExitFade = 1.0 }
                     rollActive = false
                 }
-                rollBeats = max(0, rb)
+                rollBeats = rb
             }
 
             // Post-Fader Beat FX + XY Pad
@@ -1149,9 +1162,10 @@ final class AudioDSPEngine: @unchecked Sendable {
                     deckBHotCues[hc] = quantizeDeckBPosLocked(deckBPos, db: db)
                 }
             }
-            if let v = (o["deckBSeek"] as? NSNumber)?.doubleValue, let db = deckB, db.frameCount > 0 {
-                if !(deckBLoadLock && deckBPlaying && crossfader > -0.95) {
-                    deckBPos = max(0, min(Double(db.frameCount - 1), v * Double(db.frameCount - 1)))
+            if let v = (o["deckBSeek"] as? NSNumber)?.doubleValue, v.isFinite, let db = deckB, db.frameCount > 0 {
+                if !isDeckBOnAirLocked() {
+                    let clampedV = max(0.0, min(1.0, v))
+                    deckBPos = clampedV * Double(db.frameCount - 1)
                     deckBSlipPos = deckBPos
                 }
             }
@@ -1159,9 +1173,9 @@ final class AudioDSPEngine: @unchecked Sendable {
                 deckBJogTouch = v
                 if !v { deckBJogVel = 0; if deckBSlip && deckBPlaying { deckBPos = deckBSlipPos } }
             }
-            if let v = (o["deckBJogVel"] as? NSNumber)?.doubleValue { deckBJogVel = max(-4.0, min(4.0, v)) }
+            if let v = (o["deckBJogVel"] as? NSNumber)?.doubleValue, v.isFinite { deckBJogVel = max(-4.0, min(4.0, v)) }
             if (o["deckBClear"] as? NSNumber)?.boolValue == true {
-                if !(deckBLoadLock && deckBPlaying && crossfader > -0.95) {
+                if !isDeckBOnAirLocked() {
                     deckB = nil; deckBPlaying = false; deckBPos = 0; deckBLoop = false; deckBHotCues = Array(repeating: nil, count: 8); deckBTempCue = 0; crossfader = -1.0
                 }
             }
@@ -1194,6 +1208,13 @@ final class AudioDSPEngine: @unchecked Sendable {
             return allocNeeded
         }
         if needBuffers { prepareDJBuffersAsync() }
+    }
+
+    private func isDeckBOnAirLocked() -> Bool {
+        guard deckBLoadLock && deckBPlaying else { return false }
+        if xfCurve == "thru" { return true }
+        let effXF = xfHamster ? -crossfader : crossfader
+        return effXF > -0.95
     }
 
     private func quantizeDeckBPosLocked(_ pos: Double, db: DeckBBuffer) -> Double {
@@ -1294,13 +1315,15 @@ final class AudioDSPEngine: @unchecked Sendable {
     }
 
     func freezeLoopToDeckB(beats: Int = 4, label: String = "Live Loop") -> [String: Any] {
-        let extracted: (sr: Double, bpm: Double, left: [Float], right: [Float])? = lock.withLock {
-            guard djBuffersAllocated else { return nil }
+        enum FreezePrep { case locked, noAudio, ready(sr: Double, bpm: Double, left: [Float], right: [Float]) }
+        let prep: FreezePrep = lock.withLock {
+            if isDeckBOnAirLocked() { return .locked }
+            guard djBuffersAllocated else { return .noAudio }
             let sr = sampleRate, curBpm = bpm, filled = ringFilled, wPos = ringWritePos, cap = ringCapacity
             let beatFrames = Int((sr * 60.0 / max(60.0, curBpm)).rounded())
             let wanted = max(Int(sr * 0.5), min(cap / 2, beatFrames * max(1, min(16, beats))))
             let avail = min(wanted, filled)
-            guard avail > 2048 else { return nil }
+            guard avail > 2048 else { return .noAudio }
             var bL = [Float](repeating: 0, count: avail)
             var bR = [Float](repeating: 0, count: avail)
             let start = (wPos - avail + cap) % cap
@@ -1308,9 +1331,14 @@ final class AudioDSPEngine: @unchecked Sendable {
                 let idx = (start + i) % cap
                 bL[i] = ringL[idx]; bR[i] = ringR[idx]
             }
-            return (sr, curBpm, bL, bR)
+            return .ready(sr: sr, bpm: curBpm, left: bL, right: bR)
         }
-        guard var ex = extracted else { return ["ok": false, "error": "no_audio_buffered"] }
+        var ex: (sr: Double, bpm: Double, left: [Float], right: [Float])
+        switch prep {
+        case .locked: return ["ok": false, "error": "load_locked"]
+        case .noAudio: return ["ok": false, "error": "no_audio_buffered"]
+        case .ready(let sr, let bpm, let left, let right): ex = (sr, bpm, left, right)
+        }
         // Seam crossfade & full RGB analysis run completely outside the audio lock!
         let avail = ex.left.count
         let xf = min(Int(ex.sr * 0.015), avail / 8)
@@ -1322,13 +1350,16 @@ final class AudioDSPEngine: @unchecked Sendable {
             ex.right[i] = ex.right[i] * fi + ex.right[tail] * fo
         }
         let buf = DeckBBuffer(name: "\(label) (\(beats)B)", mode: "loop", sampleRate: ex.sr, left: ex.left, right: ex.right, hintBPM: ex.bpm)
-        lock.withLock {
+        let committed: Bool = lock.withLock {
+            if isDeckBOnAirLocked() { return false }
             deckB = buf; deckBPos = 0; deckBSlipPos = 0; deckBTempCue = 0
             deckBLoop = true; deckBLoopStart = 0; deckBLoopEnd = Double(buf.frameCount - 1); deckBLoopBeats = Double(beats)
             deckBReverse = false; deckBRate = 1.0; deckBPlaying = true; deckBCuePreview = false
             deckBHotCues = Array(repeating: nil, count: 8)
             if crossfader < -0.5 { crossfader = 0.0 }
+            return true
         }
+        if !committed { return ["ok": false, "error": "load_locked"] }
         return [
             "ok": true, "name": buf.name, "mode": buf.mode, "bpm": buf.detectedBPM, "key": buf.camelotKey,
             "durationSec": (buf.durationSec * 100).rounded() / 100,
@@ -1337,8 +1368,11 @@ final class AudioDSPEngine: @unchecked Sendable {
     }
 
     func loadAudioFile(data: Data, filename: String, targetPad: Int? = nil) -> [String: Any] {
+        if let pad = targetPad, !(0..<8).contains(pad) {
+            return ["ok": false, "error": "invalid_pad"]
+        }
         let blocked: Bool = lock.withLock {
-            targetPad == nil && deckBLoadLock && deckBPlaying && crossfader > -0.95
+            targetPad == nil && isDeckBOnAirLocked()
         }
         if blocked { return ["ok": false, "error": "load_locked"] }
 
@@ -1384,13 +1418,16 @@ final class AudioDSPEngine: @unchecked Sendable {
                 return ["ok": true, "pad": pad, "name": cleanName, "durationSec": Double(n) / targetSR]
             } else {
                 let buf = DeckBBuffer(name: cleanName, mode: "file", sampleRate: targetSR, left: left, right: right)
-                lock.withLock {
+                let committed: Bool = lock.withLock {
+                    if isDeckBOnAirLocked() { return false }
                     deckB = buf; deckBPos = 0; deckBSlipPos = 0
                     deckBTempCue = buf.beatOffsetSec * buf.sampleRate
                     deckBLoop = false; deckBLoopStart = 0; deckBLoopEnd = 0; deckBLoopBeats = 4
                     deckBReverse = false; deckBRate = 1.0; deckBPlaying = false; deckBCuePreview = false
                     deckBHotCues = Array(repeating: nil, count: 8)
+                    return true
                 }
+                if !committed { return ["ok": false, "error": "load_locked"] }
                 return [
                     "ok": true, "name": buf.name, "mode": buf.mode, "bpm": buf.detectedBPM, "key": buf.camelotKey,
                     "durationSec": (buf.durationSec * 100).rounded() / 100,
@@ -1426,8 +1463,8 @@ final class AudioDSPEngine: @unchecked Sendable {
                     "durationSec": (db.durationSec * 100).rounded() / 100,
                     "hotCues": deckBHotCues.map { $0.map { $0 / n } ?? -1.0 },
                     "peaks": db.peaks.map { Double(($0 * 1000).rounded() / 1000) },
-                    "rgbOverview": Data(db.rgbOverview).base64EncodedString(),
-                    "rgbScroll": Data(db.rgbScroll).base64EncodedString(),
+                    "rgbOverview": db.rgbOverviewB64,
+                    "rgbScroll": db.rgbScrollB64,
                     "scrollColsPerSec": db.scrollColsPerSec
                 ]
             }
@@ -1531,10 +1568,14 @@ final class AudioDSPEngine: @unchecked Sendable {
         }
         guard snap.0 else { return nil }
         let b64 = snap.17.isEmpty ? "" : Data(snap.17).base64EncodedString()
+        let sf: (Float) -> Float = { $0.isFinite ? $0 : 0 }
+        let sd: (Double) -> Double = { $0.isFinite ? $0 : 0 }
+        let posix = Locale(identifier: "en_US_POSIX")
         return String(format: "{\"t\":\"djm\",\"aL\":%.2f,\"aR\":%.2f,\"bL\":%.2f,\"bR\":%.2f,\"mL\":%.2f,\"mR\":%.2f,\"pL\":%.2f,\"pR\":%.2f,\"cl\":%@,\"ab\":%.1f,\"ph\":%.3f,\"bp\":%.5f,\"bs\":%.5f,\"bpl\":%@,\"sq\":%d,\"et\":%.3f,\"rgb\":\"%@\"}",
-                      snap.1, snap.2, snap.3, snap.4, snap.5, snap.6, snap.7, snap.8,
-                      snap.9 ? "true" : "false", snap.10, snap.11, snap.12, snap.13,
-                      snap.14 ? "true" : "false", snap.15, snap.16, b64)
+                      locale: posix,
+                      sf(snap.1), sf(snap.2), sf(snap.3), sf(snap.4), sf(snap.5), sf(snap.6), sf(snap.7), sf(snap.8),
+                      snap.9 ? "true" : "false", sd(snap.10), sd(snap.11), sd(snap.12), sd(snap.13),
+                      snap.14 ? "true" : "false", snap.15, sf(snap.16), b64)
     }
 
     // MARK: - Lock-Free Synth Voice Triggering
@@ -1645,8 +1686,9 @@ final class AudioDSPEngine: @unchecked Sendable {
 
     func processInterleaved(_ ptr: UnsafeMutablePointer<Float>, frameCount: Int, sampleRate sr: Double) {
         guard frameCount > 0 else { return }
-        // Non-blocking tryLock on HAL thread: if a writer holds lock for < 5 µs, never stall CoreAudio HAL!
-        guard lock.lockIfAvailable() else { return }
+        // Acquire priority-inheriting unfair lock (all non-HAL writers hold < 3 µs, zero base64/alloc inside lock)
+        // so CoreAudio HAL NEVER silently skips a 10.7 ms buffer and causes a wet<->dry click!
+        lock.lock()
         defer { lock.unlock() }
 
         if abs(sampleRate - sr) > 10 && sr >= 44_100 && sr <= 192_000 {
