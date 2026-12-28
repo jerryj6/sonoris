@@ -676,7 +676,11 @@ function mountSlider(shell, input, opts = {}) {
   const w = {
     el: shell, canvas, prog: 'slider', pad: [32, 24], width: 1, height: 34,
     stVal: { v: norm(), vel: 0 }, stPr: { v: 0, vel: 0 }, target: norm(), dragging: false,
-    sync() { this.target = norm(); LiquidGL.kick(this); },
+    sync(snap = false) {
+      this.target = norm();
+      if (snap && !this.dragging && this.stPr.v < 0.01) { this.stVal.v = this.target; this.stVal.vel = 0; }
+      LiquidGL.kick(this);
+    },
     draw(dt = 1 / 60) {
       if (this.width < 2 || this.height < 2) return false;
       const m1 = LiquidGL.stepSpring(this.stVal, this.target, this.dragging ? 640 : 380, this.dragging ? 38 : 29, dt);
@@ -932,7 +936,7 @@ function mountTabBar(barEl) {
       if (fgCanvas.width !== pw || fgCanvas.height !== ph) { fgCanvas.width = pw; fgCanvas.height = ph; }
       const c = fgCanvas.getContext('2d'); c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, this.width, this.height);
       const dark = isDark(), offC = dark ? 'rgba(245,245,247,.76)' : 'rgba(17,17,20,.68)';
-      const onC = getComputedStyle(document.documentElement).getPropertyValue('--accent-text').trim() || normHex(accentPref) || '#E83B4A';
+      const onC = getComputedStyle(document.documentElement).getPropertyValue('--accent-ui').trim() || normHex(accentPref) || '#E83B4A';
       barEl.querySelectorAll('button[data-tab]').forEach(b => {
         const on = b.classList.contains('on'), id = b.dataset.tab, lab = b.querySelector('span')?.textContent || '';
         const bx = 14 + b.offsetLeft + b.offsetWidth * 0.5, by = 18 + b.offsetTop + b.offsetHeight * 0.5;
@@ -1041,26 +1045,56 @@ function applyAppearance() {
   const lin = c => { c /= 255; return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); };
   const lumOf = ([a, b, c]) => 0.2126 * lin(a) + 0.7152 * lin(b) + 0.0722 * lin(c);
   const crOf = (c1, c2) => { const l1 = lumOf(c1), l2 = lumOf(c2); return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05); };
-  const tuneCR = (rgb, bg, minCR, target) => {
+  const rgbToHsl = (r, g, b) => {
+    r /= 255; g /= 255; b /= 255;
+    const mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn;
+    let h = 0, s = 0; const l = (mx + mn) * 0.5;
+    if (d) {
+      s = d / (1 - Math.abs(2 * l - 1));
+      h = mx === r ? ((g - b) / d + (g < b ? 6 : 0)) : (mx === g ? (b - r) / d + 2 : (r - g) / d + 4);
+      h *= 60;
+    }
+    return [h, s, l];
+  };
+  const hslToRgb = (h, s, l) => {
+    const c = (1 - Math.abs(2 * l - 1)) * s, x = c * (1 - Math.abs((h / 60) % 2 - 1)), m = l - c / 2;
+    let r = 0, g = 0, b = 0;
+    if (h < 60) [r, g, b] = [c, x, 0];
+    else if (h < 120) [r, g, b] = [x, c, 0];
+    else if (h < 180) [r, g, b] = [0, c, x];
+    else if (h < 240) [r, g, b] = [0, x, c];
+    else if (h < 300) [r, g, b] = [x, 0, c];
+    else [r, g, b] = [c, 0, x];
+    return [Math.round((r + m) * 255), Math.round((g + m) * 255), Math.round((b + m) * 255)];
+  };
+  // Hue/chroma-preserving contrast tuning: keeps pastel accents warm & true instead of muddying toward black
+  const tuneHSL = (rgb, bg, minCR, dir) => {
+    if (crOf(rgb, bg) >= minCR) return `rgb(${rgb[0]},${rgb[1]},${rgb[2]})`;
+    const [h, s0, l0] = rgbToHsl(rgb[0], rgb[1], rgb[2]);
+    const sBoost = s0 > 0.08 ? Math.min(0.96, s0 * 1.18 + 0.08) : s0;
     let best = rgb;
-    for (let t = 0; t <= 1.001; t += 0.04) {
-      const cur = rgb.map(v => Math.round(v + (target - v) * t));
+    for (let i = 1; i <= 40; i++) {
+      const t = i / 40;
+      const l = dir > 0 ? l0 + (0.94 - l0) * t : l0 * (1 - t * 0.82);
+      const s = s0 + (sBoost - s0) * Math.min(1, t * 2.2);
+      const cur = hslToRgb(h, s, Math.max(0.06, Math.min(0.96, l)));
       best = cur;
       if (crOf(cur, bg) >= minCR) break;
     }
     return `rgb(${best[0]},${best[1]},${best[2]})`;
   };
   const relLum = lumOf([R, G, B]);
-  const inkIsDark = relLum > 0.56;
+  const inkIsDark = relLum > 0.36;
   const inkRgb = inkIsDark ? [17, 17, 20] : [255, 255, 255];
-  const accText = dark
-    ? tuneCR([R, G, B], [66, 66, 70], 4.8, 255)
-    : tuneCR([R, G, B], [245, 245, 247], 4.9, 0);
-  const accFill = crOf([R, G, B], inkRgb) >= 4.6
+  const bgRef = dark ? [20, 20, 23] : [245, 245, 247];
+  const accUI = tuneHSL([R, G, B], bgRef, 3.05, dark ? 1 : -1);
+  const accText = tuneHSL([R, G, B], bgRef, 4.5, dark ? 1 : -1);
+  const accFill = crOf([R, G, B], inkRgb) >= 4.5
     ? hex
-    : tuneCR([R, G, B], inkRgb, 4.65, inkIsDark ? 255 : 0);
+    : tuneHSL([R, G, B], inkRgb, 4.55, inkIsDark ? 1 : -1);
   r.style.setProperty('--accent', hex);
   r.style.setProperty('--accent-fill', accFill);
+  r.style.setProperty('--accent-ui', accUI);
   r.style.setProperty('--accent-text', accText);
   r.style.setProperty('--accent-rgb', `${R},${G},${B}`);
   r.style.setProperty('--accentsoft', `rgba(${R},${G},${B},.14)`);
@@ -1213,6 +1247,8 @@ function connect() {
         if (m.eqVer) eqState.eqVer = m.eqVer;
         if (!$('#view-eq').hidden) renderEQ();
       }
+      if (m.dj) { djState = m.dj; if (djOpen) renderDJ(); }
+      if (m.dacp) updateDACPUI(m.dacp);
       if (m.state) onState(m.state, true);
       if (m.lyrics) onLyricsPayload(m.lyrics);
       if (!lib.loaded || (m.libVer && m.libVer !== lib.ver)) loadLibrary(false, m.libVer);
@@ -1331,7 +1367,18 @@ function onState(m, isInit = false) {
     }
   }
   if (trackChanged) { lastTrackKey = nextKey; onTrackChange(); }
+  if (S.s.lastTransition === 'crossfade' || S.s.lastTransition === 'automix') {
+    lastTransPref = S.s.lastTransition;
+    try { localStorage.setItem('sonoris_last_trans', lastTransPref); } catch {}
+  } else if (S.s.autoMix === 'crossfade' || S.s.autoMix === 'automix') {
+    lastTransPref = S.s.autoMix;
+    try { localStorage.setItem('sonoris_last_trans', lastTransPref); } catch {}
+  }
+  if (S.s.dacpPaired !== undefined || S.s.dacpConnected !== undefined) {
+    updateDACPUI({ ...dacpState, paired: !!S.s.dacpPaired, connected: !!S.s.dacpConnected, pin: S.s.dacpPaired ? null : dacpState.pin });
+  }
   renderPlayer();
+  if (djOpen) syncDJTrackHeader();
   if (prevState !== S.s.state) renderPlayIcons();
   if (qUpdated) renderQueue();
   markPlayingRows();
@@ -1514,6 +1561,7 @@ function renderPlayIcons() {
   $('#npppicon').innerHTML = `<use href="#${pl ? 'i-pause' : 'i-play'}"/>`;
   $('#minipp').innerHTML = `<svg><use href="#${pl ? 'i-pause' : 'i-play'}"/></svg>`;
   const lpp = $('#lyrppicon'); if (lpp) lpp.innerHTML = `<use href="#${pl ? 'i-pause' : 'i-play'}"/>`;
+  const dpp = $('#djppicon'); if (dpp) dpp.innerHTML = `<use href="#${pl ? 'i-pause' : 'i-play'}"/>`;
   orbGLs.forEach(o => { o.markDirty(); LiquidGL.kick(o); });
   markPlayingRows();
   if (lyricsOpen) kickLyricsLoop();
@@ -1531,10 +1579,10 @@ function renderSeek(force = false) {
   const pos = Math.max(0, Math.min(scrubbing ? S.s.pos : (currentPosMs() / 1000), t.d)), full = t.d > 0 && t.d - pos <= 0.8, frac = t.d ? Math.min(1, pos / t.d) : 0;
   const nv = full ? 1000 : frac * 1000;
   if (force || (!held(sl) && Date.now() > seekLock && Math.abs(+sl.value - nv) >= 0.4)) {
-    sl.value = nv; setFill(sl); if (activeTab === 'now') seekGL?.sync();
+    sl.value = nv; setFill(sl, true); if (activeTab === 'now') seekGL?.sync(true);
   }
   if (lsl && (force || (!held(lsl) && Date.now() > seekLock && Math.abs(+lsl.value - nv) >= 0.4))) {
-    lsl.value = nv; setFill(lsl); if (lyricsOpen) lyrSeekGL?.sync();
+    lsl.value = nv; setFill(lsl, true); if (lyricsOpen) lyrSeekGL?.sync(true);
   }
   const elTxt = fmtT(full ? t.d : pos), remTxt = '-' + fmtT(Math.max(0, full ? 0 : t.d - pos));
   $('#npelapsed').textContent = elTxt; $('#npremain').textContent = remTxt;
@@ -1548,11 +1596,11 @@ document.addEventListener('pointerdown', e => { if (e.target.type === 'range') d
 const relDrag = () => dragging.clear();
 document.addEventListener('pointerup', relDrag, true);
 document.addEventListener('pointercancel', relDrag, true);
-const setFill = sl => {
+const setFill = (sl, snap = false) => {
   const mn = +sl.min || 0, mx = +sl.max || 100, p = mx > mn ? (sl.value - mn) / (mx - mn) * 100 : 0;
   sl.style.setProperty('--fill', p + '%');
   if (sl.classList.contains('eq-bipolar')) { sl.style.setProperty('--lo', Math.min(50, p) + '%'); sl.style.setProperty('--hi', Math.max(50, p) + '%'); }
-  sliderWidgets.get(sl)?.sync();
+  sliderWidgets.get(sl)?.sync(snap);
 };
 document.addEventListener('input', e => { if (e.target.type === 'range') setFill(e.target); });
 
@@ -1640,11 +1688,6 @@ function applyFavLocal(id, fav, newLibVer = '') {
     $('#detailcap').textContent = `${favPl.s ? 'Smart playlist' : 'Playlist'} · ${plural(keys.length, 'song')} · ${dur}`;
     renderDetailTracks(keys, false);
   }
-  try {
-    if (lib.loaded && Object.keys(lib.tracks).length < 5000) {
-      localStorage.setItem('sonoris_lib_v3', JSON.stringify({ tracks: lib.tracks, library: lib.library, playlists: lib.playlists, ver: lib.ver }));
-    }
-  } catch {}
 }
 
 $('#npfav').onclick = () => {
@@ -2142,7 +2185,7 @@ on($('#sheetacts'), 'click', '.sheet-btn', (_, b) => {
   }
   const cid = row?.dataset.cid || undefined;
   if (!wsCmd('play', { key: k, mode: act, cid })) api('/api/play', { method: 'POST', body: JSON.stringify({ key: k, mode: act, cid }) }).catch(() => {});
-  toast(act === 'next' ? 'Playing next' : act === 'later' ? 'Added to end of queue' : 'Removed');
+  toast(act === 'next' ? 'Playing next' : act === 'later' ? 'Added to queue' : 'Removed');
 });
 function runCatalog(mode, cat) {
   toast(mode === 'play' ? 'Starting in Music…' : mode === 'add' ? 'Adding to library…' : 'Updating queue…');
@@ -2273,6 +2316,7 @@ function switchTab(name, anim = 'tab') {
   clearTimeout(tabDeferT);
   const re = activeTab === name; activeTab = name;
   if (name !== 'now' && lyricsOpen) setLyricsOpen(false);
+  if (name !== 'now' && djOpen) setDJOpen(false, false);
   $$('#tabbar button').forEach(b => { const on = b.dataset.tab === name; b.classList.toggle('on', on); b.setAttribute('aria-selected', on ? 'true' : 'false'); });
   positionTabLens(TABS.indexOf(name), true, !re);
   const tr = re ? 'none' : anim;
@@ -2541,7 +2585,12 @@ on($('#catcontent'), 'click', '.scope-seg button', (_, b) => { libScope = b.data
 on($('#catcontent'), 'click', '.row[data-pl]', (_, r) => openPlaylist(lib.playlists[+r.dataset.pl]));
 on($('#catcontent'), 'click', '.row[data-art]', (_, r) => openArtist(lastArtists[+r.dataset.art]));
 on($('#catcontent'), 'click', '.album-cell', (_, c) => openAlbum(lastAlbums[+c.dataset.i]));
-on($('#catcontent'), 'click', '#songlist .row[data-key]', (e, r) => !e.target.closest('.more') && playKey(r.dataset.key, [], 'Songs', 'library'));
+on($('#catcontent'), 'click', '#songlist .row[data-key]', (e, r) => {
+  if (e.target.closest('.more')) return;
+  const hasQ = !!(S.q?.active && S.q.ids?.length > (S.q.index || 0) + 1);
+  if (hasQ) playKey(r.dataset.key, [r.dataset.key], '');
+  else playKey(r.dataset.key, [], 'Songs', 'library');
+});
 
 let detailKeys = [], detailCtx = null, detailAlbums = [];
 function heroSetup(title, sub, cap, artKey, onSub = null, mosaic = null) {
@@ -2663,16 +2712,17 @@ async function runSearch() {
 on($('#searchresults'), 'click', '.row[data-spl]', (_, r) => { saveRecentS($('#searchinput').value); openPlaylist(sPl[+r.dataset.spl]); });
 on($('#searchresults'), 'click', '.row[data-sart]', (_, r) => { saveRecentS($('#searchinput').value); openArtist(sArt[+r.dataset.sart]); });
 on($('#searchresults'), 'click', '.album-cell', (_, c) => { saveRecentS($('#searchinput').value); openAlbum(sAlb[+c.dataset.i]); });
-on($('#searchresults'), 'click', '.row[data-key]', (e, r) => { if (e.target.closest('.more')) return; saveRecentS($('#searchinput').value); playKey(r.dataset.key, sSongs.includes(r.dataset.key) ? sSongs : [r.dataset.key], `"${$('#searchinput').value.trim()}"`); });
+on($('#searchresults'), 'click', '.row[data-key]', (e, r) => { if (e.target.closest('.more')) return; saveRecentS($('#searchinput').value); playKey(r.dataset.key, [r.dataset.key], ''); });
 on($('#searchresults'), 'click', '.row[data-cat]', (e, r) => { if (e.target.closest('.more')) return; saveRecentS($('#searchinput').value); runCatalog('play', lastCat[+r.dataset.cat]); });
 
-/* ============ Equalizer (True Light & Dark) ============ */
+/* ============ Equalizer (10-Band + Full Parametric Studio DSP) ============ */
 const BANDS = ['32','64','125','250','500','1K','2K','4K','8K','16K'];
-let eqT = 0, eqLock = 0, lastEQSig = '';
-const eqBusy = () => Date.now() < eqLock || [...dragging].some(el => el.id === 'eqpreamp' || !!el.closest?.('#eqbands'));
+const BAND_FREQS = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
+let eqT = 0, eqLock = 0, lastEQCatsSig = '', lastEQPresetsSig = '', selParamIdx = 0;
+const eqBusy = () => Date.now() < eqLock || [...dragging].some(el => el.id === 'eqpreamp' || !!el.closest?.('#eqbands') || !!el.closest?.('#eqparambox'));
 const eqSend = (obj, force = false) => {
-  if (obj.band || obj.preamp !== undefined) {
-    if (force || Date.now() - eqT > 24) { eqT = Date.now(); if (!wsCmd('eq', obj)) api('/api/eq', { method: 'POST', body: JSON.stringify(obj) }).catch(() => {}); }
+  if (obj.band || obj.preamp !== undefined || obj.parametric) {
+    if (force || Date.now() - eqT > 28) { eqT = Date.now(); if (!wsCmd('eq', obj)) api('/api/eq', { method: 'POST', body: JSON.stringify(obj) }).catch(() => {}); }
     return;
   }
   if (wsCmd('eq', obj)) return;
@@ -2698,37 +2748,146 @@ async function loadEQ() {
     renderEQ();
   } catch {}
 }
+const fmtFreq = f => f >= 1000 ? `${(f / 1000).toFixed(f >= 10000 ? 0 : 1)}k` : `${Math.round(f)}`;
+const freqToSlider = f => Math.round(Math.max(0, Math.min(1000, (Math.log(Math.max(20, Math.min(20000, f)) / 20) / Math.log(1000)) * 1000)));
+const sliderToFreq = v => Math.round(20 * Math.pow(1000, Math.max(0, Math.min(1000, +v || 0)) / 1000));
+function ensureParametricBands() {
+  if (!eqState) return [];
+  if (!Array.isArray(eqState.parametric) || !eqState.parametric.length) {
+    eqState.parametric = BAND_FREQS.map((freq, i) => ({ freq, gain: +(eqState.bands?.[i] ?? 0), q: 1.41, type: 'peak', enabled: true }));
+  }
+  return eqState.parametric;
+}
+function biquadMagDB(band, f, sr = 48000) {
+  if (!band || band.enabled === false) return 0;
+  const fc = Math.max(20, Math.min(sr * 0.46, +band.freq || 1000));
+  const q = Math.max(0.3, Math.min(12, +band.q || 1.41));
+  const g = Math.max(-15, Math.min(15, +band.gain || 0));
+  const type = band.type || 'peak';
+  if ((type === 'peak' || type === 'lowShelf' || type === 'highShelf') && Math.abs(g) < 0.02) return 0;
+  const w0 = 2 * Math.PI * fc / sr, cw = Math.cos(w0), sw = Math.sin(w0);
+  const A = Math.pow(10, g / 40), alpha = sw / (2 * q);
+  let b0 = 1, b1 = 0, b2 = 0, a0 = 1, a1 = 0, a2 = 0;
+  if (type === 'peak') {
+    b0 = 1 + alpha * A; b1 = -2 * cw; b2 = 1 - alpha * A;
+    a0 = 1 + alpha / A; a1 = -2 * cw; a2 = 1 - alpha / A;
+  } else if (type === 'lowShelf') {
+    const t = 2 * Math.sqrt(A) * sw / Math.sqrt(2);
+    b0 = A * ((A + 1) - (A - 1) * cw + t); b1 = 2 * A * ((A - 1) - (A + 1) * cw); b2 = A * ((A + 1) - (A - 1) * cw - t);
+    a0 = (A + 1) + (A - 1) * cw + t; a1 = -2 * ((A - 1) + (A + 1) * cw); a2 = (A + 1) + (A - 1) * cw - t;
+  } else if (type === 'highShelf') {
+    const t = 2 * Math.sqrt(A) * sw / Math.sqrt(2);
+    b0 = A * ((A + 1) + (A - 1) * cw + t); b1 = -2 * A * ((A - 1) + (A + 1) * cw); b2 = A * ((A + 1) + (A - 1) * cw - t);
+    a0 = (A + 1) - (A - 1) * cw + t; a1 = 2 * ((A - 1) - (A + 1) * cw); a2 = (A + 1) - (A - 1) * cw - t;
+  } else if (type === 'highPass') {
+    b0 = (1 + cw) / 2; b1 = -(1 + cw); b2 = (1 + cw) / 2; a0 = 1 + alpha; a1 = -2 * cw; a2 = 1 - alpha;
+  } else if (type === 'lowPass') {
+    b0 = (1 - cw) / 2; b1 = 1 - cw; b2 = (1 - cw) / 2; a0 = 1 + alpha; a1 = -2 * cw; a2 = 1 - alpha;
+  }
+  const w = 2 * Math.PI * f / sr;
+  const c1 = Math.cos(w), s1 = Math.sin(w), c2 = Math.cos(2 * w), s2 = Math.sin(2 * w);
+  const nr = b0 + b1 * c1 + b2 * c2, ni = -b1 * s1 - b2 * s2;
+  const dr = a0 + a1 * c1 + a2 * c2, di = -a1 * s1 - a2 * s2;
+  const mag2 = (nr * nr + ni * ni) / Math.max(1e-12, dr * dr + di * di);
+  return 10 * Math.log10(Math.max(1e-6, mag2));
+}
 let eqGraphRO = null;
 function renderEQGraph(bands) {
-  const svg = $('#eqgraph'); if (!svg || !bands?.length) return;
+  const svg = $('#eqgraph'); if (!svg) return;
   if (!eqGraphRO && window.ResizeObserver) {
-    eqGraphRO = new ResizeObserver(() => { if (eqState?.bands?.length) renderEQGraph(eqState.bands); });
+    eqGraphRO = new ResizeObserver(() => { if (eqState) renderEQGraph(eqState.bands); });
     eqGraphRO.observe(svg);
   }
   const rect = svg.getBoundingClientRect();
   const W = Math.max(320, Math.round(rect.width || svg.clientWidth || 360));
   const H = Math.max(100, Math.round(rect.height || svg.clientHeight || (W > 500 ? 132 : 104)));
-  const wide = W > 500, py = wide ? 22 : 18, botPad = wide ? 26 : 24;
+  const wide = W > 500, py = wide ? 20 : 16, botPad = wide ? 24 : 22;
   const plotL = wide ? 38 : 30, plotR = W - (wide ? 12 : 8), plotW = plotR - plotL;
   const usable = H - py - botPad, mid = py + usable / 2;
-  const yOf = db => py + ((12 - db) / 24) * usable;
+  const isParam = eqState?.eqMode === 'parametric';
+  const rangeDB = isParam ? 15 : 12;
+  const yOf = db => py + ((rangeDB - Math.max(-rangeDB, Math.min(rangeDB, db))) / (rangeDB * 2)) * usable;
   svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  const gridVals = isParam ? [9, 0, -9] : [6, 0, -6];
+  const grid = gridVals.map(g => `<line x1="${plotL}" y1="${yOf(g).toFixed(1)}" x2="${plotR}" y2="${yOf(g).toFixed(1)}" stroke="currentColor" stroke-opacity="${g === 0 ? '.18' : '.08'}" ${g === 0 ? 'stroke-dasharray="3 4"' : ''}/>`).join('');
+  const labSz = wide ? 10.5 : 9.5, fSz = wide ? 10.5 : 9.2;
+  const mono = 'ui-monospace,&quot;SF Mono&quot;,Menlo,monospace';
+  const labs = [[`+${rangeDB}`, yOf(rangeDB) + 3], ['0', mid + 3], [`-${rangeDB}`, yOf(-rangeDB) + 2]].map(([t, y]) => `<text x="${plotL - 5}" y="${y.toFixed(1)}" text-anchor="end" font-family="${mono}" font-size="${labSz}" fill="currentColor" opacity=".74">${t}</text>`).join('');
+
+  if (isParam) {
+    const pb = ensureParametricBands();
+    const xOfF = f => plotL + (Math.log(Math.max(20, Math.min(20000, f)) / 20) / Math.log(1000)) * plotW;
+    const N = 96;
+    let d = '';
+    for (let i = 0; i <= N; i++) {
+      const f = 20 * Math.pow(1000, i / N);
+      let db = 0;
+      for (let j = 0; j < pb.length; j++) db += biquadMagDB(pb[j], f);
+      const x = plotL + (i / N) * plotW, y = yOf(db);
+      d += (i === 0 ? `M${x.toFixed(1)} ${y.toFixed(1)}` : ` L${x.toFixed(1)} ${y.toFixed(1)}`);
+    }
+    const ticks = [30, 100, 300, 1000, 3000, 10000];
+    const flabs = ticks.map(f => `<text x="${xOfF(f).toFixed(1)}" y="${H - (wide ? 6 : 5)}" text-anchor="middle" font-family="${mono}" font-size="${fSz}" fill="currentColor" opacity=".74">${fmtFreq(f)}</text>`).join('');
+    const dots = pb.map((b, i) => {
+      const x = xOfF(b.freq), y = yOf(b.type === 'highPass' || b.type === 'lowPass' ? 0 : b.gain);
+      const sel = i === selParamIdx;
+      const op = b.enabled === false ? '.35' : '1';
+      return `<circle data-pbi="${i}" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${sel ? (wide ? 6.5 : 5.8) : (wide ? 4.4 : 3.8)}" fill="${sel ? 'var(--accent)' : 'var(--surface)'}" stroke="var(--accent)" stroke-width="${sel ? 2.2 : 1.8}" opacity="${op}" style="cursor:pointer"/>`;
+    }).join('');
+    svg.innerHTML = `<defs><linearGradient id="eqa" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="var(--accent)" stop-opacity=".22"/><stop offset="50%" stop-color="var(--accent)" stop-opacity=".02"/><stop offset="100%" stop-color="var(--accent)" stop-opacity=".18"/></linearGradient></defs>${grid}${labs}${flabs}<path d="${d} L${plotR.toFixed(1)} ${mid.toFixed(1)} L${plotL.toFixed(1)} ${mid.toFixed(1)}Z" fill="url(#eqa)"/><path d="${d}" fill="none" stroke="var(--accent)" stroke-width="${wide ? 2.4 : 2.2}" stroke-linecap="round"/>${dots}`;
+    return;
+  }
+
+  if (!bands?.length) return;
   const pts = bands.map((v, i) => [plotL + ((i + 0.5) / 10) * plotW, yOf(Math.max(-12, Math.min(12, +v || 0)))]);
   let d = `M${pts[0][0].toFixed(1)} ${pts[0][1].toFixed(1)}`;
   for (let i = 0; i < 9; i++) {
-    const p0 = pts[Math.max(0, i - 1)], p1 = pts[i], p2 = pts[i + 1], p3 = pts[Math.min(9, i + 2)];
-    d += ` C${(p1[0] + (p2[0] - p0[0]) / 6).toFixed(1)} ${Math.max(6, Math.min(H - botPad + 2, p1[1] + (p2[1] - p0[1]) / 6)).toFixed(1)},${(p2[0] - (p3[0] - p1[0]) / 6).toFixed(1)} ${Math.max(6, Math.min(H - botPad + 2, p2[1] - (p3[1] - p1[1]) / 6)).toFixed(1)},${p2[0].toFixed(1)} ${p2[1].toFixed(1)}`;
+    const p0 = pts[Math.max(0, i - 1)], p1 = pts[i], p2 = pts[i + 1], p3 = Math.min(9, i + 2);
+    const p3v = pts[p3];
+    d += ` C${(p1[0] + (p2[0] - p0[0]) / 6).toFixed(1)} ${Math.max(6, Math.min(H - botPad + 2, p1[1] + (p2[1] - p0[1]) / 6)).toFixed(1)},${(p2[0] - (p3v[0] - p1[0]) / 6).toFixed(1)} ${Math.max(6, Math.min(H - botPad + 2, p2[1] - (p3v[1] - p1[1]) / 6)).toFixed(1)},${p2[0].toFixed(1)} ${p2[1].toFixed(1)}`;
   }
-  const grid = [6, 0, -6].map(g => `<line x1="${plotL}" y1="${yOf(g).toFixed(1)}" x2="${plotR}" y2="${yOf(g).toFixed(1)}" stroke="currentColor" stroke-opacity="${g === 0 ? '.18' : '.08'}" ${g === 0 ? 'stroke-dasharray="3 4"' : ''}/>`).join('');
-  const labSz = wide ? 10.5 : 9.5, fSz = wide ? 10.5 : 9.2, rDot = wide ? 4 : 3.2;
-  const mono = 'ui-monospace,&quot;SF Mono&quot;,Menlo,monospace';
-  const labs = [['+12', yOf(12) + 3], ['0', mid + 3], ['-12', yOf(-12) + 2]].map(([t, y]) => `<text x="${plotL - 5}" y="${y.toFixed(1)}" text-anchor="end" font-family="${mono}" font-size="${labSz}" fill="currentColor" opacity=".74">${t}</text>`).join('');
+  const rDot = wide ? 4 : 3.2;
   const flabs = BANDS.map((b, i) => `<text x="${pts[i][0].toFixed(1)}" y="${H - (wide ? 6 : 5)}" text-anchor="middle" font-family="${mono}" font-size="${fSz}" fill="currentColor" opacity=".74">${b}</text>`).join('');
   svg.innerHTML = `<defs><linearGradient id="eqa" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="var(--accent)" stop-opacity=".22"/><stop offset="50%" stop-color="var(--accent)" stop-opacity=".02"/><stop offset="100%" stop-color="var(--accent)" stop-opacity=".18"/></linearGradient></defs>${grid}${labs}${flabs}<path d="${d} L${pts[9][0].toFixed(1)} ${mid.toFixed(1)} L${pts[0][0].toFixed(1)} ${mid.toFixed(1)}Z" fill="url(#eqa)"/><path d="${d}" fill="none" stroke="var(--accent)" stroke-width="${wide ? 2.4 : 2.2}" stroke-linecap="round"/>${pts.map(([x, y]) => `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${rDot}" fill="var(--accent)" stroke="var(--surface)" stroke-width="1.6"/>`).join('')}`;
 }
 const fmtDB = v => { const n = +v || 0; const s = (Math.abs(n) >= 10 && window.innerWidth < 385 && Number.isInteger(n)) ? String(n) : n.toFixed(1); return `${n > 0 ? '+' : ''}${s}`; };
+function renderParametricUI() {
+  const pb = ensureParametricBands();
+  if (selParamIdx >= pb.length) selParamIdx = Math.max(0, pb.length - 1);
+  const pills = $('#eqparampills');
+  if (pills) {
+    pills.innerHTML = pb.map((b, i) => `<button type="button" class="eq-pb-pill ${i === selParamIdx ? 'on' : ''} ${b.enabled === false ? 'bypassed' : ''}" data-pbi="${i}">B${i + 1} · ${fmtFreq(b.freq)}</button>`).join('');
+  }
+  const cur = pb[selParamIdx];
+  if (!cur) return;
+  $$('#eqparamtypes button').forEach(b => b.classList.toggle('on', b.dataset.bt === (cur.type || 'peak')));
+  const fSl = $('#eqpfreq'), gSl = $('#eqpgain'), qSl = $('#eqpq');
+  if (fSl && !held(fSl)) { fSl.value = freqToSlider(cur.freq); setFill(fSl); }
+  if (gSl && !held(gSl)) { gSl.value = cur.gain; setFill(gSl); }
+  if (qSl && !held(qSl)) { qSl.value = cur.q; setFill(qSl); }
+  if ($('#eqpfreqv')) $('#eqpfreqv').textContent = cur.freq >= 1000 ? `${(cur.freq / 1000).toFixed(2)} kHz` : `${Math.round(cur.freq)} Hz`;
+  if ($('#eqpgainv')) $('#eqpgainv').textContent = `${fmtDB(cur.gain)} dB`;
+  if ($('#eqpqv')) $('#eqpqv').textContent = Number(cur.q || 1.41).toFixed(1);
+  const gRow = gSl?.closest('.eq-param-row');
+  if (gRow) gRow.style.opacity = (cur.type === 'highPass' || cur.type === 'lowPass') ? '.4' : '';
+  const tog = $('#eqptoggle'); if (tog) { tog.textContent = cur.enabled === false ? 'Bypassed' : 'Enabled'; tog.classList.toggle('tinted', cur.enabled !== false); }
+  if ($('#eqpadd')) $('#eqpadd').disabled = pb.length >= 16;
+  if ($('#eqprem')) $('#eqprem').disabled = pb.length <= 1;
+}
+function commitParametric(force = false) {
+  if (!eqState) return;
+  eqLock = Date.now() + 750;
+  eqState.eqMode = 'parametric';
+  eqState.enabled = true;
+  eqState.preset = 'custom';
+  eqState.profileName = 'Parametric';
+  renderParametricUI();
+  renderEQGraph(eqState.bands);
+  eqSend({ eqMode: 'parametric', parametric: eqState.parametric }, force);
+}
 function renderEQ() {
   if (!eqState) return;
+  const isParam = eqState.eqMode === 'parametric';
   $('#view-eq').classList.toggle('eq-off', !eqState.enabled);
   $('#eqon').checked = !!eqState.enabled; $('#autoeqon').checked = !!eqState.autoEQ;
   switchWidgets.get($('#eqon'))?.sync(); switchWidgets.get($('#autoeqon'))?.sync();
@@ -2736,8 +2895,9 @@ function renderEQ() {
   $('#autoeqreason').textContent = !eqState.autoEQ ? 'Off — using manual EQ' : (isCustomOrOverride ? 'Manual override for this song' : (eqState.autoReason || 'Matches profiles to each song’s genre'));
   const profs = eqState.profiles || [], ap = profs.find(p => p.id === eqState.preset);
   const filtered = eqCatFilter === 'All' ? profs : profs.filter(p => p.category === eqCatFilter);
-  $('#eqactivebadge').textContent = ap?.name || eqState.profileName || 'Custom';
-  $('#eqactivedesc').textContent = ap?.description || 'Custom 10-band curve';
+  $('#eqactivebadge').textContent = isParam && eqState.preset === 'custom' ? 'Parametric EQ' : (ap?.name || eqState.profileName || 'Custom');
+  const baseDesc = isParam && eqState.preset === 'custom' ? `${ensureParametricBands().length}-band parametric filter` : (ap?.description || 'Custom 10-band curve');
+  $('#eqactivedesc').textContent = eqState.dspEngine === 'native' ? `${baseDesc} · Studio DSP` : baseDesc;
   const tgt = eqState.outputTarget || 'auto', resolved = eqState.resolvedTarget || 'airpods';
   const devTgt = eqState.deviceTargets?.[DEVICE_ID] || 'airpods';
   const tgtLabels = { airpods: 'AirPods hi-fi', speaker: 'Speaker bass-balanced', iphone: 'iPhone max loudness', reference: 'Reference flat' };
@@ -2749,11 +2909,21 @@ function renderEQ() {
     devRow.querySelectorAll('button[data-dt]').forEach(b => b.classList.toggle('on', b.dataset.dt === devTgt));
   }
   syncSeg($('#eqtargetseg'), tgt, 'target');
+  syncSeg($('#eqmodeseg'), isParam ? 'parametric' : '10band', 'eqmode');
+  if ($('#eq10wrap')) $('#eq10wrap').hidden = isParam;
+  if ($('#eqparambox')) $('#eqparambox').hidden = !isParam;
   $('#eqcount').textContent = filtered.length;
-  const sig = `${eqCatFilter}|${profs.map(p => p.id).join(',')}`;
-  if (sig !== lastEQSig) {
-    lastEQSig = sig;
-    $('#eqcats').innerHTML = ['All', ...new Set(profs.map(p => p.category))].map(c => `<button type="button" class="eq-chip ${c === eqCatFilter ? 'on' : ''}" data-cat="${esc(c)}">${esc(c)}</button>`).join('');
+  const cats = ['All', ...new Set(profs.map(p => p.category))];
+  const catsSig = cats.join('|');
+  if (catsSig !== lastEQCatsSig) {
+    lastEQCatsSig = catsSig;
+    $('#eqcats').innerHTML = cats.map(c => `<button type="button" class="eq-chip ${c === eqCatFilter ? 'on' : ''}" data-cat="${esc(c)}">${esc(c)}</button>`).join('');
+  } else {
+    $$('#eqcats .eq-chip').forEach(b => b.classList.toggle('on', b.dataset.cat === eqCatFilter));
+  }
+  const presSig = `${eqCatFilter}|${profs.map(p => p.id).join(',')}`;
+  if (presSig !== lastEQPresetsSig) {
+    lastEQPresetsSig = presSig;
     $('#eqpresets').innerHTML = filtered.map(p => `<div class="row ${p.id === eqState.preset ? 'sel' : ''}" data-p="${esc(p.id)}"><div class="rmeta"><div class="rt">${esc(p.name)}</div><div class="rs">${esc(p.description)}</div></div><span class="check">${IC.check}</span></div>`).join('');
   } else $$('#eqpresets .row').forEach(r => r.classList.toggle('sel', r.dataset.p === eqState.preset));
   const pr = $('#eqpreamp'); if (!held(pr)) { pr.value = eqState.preamp; setFill(pr); }
@@ -2767,18 +2937,85 @@ function renderEQ() {
     mountEQDeck(w);
   }
   w.querySelectorAll('input').forEach(sl => { const i = +sl.dataset.b, dbEl = $(`#eqdb${i}`); if (!held(sl)) { sl.value = eqState.bands[i - 1] ?? 0; dbEl.textContent = fmtDB(sl.value); dbEl.classList.toggle('nz', +sl.value !== 0); } setFill(sl); });
-  eqDeckGL?.sync(-1);
+  if (isParam) renderParametricUI();
+  else eqDeckGL?.sync(-1);
   renderEQGraph(eqState.bands);
 }
 on($('#eqcats'), 'click', '.eq-chip', (_, b) => { eqCatFilter = b.dataset.cat; renderEQ(); });
-on($('#eqpresets'), 'click', '.row', (_, r) => { const p = eqState?.profiles?.find(x => x.id === r.dataset.p); if (eqState && p) Object.assign(eqState, { preset: p.id, profileName: p.name, preamp: p.preamp, bands: p.bands.slice(), enabled: true }); renderEQ(); eqSend({ preset: r.dataset.p }); });
+on($('#eqmodeseg'), 'click', 'button[data-eqmode]', (_, b) => {
+  const m = b.dataset.eqmode;
+  if (eqState) {
+    eqState.eqMode = m;
+    if (m === 'parametric') ensureParametricBands();
+  }
+  renderEQ();
+  eqSend({ eqMode: m });
+  requestAnimationFrame(() => LiquidGL.resizeAll());
+});
+on($('#eqparampills'), 'click', '.eq-pb-pill', (_, b) => { selParamIdx = +b.dataset.pbi || 0; renderParametricUI(); renderEQGraph(eqState?.bands); });
+on($('#eqparamtypes'), 'click', 'button[data-bt]', (_, b) => {
+  const pb = ensureParametricBands(); if (!pb[selParamIdx]) return;
+  pb[selParamIdx].type = b.dataset.bt; commitParametric(true);
+});
+$('#eqpfreq')?.addEventListener('input', e => { const pb = ensureParametricBands(); if (!pb[selParamIdx]) return; pb[selParamIdx].freq = sliderToFreq(e.target.value); commitParametric(false); });
+$('#eqpfreq')?.addEventListener('change', e => { const pb = ensureParametricBands(); if (!pb[selParamIdx]) return; pb[selParamIdx].freq = sliderToFreq(e.target.value); commitParametric(true); });
+$('#eqpgain')?.addEventListener('input', e => { const pb = ensureParametricBands(); if (!pb[selParamIdx]) return; pb[selParamIdx].gain = +e.target.value; commitParametric(false); });
+$('#eqpgain')?.addEventListener('change', e => { const pb = ensureParametricBands(); if (!pb[selParamIdx]) return; pb[selParamIdx].gain = +e.target.value; commitParametric(true); });
+$('#eqpq')?.addEventListener('input', e => { const pb = ensureParametricBands(); if (!pb[selParamIdx]) return; pb[selParamIdx].q = +e.target.value; commitParametric(false); });
+$('#eqpq')?.addEventListener('change', e => { const pb = ensureParametricBands(); if (!pb[selParamIdx]) return; pb[selParamIdx].q = +e.target.value; commitParametric(true); });
+$('#eqpadd')?.addEventListener('click', () => {
+  const pb = ensureParametricBands(); if (pb.length >= 16) return;
+  pb.push({ freq: 1000, gain: 0, q: 1.41, type: 'peak', enabled: true });
+  selParamIdx = pb.length - 1; commitParametric(true);
+});
+$('#eqptoggle')?.addEventListener('click', () => {
+  const pb = ensureParametricBands(); if (!pb[selParamIdx]) return;
+  pb[selParamIdx].enabled = pb[selParamIdx].enabled === false;
+  commitParametric(true);
+});
+$('#eqprem')?.addEventListener('click', () => {
+  const pb = ensureParametricBands(); if (pb.length <= 1) return;
+  pb.splice(selParamIdx, 1); selParamIdx = Math.max(0, Math.min(selParamIdx, pb.length - 1));
+  commitParametric(true);
+});
+// Direct drag/tap on Parametric EQ graph control nodes
+(() => {
+  const svg = $('#eqgraph'); if (!svg) return;
+  let dragIdx = -1;
+  const posToFG = e => {
+    const r = svg.getBoundingClientRect(), wide = r.width > 500;
+    const plotL = wide ? 38 : 30, plotR = r.width - (wide ? 12 : 8);
+    const py = wide ? 20 : 16, botPad = wide ? 24 : 22;
+    const fx = Math.max(0, Math.min(1, (e.clientX - r.left - plotL) / Math.max(20, plotR - plotL)));
+    const fy = Math.max(0, Math.min(1, (e.clientY - r.top - py) / Math.max(20, r.height - py - botPad)));
+    return { freq: Math.round(20 * Math.pow(1000, fx)), gain: Math.round((15 - fy * 30) * 2) / 2 };
+  };
+  svg.addEventListener('pointerdown', e => {
+    if (eqState?.eqMode !== 'parametric') return;
+    const dot = e.target.closest('circle[data-pbi]'); if (!dot) return;
+    dragIdx = +dot.dataset.pbi; selParamIdx = dragIdx;
+    renderParametricUI(); renderEQGraph(eqState.bands);
+    try { svg.setPointerCapture(e.pointerId); } catch {}
+  });
+  svg.addEventListener('pointermove', e => {
+    if (dragIdx < 0 || eqState?.eqMode !== 'parametric') return;
+    const pb = ensureParametricBands(); if (!pb[dragIdx]) return;
+    const { freq, gain } = posToFG(e);
+    pb[dragIdx].freq = freq;
+    if (pb[dragIdx].type !== 'highPass' && pb[dragIdx].type !== 'lowPass') pb[dragIdx].gain = gain;
+    commitParametric(false);
+  });
+  const end = () => { if (dragIdx >= 0) { dragIdx = -1; commitParametric(true); } };
+  svg.addEventListener('pointerup', end); svg.addEventListener('pointercancel', end);
+})();
+on($('#eqpresets'), 'click', '.row', (_, r) => { const p = eqState?.profiles?.find(x => x.id === r.dataset.p); if (eqState && p) Object.assign(eqState, { preset: p.id, profileName: p.name, preamp: p.preamp, bands: p.bands.slice(), enabled: true, parametric: BAND_FREQS.map((freq, i) => ({ freq, gain: p.bands[i] ?? 0, q: 1.41, type: 'peak', enabled: true })) }); renderEQ(); eqSend({ preset: r.dataset.p }); });
 const onBand = (sl, force) => { eqLock = Date.now() + 750; const i = +sl.dataset.b, v = +sl.value, d = $(`#eqdb${i}`); d.textContent = fmtDB(v); d.classList.toggle('nz', v !== 0); if (eqState?.bands) { eqState.bands[i - 1] = v; eqState.preset = 'custom'; eqState.profileName = 'Custom'; $$('#eqpresets .row.sel').forEach(r => r.classList.remove('sel')); } renderEQGraph(eqState?.bands); eqSend({ band: i, value: v }, force); };
 on($('#eqbands'), 'input', 'input', (_, sl) => onBand(sl, false));
 on($('#eqbands'), 'change', 'input', (_, sl) => onBand(sl, true));
 on($('#eqbands'), 'dblclick', 'input', (_, sl) => { sl.value = 0; setFill(sl); onBand(sl, true); });
 $('#eqpreamp').addEventListener('input', e => { eqLock = Date.now() + 750; const v = +e.target.value; $('#eqpreampv').textContent = `${fmtDB(v)} dB`; if (eqState) { eqState.preamp = v; eqState.preset = 'custom'; eqState.profileName = 'Custom'; } eqSend({ preamp: v }); });
 $('#eqpreamp').addEventListener('change', e => { eqLock = Date.now() + 750; eqSend({ preamp: +e.target.value }, true); });
-$('#eqflatten').onclick = () => { if (eqState) Object.assign(eqState, { preset: 'reference-flat', profileName: 'Reference Flat', preamp: 0, bands: Array(10).fill(0) }); renderEQ(); eqSend({ action: 'flatten' }); toast('EQ flattened'); };
+$('#eqflatten').onclick = () => { if (eqState) Object.assign(eqState, { preset: 'reference-flat', profileName: 'Reference Flat', preamp: 0, bands: Array(10).fill(0), parametric: BAND_FREQS.map(freq => ({ freq, gain: 0, q: 1.41, type: 'peak', enabled: true })) }); renderEQ(); eqSend({ action: 'flatten' }); toast('EQ flattened'); };
 $('#eqrematch').onclick = () => { eqSend({ action: 'rematch' }); toast('Matching track…'); };
 $('#eqon').addEventListener('change', e => { S.s.eq = e.target.checked; if (eqState) eqState.enabled = e.target.checked; renderEQ(); renderPlayer(); eqSend({ enabled: e.target.checked }); });
 $('#autoeqon').addEventListener('change', e => { if (eqState) eqState.autoEQ = e.target.checked; eqSend({ autoEQ: e.target.checked }); toast(e.target.checked ? 'Smart Auto-EQ on' : 'Smart Auto-EQ off'); });
@@ -2813,6 +3050,8 @@ function renderSettings() {
   $('#installrow').hidden = IS_PWA() || !IS_IOS();
   syncSeg($('#themeseg'), themePref, 'theme');
   syncAutoMixUI();
+  updateDACPUI(dacpState);
+  if (!dacpState.connected && !dacpPollT) pollDACPStatus();
 }
 on($('#accentswatches'), 'click', '.swatch', (_, b) => setAccent(b.dataset.hex));
 $('#accentpicker').addEventListener('input', e => setAccent(e.target.value));
@@ -2907,7 +3146,8 @@ async function pollDiagnostics() {
       ['Capture Gap Max', `${ss.scMaxGapMs ?? 0} ms (${ss.scGapsOver45ms ?? 0})`, (ss.scMaxGapMs ?? 0) > 45 ? 'warn' : ''],
       ['Queue / Shuffle', `${S.q?.ids?.length || 0} · ${S.s.shuffle ? 'Shuffled' : 'Order'}`, ''],
       ['WebSocket / Clients', `${ws?.readyState === 1 ? 'Live' : 'Off'} · ${ss.clients ?? 0} audio`, ws?.readyState === 1 ? 'ok' : 'warn'],
-      ['Build / Cache', 'v1.6.5 · sw-v16', ''],
+      ['DSP Engine', perf.permissions?.dspLive ? 'Studio 32-bit Tap' : 'Music EQ', perf.permissions?.dspLive ? 'ok' : ''],
+      ['Build / Cache', 'v2.0.0 · sw-v20', ''],
     ];
     $('#diaggrid').innerHTML = cards.map(([k, v, cls]) => `<div class="diag-stat"><div class="diag-k">${esc(k)}</div><div class="diag-v ${cls}">${esc(v)}</div></div>`).join('');
     const evs = (dbg.events || []).slice(-10).reverse();
@@ -2933,13 +3173,19 @@ $('#diagcopy')?.addEventListener('click', () => {
   navigator.clipboard?.writeText(lastDiagJSON).then(() => toast('Diagnostics copied')).catch(() => toast('Copy failed'));
 });
 
+let lastTransPref = localStorage.getItem('sonoris_last_trans') || 'automix';
 const syncAutoMixUI = () => {
   const m = S.s.autoMix || 'off', sec = +S.s.crossfadeSec || 6;
+  if (m === 'crossfade' || m === 'automix') {
+    lastTransPref = m;
+    try { localStorage.setItem('sonoris_last_trans', m); } catch {}
+  }
   const qm = $('#qautomix');
   if (qm) {
     qm.classList.toggle('on', m !== 'off');
-    const lab = qm.querySelector('span'); if (lab) lab.textContent = m === 'crossfade' ? 'Fade' : 'Mix';
-    qm.setAttribute('aria-label', m === 'crossfade' ? `Crossfade ${sec}s` : (m === 'automix' ? 'AutoMix on' : 'AutoMix off'));
+    const dispMode = m === 'off' ? lastTransPref : m;
+    const lab = qm.querySelector('span'); if (lab) lab.textContent = dispMode === 'crossfade' ? 'Fade' : 'Mix';
+    qm.setAttribute('aria-label', m === 'crossfade' ? `Crossfade ${sec}s` : (m === 'automix' ? 'AutoMix on' : `${dispMode === 'crossfade' ? 'Crossfade' : 'AutoMix'} off`));
   }
   syncSeg($('#automixseg'), m, 'am');
   const cfRow = $('#crossfaderow'), wasHidden = cfRow.hidden;
@@ -2948,12 +3194,74 @@ const syncAutoMixUI = () => {
   if (!held($('#crossfadesec'))) { $('#crossfadesec').value = sec; setFill($('#crossfadesec')); }
 };
 const setAutoMix = p => {
-  if (p.mode) S.s.autoMix = p.mode; if (p.seconds !== undefined) S.s.crossfadeSec = p.seconds; syncAutoMixUI();
+  if (p.mode) {
+    S.s.autoMix = p.mode;
+    if (p.mode === 'crossfade' || p.mode === 'automix') {
+      lastTransPref = p.mode;
+      try { localStorage.setItem('sonoris_last_trans', p.mode); } catch {}
+    }
+  }
+  if (p.seconds !== undefined) S.s.crossfadeSec = p.seconds;
+  syncAutoMixUI();
   if (!wsCmd('automix', p)) api('/api/automix', { method: 'POST', body: JSON.stringify(p) }).catch(() => {});
 };
-$('#qautomix').onclick = () => { const n = (S.s.autoMix || 'off') === 'off' ? 'automix' : 'off'; setAutoMix({ mode: n }); toast(n === 'automix' ? 'AutoMix on' : 'AutoMix off'); };
+$('#qautomix').onclick = () => {
+  const cur = S.s.autoMix || 'off';
+  const next = cur === 'off' ? (lastTransPref === 'crossfade' ? 'crossfade' : 'automix') : 'off';
+  setAutoMix({ mode: next });
+  toast(next === 'crossfade' ? 'Crossfade on' : next === 'automix' ? 'AutoMix on' : 'Transitions off');
+};
 on($('#automixseg'), 'click', 'button[data-am]', (_, b) => setAutoMix({ mode: b.dataset.am }));
 $('#crossfadesec').addEventListener('input', e => setAutoMix({ seconds: +e.target.value }));
+
+/* ============ Apple Music Remote (DACP) Pairing Row ============ */
+let dacpState = { paired: false, connected: false, pin: null }, dacpPollT = 0;
+function updateDACPUI(st) {
+  if (!st) return;
+  dacpState = { paired: !!st.paired, connected: !!st.connected, pin: st.pin || null };
+  const sub = $('#dacpsub'), btn = $('#dacpbtn');
+  if (!sub || !btn) return;
+  if (dacpState.connected) {
+    sub.textContent = 'Connected · instant background queue control';
+    btn.hidden = true;
+    clearInterval(dacpPollT); dacpPollT = 0;
+  } else if (dacpState.pin) {
+    sub.textContent = `In Music sidebar → Devices → Sonoris → enter ${dacpState.pin}`;
+    btn.textContent = 'Refresh';
+    btn.hidden = false;
+  } else if (dacpState.paired) {
+    sub.textContent = 'Paired · open Apple Music on your Mac to connect';
+    btn.hidden = true;
+    clearInterval(dacpPollT); dacpPollT = 0;
+  } else {
+    sub.textContent = 'Pair once for instant background queue reordering';
+    btn.textContent = 'Pair';
+    btn.hidden = false;
+  }
+}
+async function pollDACPStatus() {
+  const wasPairing = !!dacpState.pin;
+  try {
+    const st = await api('/api/dacp/status');
+    updateDACPUI(st);
+    if (st.paired) {
+      clearInterval(dacpPollT); dacpPollT = 0;
+      if (wasPairing) toast('Apple Music Remote paired');
+    }
+  } catch {}
+}
+$('#dacpbtn')?.addEventListener('click', async () => {
+  if (dacpState.pin) { pollDACPStatus(); return; }
+  try {
+    const r = await api('/api/dacp/pair', { method: 'POST' });
+    if (r?.pin) {
+      updateDACPUI({ paired: false, connected: false, pin: r.pin });
+      clearInterval(dacpPollT);
+      dacpPollT = setInterval(pollDACPStatus, 1800);
+      toast(`Enter ${r.pin} in Apple Music → Devices → Sonoris`, 5000);
+    } else toast('Could not start Remote pairing');
+  } catch { toast('Could not start Remote pairing'); }
+});
 
 let renameId = null; $('#renamecancel').onclick = () => renDlg.close();
 $('#renameform').addEventListener('submit', e => {
@@ -3119,9 +3427,10 @@ function updateLyricsFrame(forceScroll = false) {
     }
     const sc = $('#lyrscroll'), targetEl = lyricsEls[active];
     if (sc && targetEl && (forceScroll || performance.now() > lyricsUserScrollUntil)) {
-      const top = (active === 0 && nowMs < 1500)
-        ? 0
-        : Math.max(0, targetEl.getBoundingClientRect().top - sc.getBoundingClientRect().top + sc.scrollTop - sc.clientHeight * 0.34);
+      // Read offsetTop instead of getBoundingClientRect() to avoid forced synchronous reflow after dataset mutations
+      const relTop = Math.max(0, targetEl.offsetTop - ($('#lyrlines')?.offsetTop || 0));
+      const anchor = sc.clientHeight * 0.26;
+      const top = (active === 0 || relTop <= anchor) ? 0 : Math.max(0, relTop - anchor);
       lyricsAutoScrollUntil = performance.now() + 550;
       sc.scrollTo({ top, behavior: forceScroll ? 'auto' : 'smooth' });
     }
@@ -3423,14 +3732,21 @@ async function startLosslessFMP4Stream(candidates, idx = 0) {
     } else if (au.paused && lead >= 0.45 && stStats.playing) {
       au.play().catch(() => {});
     }
-    if (lead > 3.8) {
-      au.currentTime = Math.max(cur, end - 0.55);
+    if (lead > 10.5) {
+      au.currentTime = Math.max(cur, end - 0.75);
       au.playbackRate = 1.0;
       logStreamEvent('drift_recover', { codec: cand.codec, fromLeadMs: Math.round(lead * 1000) });
-    } else if (lead > 1.2) {
-      if (au.playbackRate !== 1.015) au.playbackRate = 1.015;
-    } else if (lead < 0.60 && au.playbackRate !== 1.0) {
-      au.playbackRate = 1.0;
+    } else {
+      const curRate = au.playbackRate || 1.0;
+      let nextRate = curRate;
+      if (lead > 4.5) nextRate = 1.04;
+      else if (lead > 2.4) nextRate = 1.02;
+      else if (lead > 1.35) nextRate = 1.008;
+      else if (lead < 0.85) nextRate = 1.0;
+      if (Math.abs(nextRate - curRate) > 0.001) {
+        au.playbackRate = nextRate;
+        logStreamEvent('rate_adj', { codec: cand.codec, rate: nextRate, leadMs: stStats.leadMs });
+      }
     }
     if (sb && !sb.updating && cur - bStart > 14 && Date.now() - lastPruneAt > 4000) {
       lastPruneAt = Date.now();
@@ -3733,7 +4049,7 @@ document.addEventListener('keydown', e => {
   }
   else if (e.key === '/') { e.preventDefault(); nav.cat = nav.detail = nav.prev = null; activeTab = 'library'; $$('#tabbar button').forEach(b => b.classList.toggle('on', b.dataset.tab === 'library')); positionTabLens(1, true); showView($('#view-library')); syncMiniBar(); syncSidebar(); setSearchMode(true); runSearch(); setTimeout(() => $('#searchinput').focus(), 40); }
   else if (e.key === 'l' || e.key === 'L') { e.preventDefault(); if (activeTab !== 'now') switchTab('now'); setLyricsOpen(!lyricsOpen); }
-  else if (e.key === 'Escape') { if (lyricsOpen) setLyricsOpen(false); else if (!$('#sheet').hidden) closeSheet(); else if ($('#nowshell').classList.contains('focus')) setFocusMode(false); }
+  else if (e.key === 'Escape') { if (!$('#djtut')?.hidden) closeDJTut(); else if (djOpen) setDJOpen(false, false); else if (lyricsOpen) setLyricsOpen(false); else if (!$('#sheet').hidden) closeSheet(); else if ($('#nowshell').classList.contains('focus')) setFocusMode(false); }
 });
 
 let bootSaveT = 0;
@@ -3747,26 +4063,27 @@ function saveBootSnapshot() {
   }, 150);
 }
 function hydrateBootSnapshot() {
-  hydrateCachedLibrary();
   try {
     const snap = JSON.parse(localStorage.getItem('sonoris_boot_v1') || 'null');
-    if (!snap) return;
-    if (snap.s) S.s = { ...S.s, ...snap.s };
-    if (snap.tr) { S.tr = snap.tr; lastTrackKey = tkeyOf(S.tr) || ''; }
-    if (snap.q) S.q = snap.q;
-    if (Array.isArray(snap.ap)) renderAP(snap.ap);
-    if (snap.eq) eqState = { ...snap.eq, profiles: loadCachedEQProfiles('v42') || [] };
-    if (S.tr) { onTrackChange(); renderPlayer(); renderQueue(true); }
+    if (snap) {
+      if (snap.s) S.s = { ...S.s, ...snap.s };
+      if (snap.tr) { S.tr = snap.tr; lastTrackKey = tkeyOf(S.tr) || ''; }
+      if (snap.q) S.q = snap.q;
+      if (Array.isArray(snap.ap)) renderAP(snap.ap);
+      if (snap.eq) eqState = { ...snap.eq, profiles: loadCachedEQProfiles('v42') || [] };
+      if (S.tr) { onTrackChange(); renderPlayer(); renderQueue(true); }
+    }
   } catch {}
+  // Defer heavy library index & hidden Library DOM build off critical first-paint / WS-connect path
+  setTimeout(() => { hydrateCachedLibrary(); if (S.q) renderQueue(true); }, 60);
 }
 
 function boot() {
-  $('#auth').hidden = true; $('#app').hidden = false; activeViewEl = $('#view-now'); applyAppearance(); renderSettings(); syncMiniBar();
-  setTimeout(() => { if (!eqState?.profiles?.length) loadEQ(); }, 180);
-  // Frame-1 instant hydration from localStorage + single-frame WS init (zero startup HTTP waterfall)
-  hydrateBootSnapshot();
-  requestAnimationFrame(() => { positionTabLens(TABS.indexOf(activeTab), false); LiquidGL.resizeAll(); });
+  $('#auth').hidden = true; $('#app').hidden = false; activeViewEl = $('#view-now'); applyAppearance(); syncMiniBar();
+  // Open WebSocket FIRST so handshake runs in parallel with local snapshot hydration
   connect();
+  hydrateBootSnapshot();
+  requestAnimationFrame(() => { positionTabLens(TABS.indexOf(activeTab), false); LiquidGL.resizeAll(); checkAutoLandscapeDJ(); });
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
     navigator.serviceWorker.register('/sw.js').catch(() => {});
   }
@@ -3786,7 +4103,434 @@ mountSwitch($('#autoeqon').closest('.ui-switch'));
 mountSeg($('#authmode'), b => setAuthMode(b.dataset.mode));
 mountSeg($('#themeseg'), b => { themePref = b.dataset.theme; localStorage.setItem('sonoris_theme', themePref); applyAppearance(); });
 mountSeg($('#automixseg'), b => setAutoMix({ mode: b.dataset.am }));
+/* ============ Horizontal Landscape DJ Station, Beat Synth & Interactive Guide ============ */
+let djOpen = false, djManual = false, djState = null, djPollT = 0;
+let djLatch = false, djAngle = 0, djLastSend = 0, djPadUploadTarget = -1, djTapTimes = [], djTutStep = 0;
+let djStepBtns = null, djLastXYSig = '', djLastWaveSig = '';
+const DJ_PAD_DEFAULTS = ['Kick', 'Snare', 'Hat', 'Open', 'Clap', 'Bass', 'Riser', 'FX'];
+const DJ_SEQ_LANES = ['Kick', 'Snare', 'Hat', 'Clap'];
+const DJ_TUT_STEPS = [
+  { col: 'djcol-mix', title: 'Filter Pad & FX', body: 'Drag across the XY pad to sweep warm low-pass (left) or crisp high-pass (right) filters; drag up for resonance. Tap Latch to lock the filter in place, or tap Wash out to build a dramatic echo fade-out before switching songs.' },
+  { col: 'djcol-a', title: 'Live Deck A Performance', body: 'Apple Music plays live through Deck A with a 30-second buffer. Spin the wheel backward to backspin, hold Brake for a vinyl slowdown, tap Reverse, hold 1/2–1/8 for beat stutters, or punch HI / MID / LOW to isolate vocals and drums.' },
+  { col: 'djcol-b', title: 'Merge Tracks with Freeze Loop', body: 'Tap Freeze 4B (or 8B) to capture a seamless 4-beat loop of the current Apple Music song into Deck B. Then pick your next Apple Music song on Deck A and slide the A ↔ B crossfader smoothly between them.' },
+  { col: 'djcol-b', tab: 'beats', title: 'Electronic Beat Machine', body: 'Switch to the Beats tab to jam live on the 8 synth pads or hit Play beat on the 16-step sequencer (House, Trap, DnB). Tap BPM Tap in rhythm to lock the beat machine to your track.' },
+  { col: 'djcol-b', tab: 'deckb', title: 'Load Local Tracks & Custom SFX', body: 'Tap Load on Deck B to import any local MP3, WAV, FLAC, or M4A file with full waveform scrubbing and speed control. You can also long-press any of the 8 beat pads to load your own custom sound effect.' },
+];
+
+function djSend(obj, immediate = false) {
+  const now = performance.now();
+  if (!immediate && now - djLastSend < 30) return;
+  djLastSend = now;
+  if (!wsCmd('dj', obj)) {
+    api('/api/dj', { method: 'POST', body: JSON.stringify(obj) }).catch(() => {});
+  }
+}
+
+function syncDJTrackHeader() {
+  const t = S.tr;
+  const trEl = $('#djtrack'); if (trEl) trEl.textContent = t ? `${t.n} — ${t.a}` : 'No track playing';
+  const art = $('#djart');
+  if (art) {
+    if (t) { art.src = artURL(t.pl, t.id, 300); art.hidden = false; }
+    else { art.removeAttribute('src'); art.hidden = true; }
+  }
+  const pp = $('#djppicon'); if (pp) pp.innerHTML = `<use href="#${S.s.state === 'playing' ? 'i-pause' : 'i-play'}"/>`;
+}
+
+function drawDJXY(fx = 0, fy = 0, active = false, force = false) {
+  const cv = $('#djxy'); if (!cv) return;
+  const sig = `${fx.toFixed(3)}|${fy.toFixed(3)}|${active ? 1 : 0}|${isDark() ? 1 : 0}|${accentPref}`;
+  if (!force && sig === djLastXYSig) return;
+  djLastXYSig = sig;
+  const r = cv.getBoundingClientRect();
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const w = Math.max(120, Math.round(r.width || 240)), h = Math.max(80, Math.round(r.height || 130));
+  if (cv.width !== w * dpr || cv.height !== h * dpr) { cv.width = w * dpr; cv.height = h * dpr; }
+  const c = cv.getContext('2d'); c.setTransform(dpr, 0, 0, dpr, 0, 0);
+  c.clearRect(0, 0, w, h);
+  const acc = normHex(accentPref) || '#e83b4a';
+  const sep = isDark() ? 'rgba(255,255,255,.10)' : 'rgba(17,17,20,.09)';
+  // Subtle grid lines
+  c.strokeStyle = sep; c.lineWidth = 1;
+  c.beginPath(); c.moveTo(w * 0.5, 0); c.lineTo(w * 0.5, h); c.moveTo(0, h * 0.5); c.lineTo(w, h * 0.5); c.stroke();
+  const px = (fx * 0.5 + 0.5) * w, py = (1 - Math.max(0, Math.min(1, fy))) * h;
+  if (active || Math.abs(fx) > 0.02 || fy > 0.04) {
+    const grd = c.createRadialGradient(px, py, 4, px, py, Math.max(w, h) * 0.42);
+    grd.addColorStop(0, `rgba(${accentNorm.map(v => Math.round(v * 255)).join(',')}, .28)`);
+    grd.addColorStop(1, 'transparent');
+    c.fillStyle = grd; c.fillRect(0, 0, w, h);
+    c.strokeStyle = acc; c.globalAlpha = 0.45;
+    c.beginPath(); c.moveTo(px, 0); c.lineTo(px, h); c.moveTo(0, py); c.lineTo(w, py); c.stroke();
+    c.globalAlpha = 1;
+  }
+  c.fillStyle = active ? acc : (isDark() ? 'rgba(245,245,247,.55)' : 'rgba(17,17,20,.45)');
+  c.beginPath(); c.arc(px, py, active ? 9 : 6, 0, Math.PI * 2); c.fill();
+  c.strokeStyle = isDark() ? '#141417' : '#ffffff'; c.lineWidth = 2; c.stroke();
+}
+
+function drawDJWave(db, force = false) {
+  const cv = $('#djwave'); if (!cv) return;
+  const sig = `${db?.loaded ? 1 : 0}|${db?.name || ''}|${(db?.pos || 0).toFixed(3)}|${isDark() ? 1 : 0}|${accentPref}`;
+  if (!force && sig === djLastWaveSig) return;
+  djLastWaveSig = sig;
+  const r = cv.getBoundingClientRect();
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const w = Math.max(120, Math.round(r.width || 260)), h = Math.max(44, Math.round(r.height || 64));
+  if (cv.width !== w * dpr || cv.height !== h * dpr) { cv.width = w * dpr; cv.height = h * dpr; }
+  const c = cv.getContext('2d'); c.setTransform(dpr, 0, 0, dpr, 0, 0);
+  c.clearRect(0, 0, w, h);
+  const acc = normHex(accentPref) || '#e83b4a';
+  const dim = isDark() ? 'rgba(245,245,247,.20)' : 'rgba(17,17,20,.16)';
+  if (!db?.loaded || !Array.isArray(db.peaks) || !db.peaks.length) {
+    c.strokeStyle = dim; c.lineWidth = 1;
+    c.beginPath(); c.moveTo(10, h * 0.5); c.lineTo(w - 10, h * 0.5); c.stroke();
+    return;
+  }
+  const n = db.peaks.length, step = w / n, bw = Math.max(1.5, step - 1.2);
+  const posX = Math.max(0, Math.min(1, db.pos || 0)) * w;
+  for (let i = 0; i < n; i++) {
+    const x = i * step, bh = Math.max(3, db.peaks[i] * (h - 10));
+    c.fillStyle = x <= posX ? acc : dim;
+    c.fillRect(x, (h - bh) * 0.5, bw, bh);
+  }
+  c.fillStyle = isDark() ? '#ffffff' : '#111114';
+  c.fillRect(Math.max(0, Math.min(w - 2, posX - 1)), 2, 2, h - 4);
+}
+
+function buildDJSeqGrid() {
+  const box = $('#djseq'); if (!box || box.childElementCount) return;
+  let html = '';
+  for (let l = 0; l < 4; l++) {
+    html += `<span class="dj-seq-lab">${DJ_SEQ_LANES[l]}</span>`;
+    for (let s = 0; s < 16; s++) {
+      html += `<button type="button" class="dj-step ${s % 4 === 0 ? 'beat' : ''}" data-lane="${l}" data-step="${s}" aria-label="${DJ_SEQ_LANES[l]} step ${s + 1}"></button>`;
+    }
+  }
+  box.innerHTML = html;
+  djStepBtns = [...box.querySelectorAll('.dj-step')];
+}
+
+function renderDJ() {
+  if (!djState) return;
+  syncDJTrackHeader();
+  if ($('#djbpmval')) $('#djbpmval').textContent = `${Math.round(djState.bpm || 124)} BPM`;
+  if ($('#djvul')) $('#djvul').style.width = `${Math.min(100, Math.round((djState.meterL || 0) * 100))}%`;
+  if ($('#djvur')) $('#djvur').style.width = `${Math.min(100, Math.round((djState.meterR || 0) * 100))}%`;
+  $('#djrev')?.classList.toggle('on', !!djState.reverse);
+  $('#djbrake')?.classList.toggle('on', !!djState.brake);
+  $$('[data-stut]').forEach(b => b.classList.toggle('on', (+b.dataset.stut) === (djState.stutter || 0)));
+  $$('.dj-kill').forEach(b => b.classList.toggle('on', !!djState['kill' + b.dataset.kill]));
+  const stEl = $('#djjogstate');
+  if (stEl) stEl.textContent = djState.brake ? 'BRAKE' : djState.reverse ? 'REV' : djState.stutter ? `1/${djState.stutter}` : 'LIVE';
+  $('#djwash')?.classList.toggle('on', !!djState.washOut);
+  $('#djfilterlatch')?.classList.toggle('on', djLatch);
+  if (!held($('#djfx-echo'))) { $('#djfx-echo').value = djState.echoWet ?? 0; setFill($('#djfx-echo')); }
+  if (!held($('#djfx-rev'))) { $('#djfx-rev').value = djState.reverbWet ?? 0; setFill($('#djfx-rev')); }
+  if (!held($('#djfx-crush'))) { $('#djfx-crush').value = Math.max(djState.distDrive ?? 0, djState.bitCrush ?? 0); setFill($('#djfx-crush')); }
+  if (!held($('#djfx-flange'))) { $('#djfx-flange').value = djState.flangeWet ?? 0; setFill($('#djfx-flange')); }
+  if (!held($('#djxf'))) { $('#djxf').value = djState.crossfader ?? -1; setFill($('#djxf')); }
+  drawDJXY(djState.filterX || 0, djState.filterY || 0, !!djState.filterActive);
+
+  const db = djState.deckB || { loaded: false };
+  if ($('#djdeckb-name')) $('#djdeckb-name').textContent = db.loaded ? db.name : 'Tap Freeze 4B to loop Deck A, or Load a local track';
+  if ($('#djdeckb-dur')) $('#djdeckb-dur').textContent = db.loaded && db.durationSec ? fmtT(db.durationSec) : '';
+  const dbpp = $('#djdeckb-pp');
+  if (dbpp) { dbpp.textContent = db.playing ? 'Pause' : 'Play'; dbpp.classList.toggle('on', !!db.playing); }
+  $('#djdeckb-loop')?.classList.toggle('on', db.loop !== false);
+  $('#djdeckb-rev')?.classList.toggle('on', !!db.reverse);
+  const rSl = $('#djdeckb-rate');
+  if (rSl && !held(rSl)) { rSl.value = db.rate ?? 1; setFill(rSl); }
+  if ($('#djrateval')) $('#djrateval').textContent = `${Number(db.rate ?? 1).toFixed(2)}x`;
+  drawDJWave(db);
+
+  // Beat machine pads & 16-step grid
+  const customMap = new Map((djState.customPads || []).map(p => [p.pad, p.name]));
+  $$('#djpads .dj-pad').forEach(b => {
+    const idx = +b.dataset.pad, cn = customMap.get(idx);
+    b.textContent = cn ? cn.slice(0, 10) : DJ_PAD_DEFAULTS[idx];
+    b.classList.toggle('custom', !!cn);
+  });
+  const sqBtn = $('#djseqplay');
+  if (sqBtn) { sqBtn.textContent = djState.seqPlaying ? 'Stop beat' : 'Play beat'; sqBtn.classList.toggle('on', !!djState.seqPlaying); }
+  buildDJSeqGrid();
+  const grid = djState.seqGrid || [];
+  const steps = djStepBtns || [...$$('#djseq .dj-step')];
+  for (let i = 0; i < steps.length; i++) {
+    const btn = steps[i], l = +btn.dataset.lane, s = +btn.dataset.step;
+    btn.classList.toggle('on', !!grid[l]?.[s]);
+    btn.classList.toggle('now', !!djState.seqPlaying && s === (djState.seqStep || 0));
+  }
+  const jog = $('#djjog');
+  if (jog) {
+    const spin = S.s.state === 'playing' && !djState.brake;
+    jog.classList.toggle('spinning', spin && !djState.reverse);
+    jog.classList.toggle('reversing', spin && !!djState.reverse);
+  }
+}
+
+function setDJTab(tab) {
+  $$('.dj-subtab').forEach(b => b.classList.toggle('on', b.dataset.djtab === tab));
+  if ($('#djpane-deckb')) $('#djpane-deckb').hidden = tab !== 'deckb';
+  if ($('#djpane-beats')) $('#djpane-beats').hidden = tab !== 'beats';
+  if ($('#djdeckb-acts')) $('#djdeckb-acts').hidden = tab !== 'deckb';
+  if ($('#djbeats-acts')) $('#djbeats-acts').hidden = tab !== 'beats';
+  if (tab === 'deckb' && djState?.deckB) requestAnimationFrame(() => drawDJWave(djState.deckB, true));
+}
+
+function showDJTut(step = 0) {
+  djTutStep = Math.max(0, Math.min(DJ_TUT_STEPS.length - 1, step));
+  const s = DJ_TUT_STEPS[djTutStep];
+  $$('.dj-col.tut-hi').forEach(c => c.classList.remove('tut-hi'));
+  if (s.tab) setDJTab(s.tab);
+  if (s.col) $(`#${s.col}`)?.classList.add('tut-hi');
+  if ($('#djtutstep')) $('#djtutstep').textContent = `${djTutStep + 1} of ${DJ_TUT_STEPS.length}`;
+  if ($('#djtuttitle')) $('#djtuttitle').textContent = s.title;
+  if ($('#djtutbody')) $('#djtutbody').textContent = s.body;
+  if ($('#djtutnext')) $('#djtutnext').textContent = djTutStep === DJ_TUT_STEPS.length - 1 ? 'Start mixing' : 'Next';
+  if ($('#djtut')) $('#djtut').hidden = false;
+}
+function closeDJTut() {
+  if ($('#djtut')) $('#djtut').hidden = true;
+  $$('.dj-col.tut-hi').forEach(c => c.classList.remove('tut-hi'));
+  try { localStorage.setItem('sonoris_dj_tut_v1', '1'); } catch {}
+}
+
+async function pollDJOnce() {
+  if (!djOpen) return;
+  try { djState = await api('/api/dj'); renderDJ(); } catch {}
+}
+
+function setDJOpen(open, fromOrientation = false) {
+  const next = !!open;
+  if (next && lyricsOpen) setLyricsOpen(false);
+  djOpen = next;
+  if (!fromOrientation) djManual = next;
+  $('#view-now')?.classList.toggle('dj-open', djOpen);
+  document.body.classList.toggle('dj-open', djOpen);
+  if ($('#djlayer')) $('#djlayer').hidden = !djOpen;
+  $('#npdjbtn')?.classList.toggle('on', djOpen);
+  clearInterval(djPollT); djPollT = 0;
+  if (djOpen) {
+    buildDJSeqGrid();
+    djSend({ enabled: true }, true);
+    syncDJTrackHeader();
+    pollDJOnce();
+    djPollT = setInterval(pollDJOnce, 250);
+    requestAnimationFrame(() => { drawDJXY(djState?.filterX || 0, djState?.filterY || 0, !!djState?.filterActive, true); drawDJWave(djState?.deckB, true); });
+    if (!localStorage.getItem('sonoris_dj_tut_v1')) showDJTut(0);
+  } else {
+    closeDJTut();
+    requestAnimationFrame(() => LiquidGL.resizeAll());
+  }
+}
+
+$('#npdjbtn')?.addEventListener('click', () => setDJOpen(!djOpen, false));
+$('#djclose')?.addEventListener('click', () => setDJOpen(false, false));
+$('#djtutbtn')?.addEventListener('click', () => showDJTut(0));
+$('#djtutskip')?.addEventListener('click', closeDJTut);
+$('#djtutnext')?.addEventListener('click', () => djTutStep < DJ_TUT_STEPS.length - 1 ? showDJTut(djTutStep + 1) : closeDJTut());
+
+// Auto-rotate iPhone into Horizontal DJ Deck when on Now tab
+const landscapeDJMQ = matchMedia('(orientation: landscape) and (max-height: 500px)');
+function checkAutoLandscapeDJ() {
+  if (!$('#auth').hidden) return;
+  const isLand = landscapeDJMQ.matches;
+  if (isLand && activeTab === 'now' && !lyricsOpen && !djOpen && !apDlg.open && !homeDlg.open && !renDlg.open && $('#sheet').hidden) {
+    setDJOpen(true, true);
+  } else if (!isLand && djOpen && !djManual) {
+    setDJOpen(false, true);
+  }
+}
+landscapeDJMQ.addEventListener?.('change', checkAutoLandscapeDJ);
+addEventListener('orientationchange', () => setTimeout(checkAutoLandscapeDJ, 120));
+
+// Deck A transport + performance controls
+$('#djprev')?.addEventListener('click', () => skipTrack(-1));
+$('#djpp')?.addEventListener('click', togglePlay);
+$('#djnext')?.addEventListener('click', () => skipTrack(1));
+$('#djrev')?.addEventListener('click', () => { const v = !djState?.reverse; if (djState) djState.reverse = v; djSend({ reverse: v }, true); renderDJ(); });
+(() => {
+  const b = $('#djbrake'); if (!b) return;
+  const setB = v => { if (djState) djState.brake = v; djSend({ brake: v }, true); renderDJ(); };
+  b.addEventListener('pointerdown', e => { e.preventDefault(); setB(true); });
+  const off = () => { if (djState?.brake) setB(false); };
+  b.addEventListener('pointerup', off); b.addEventListener('pointercancel', off); b.addEventListener('pointerleave', off);
+})();
+$$('[data-stut]').forEach(btn => {
+  const div = +btn.dataset.stut;
+  const onS = e => { e.preventDefault(); if (djState) djState.stutter = div; djSend({ stutter: div }, true); renderDJ(); };
+  const offS = () => { if (djState?.stutter === div) { djState.stutter = 0; djSend({ stutter: 0 }, true); renderDJ(); } };
+  btn.addEventListener('pointerdown', onS);
+  btn.addEventListener('pointerup', offS); btn.addEventListener('pointercancel', offS); btn.addEventListener('pointerleave', offS);
+});
+$$('.dj-kill').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const k = 'kill' + btn.dataset.kill;
+    const next = !djState?.[k];
+    if (djState) djState[k] = next;
+    djSend({ [k]: next }, true);
+    renderDJ();
+  });
+});
+// Deck A Jog Wheel: drag backward/left to backspin reverse live audio
+(() => {
+  const jog = $('#djjog'); if (!jog) return;
+  let down = false, lx = 0, scratching = false;
+  jog.addEventListener('pointerdown', e => {
+    e.preventDefault(); down = true; lx = e.clientX; scratching = false;
+    jog.classList.add('active');
+    try { jog.setPointerCapture(e.pointerId); } catch {}
+  });
+  jog.addEventListener('pointermove', e => {
+    if (!down) return;
+    const dx = e.clientX - lx; lx = e.clientX;
+    djAngle = (djAngle + dx * 1.6) % 360;
+    const art = $('#djart'); if (art && !art.hidden) art.style.transform = `rotate(${djAngle.toFixed(1)}deg)`;
+    if (dx < -2 && !scratching) { scratching = true; if (djState) djState.reverse = true; djSend({ reverse: true }, true); renderDJ(); }
+    else if (dx > 3 && scratching) { scratching = false; if (djState) djState.reverse = false; djSend({ reverse: false }, true); renderDJ(); }
+  });
+  const end = () => {
+    if (!down) return; down = false; jog.classList.remove('active');
+    if (scratching) { scratching = false; if (djState) djState.reverse = false; djSend({ reverse: false }, true); renderDJ(); }
+  };
+  jog.addEventListener('pointerup', end); jog.addEventListener('pointercancel', end);
+})();
+
+// Center Mixer: XY Filter Pad, Latch, Wash Out, FX Sliders, Crossfader, BPM & Tap Tempo
+(() => {
+  const cv = $('#djxy'); if (!cv) return;
+  let down = false;
+  const applyXY = (e, imm = false) => {
+    const r = cv.getBoundingClientRect();
+    const fx = Math.max(-1, Math.min(1, ((e.clientX - r.left) / Math.max(20, r.width)) * 2 - 1));
+    const fy = Math.max(0, Math.min(1, 1 - (e.clientY - r.top) / Math.max(20, r.height)));
+    if (djState) { djState.filterX = fx; djState.filterY = fy; djState.filterActive = true; }
+    drawDJXY(fx, fy, true);
+    djSend({ filterX: +fx.toFixed(3), filterY: +fy.toFixed(3), filterActive: true }, imm);
+  };
+  cv.addEventListener('pointerdown', e => { e.preventDefault(); down = true; try { cv.setPointerCapture(e.pointerId); } catch {} applyXY(e, true); });
+  cv.addEventListener('pointermove', e => { if (down) applyXY(e, false); });
+  const end = () => {
+    if (!down) return; down = false;
+    if (!djLatch) {
+      if (djState) { djState.filterX = 0; djState.filterY = 0; djState.filterActive = false; }
+      drawDJXY(0, 0, false);
+      djSend({ filterX: 0, filterY: 0, filterActive: false }, true);
+    }
+  };
+  cv.addEventListener('pointerup', end); cv.addEventListener('pointercancel', end);
+})();
+$('#djfilterlatch')?.addEventListener('click', () => {
+  djLatch = !djLatch;
+  if (!djLatch && djState?.filterActive) {
+    djState.filterX = 0; djState.filterY = 0; djState.filterActive = false;
+    djSend({ filterX: 0, filterY: 0, filterActive: false }, true);
+  }
+  renderDJ();
+});
+$('#djwash')?.addEventListener('click', () => {
+  const v = !djState?.washOut; if (djState) djState.washOut = v;
+  djSend({ washOut: v }, true); renderDJ();
+});
+$('#djfx-echo')?.addEventListener('input', e => { const v = +e.target.value; if (djState) djState.echoWet = v; djSend({ echoWet: v }); });
+$('#djfx-rev')?.addEventListener('input', e => { const v = +e.target.value; if (djState) djState.reverbWet = v; djSend({ reverbWet: v }); });
+$('#djfx-crush')?.addEventListener('input', e => { const v = +e.target.value; if (djState) { djState.distDrive = v; djState.bitCrush = v * 0.72; } djSend({ distDrive: v, bitCrush: +(v * 0.72).toFixed(3) }); });
+$('#djfx-flange')?.addEventListener('input', e => { const v = +e.target.value; if (djState) djState.flangeWet = v; djSend({ flangeWet: v }); });
+$('#djxf')?.addEventListener('input', e => { const v = +e.target.value; if (djState) djState.crossfader = v; djSend({ crossfader: v }); });
+$('#djresetfx')?.addEventListener('click', () => {
+  djLatch = false;
+  djSend({ resetFX: true }, true);
+  if (djState) Object.assign(djState, { reverse: false, brake: false, stutter: 0, filterX: 0, filterY: 0, filterActive: false, echoWet: 0, washOut: false, reverbWet: 0, distDrive: 0, bitCrush: 0, flangeWet: 0, killLow: false, killMid: false, killHigh: false });
+  renderDJ(); toast('FX reset');
+});
+const nudgeBPM = d => { const next = Math.max(60, Math.min(200, Math.round((djState?.bpm || 124) + d))); if (djState) djState.bpm = next; djSend({ bpm: next }, true); renderDJ(); };
+$('#djbpmminus')?.addEventListener('click', () => nudgeBPM(-2));
+$('#djbpmplus')?.addEventListener('click', () => nudgeBPM(2));
+$('#djtap')?.addEventListener('click', () => {
+  const now = performance.now();
+  djTapTimes = djTapTimes.filter(t => now - t < 2500);
+  djTapTimes.push(now);
+  if (djTapTimes.length >= 2) {
+    let sum = 0; for (let i = 1; i < djTapTimes.length; i++) sum += djTapTimes[i] - djTapTimes[i - 1];
+    const avg = sum / (djTapTimes.length - 1);
+    const bpm = Math.max(60, Math.min(200, Math.round(60000 / avg)));
+    if (djState) djState.bpm = bpm;
+    djSend({ bpm }, true); renderDJ();
+  }
+});
+
+// Deck B & Beats right column
+on($('#djcol-b'), 'click', '.dj-subtab', (_, b) => setDJTab(b.dataset.djtab));
+async function doFreezeLoop(beats) {
+  try {
+    const r = await api('/api/dj/freeze', { method: 'POST', body: JSON.stringify({ beats }) });
+    if (!r?.ok) return toast(r?.error === 'no_audio_buffered' ? 'Play audio first to capture a loop' : 'Could not freeze loop');
+    await pollDJOnce();
+    toast(`Frozen ${beats}-beat loop to Deck B`);
+  } catch { toast('Could not freeze loop'); }
+}
+$('#djfreeze4')?.addEventListener('click', () => doFreezeLoop(4));
+$('#djfreeze8')?.addEventListener('click', () => doFreezeLoop(8));
+async function uploadDJAudio(file, pad = null) {
+  if (!file) return;
+  toast(`Loading ${file.name}…`);
+  try {
+    const q = `/api/dj/upload?name=${encodeURIComponent(file.name)}${pad != null ? `&pad=${pad}` : ''}`;
+    const res = await fetch(qs(q), { method: 'POST', headers: { ...authHeaders() }, body: file });
+    const d = await res.json();
+    if (!d?.ok) return toast(d?.error || 'Could not load audio file');
+    await pollDJOnce();
+    toast(pad != null ? `Loaded "${d.name}" to pad ${pad + 1}` : `Loaded "${d.name}" into Deck B`);
+  } catch { toast('Upload failed'); }
+}
+$('#djfilein')?.addEventListener('change', e => { const f = e.target.files?.[0]; e.target.value = ''; if (f) uploadDJAudio(f, null); });
+$('#djpadfilein')?.addEventListener('change', e => { const f = e.target.files?.[0]; e.target.value = ''; if (f && djPadUploadTarget >= 0) uploadDJAudio(f, djPadUploadTarget); djPadUploadTarget = -1; });
+$('#djdeckb-pp')?.addEventListener('click', () => { const v = !djState?.deckB?.playing; if (djState?.deckB) djState.deckB.playing = v; djSend({ deckBPlaying: v }, true); renderDJ(); });
+$('#djdeckb-loop')?.addEventListener('click', () => { const v = !(djState?.deckB?.loop !== false); if (djState?.deckB) djState.deckB.loop = v; djSend({ deckBLoop: v }, true); renderDJ(); });
+$('#djdeckb-rev')?.addEventListener('click', () => { const v = !djState?.deckB?.reverse; if (djState?.deckB) djState.deckB.reverse = v; djSend({ deckBReverse: v }, true); renderDJ(); });
+$('#djdeckb-clr')?.addEventListener('click', () => { djSend({ deckBClear: true }, true); if (djState) { djState.deckB = { loaded: false }; djState.crossfader = -1; } renderDJ(); });
+$('#djdeckb-rate')?.addEventListener('input', e => { const v = +e.target.value; if (djState?.deckB) djState.deckB.rate = v; if ($('#djrateval')) $('#djrateval').textContent = `${v.toFixed(2)}x`; djSend({ deckBRate: v }); });
+$('#djwave')?.addEventListener('pointerdown', e => {
+  if (!djState?.deckB?.loaded) return;
+  const r = e.currentTarget.getBoundingClientRect();
+  const frac = Math.max(0, Math.min(1, (e.clientX - r.left) / Math.max(20, r.width)));
+  djState.deckB.pos = frac; drawDJWave(djState.deckB); djSend({ deckBSeek: frac }, true);
+});
+// 8 Synth / SFX Pads (tap = trigger, 550ms long-press = load custom sample)
+(() => {
+  const box = $('#djpads'); if (!box) return;
+  let lpTimer = 0, lpFired = false;
+  box.addEventListener('pointerdown', e => {
+    const padBtn = e.target.closest('.dj-pad'); if (!padBtn) return;
+    e.preventDefault();
+    const idx = +padBtn.dataset.pad;
+    lpFired = false;
+    padBtn.classList.add('hit');
+    setTimeout(() => padBtn.classList.remove('hit'), 110);
+    djSend({ triggerPad: idx, velocity: 1.0 }, true);
+    clearTimeout(lpTimer);
+    lpTimer = setTimeout(() => {
+      lpFired = true;
+      djPadUploadTarget = idx;
+      $('#djpadfilein')?.click();
+    }, 550);
+  });
+  const clr = () => { clearTimeout(lpTimer); lpFired = false; };
+  box.addEventListener('pointerup', clr); box.addEventListener('pointercancel', clr); box.addEventListener('pointerleave', clr);
+})();
+// 16-Step Pattern Sequencer
+$('#djseqplay')?.addEventListener('click', () => { const v = !djState?.seqPlaying; if (djState) djState.seqPlaying = v; djSend({ seqPlaying: v }, true); renderDJ(); });
+on($('#djseqpresets'), 'click', 'button[data-seqp]', (_, b) => { djSend({ seqPreset: b.dataset.seqp }, true); setTimeout(pollDJOnce, 60); });
+on($('#djseq'), 'click', '.dj-step', (_, b) => {
+  const l = +b.dataset.lane, s = +b.dataset.step;
+  const on = !b.classList.contains('on');
+  b.classList.toggle('on', on);
+  if (djState?.seqGrid?.[l]) djState.seqGrid[l][s] = on;
+  djSend({ seqLane: l, seqStep: s, seqOn: on }, true);
+});
+
 mountSeg($('#eqtargetseg'), b => { const t = b.dataset.target; if (eqState) eqState.outputTarget = t; syncSeg($('#eqtargetseg'), t, 'target'); eqSend({ outputTarget: t }); renderEQ(); });
+mountSeg($('#eqmodeseg'), b => { const m = b.dataset.eqmode; if (eqState) { eqState.eqMode = m; if (m === 'parametric') ensureParametricBands(); } renderEQ(); eqSend({ eqMode: m }); });
 document.fonts?.ready?.then(() => { positionTabLens(TABS.indexOf(activeTab), false); LiquidGL.resizeAll(); });
 KEY ? boot() : showAuth();
 })();

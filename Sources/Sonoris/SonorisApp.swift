@@ -650,15 +650,15 @@ struct PermissionsCard: View {
                 Divider()
                 HStack(spacing: 10) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Music.app Remote").font(.system(size: 12.5, weight: .medium))
+                        Text("Apple Music Remote").font(.system(size: 12.5, weight: .medium))
                         if let pin = core.dacpPairingPIN {
-                            Text("In Music.app sidebar, click Devices → Sonoris and enter \(pin)")
+                            Text("In Music sidebar → Devices → Sonoris → enter \(pin)")
                                 .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         } else if !core.dacpPaired {
-                            Text("Native in-place queue drag, remove, jump & sync — zero popups, works hidden.")
+                            Text("Pair once so drag, remove, jump & clear edit Music's queue in the background.")
                                 .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         } else if !core.dacpConnected {
-                            Text("Paired. Connects automatically when Music.app is open.")
+                            Text("Paired. Connects automatically when Music is open.")
                                 .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         }
                     }
@@ -695,33 +695,34 @@ struct PermissionsCard: View {
                         }
                     } else {
                         Button("Pair") { core.startDACPPairing() }
-                            .buttonStyle(.glass)
+                            .buttonStyle(.glassProminent)
                             .controlSize(.small)
                     }
                 }
                 Divider()
                 permRow(
+                    "Studio Audio & Streaming",
+                    ok: core.dspEngineLive || core.streamPermissionOK || core.isDemoMode,
+                    detail: "Powers the built-in parametric EQ, live DJ deck, and 24-bit lossless iPhone stream.",
+                    actionLabel: "Grant"
+                ) {
+                    _ = AudioStreamer.requestPermission()
+                    _ = CoreAudioTap.shared.ensureStarted()
+                    core.refreshPermissions()
+                }
+                Divider()
+                permRow(
                     "Accessibility",
                     ok: core.accessibilityOK,
-                    detail: "Optional fallback when Music.app Remote isn't paired, and for Apple Music catalog search actions.",
+                    detail: "Optional: enables playing and queuing songs from Apple Music catalog search.",
                     actionLabel: "Grant"
                 ) {
                     _ = core.music.isAccessibilityTrusted(prompt: true)
                 }
-                Divider()
-                permRow(
-                    "Audio Restreaming",
-                    ok: core.streamPermissionOK || core.isDemoMode,
-                    detail: "Stream bit-exact 24-bit lossless audio (ALAC / FLAC) to iPhone. Relaunch after granting.",
-                    actionLabel: "Grant"
-                ) {
-                    _ = AudioStreamer.requestPermission()
-                    core.refreshPermissions()
-                }
             }
             .padding(4)
         } label: {
-            Text("Permissions").font(.subheadline).fontWeight(.semibold).foregroundStyle(.secondary)
+            Text("Setup & Permissions").font(.subheadline).fontWeight(.semibold).foregroundStyle(.secondary)
         }
     }
 

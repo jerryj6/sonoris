@@ -41,7 +41,7 @@ final class RelayServer: @unchecked Sendable {
     private var fileCache: [String: CachedAsset] = [:]
     private let publicFiles: Set<String> = [
         "app.css", "app.js", "sw.js", "manifest.webmanifest",
-        "icon-192.png", "icon-512.png", "apple-touch-icon.png", "favicon.ico"
+        "icon-192.png", "icon-512.png", "icon-maskable-512.png", "apple-touch-icon.png", "favicon.png", "favicon.ico"
     ]
 
     private func loadAssets() {
@@ -56,7 +56,11 @@ final class RelayServer: @unchecked Sendable {
             let ct = ["html":"text/html; charset=utf-8","js":"text/javascript; charset=utf-8","css":"text/css; charset=utf-8",
                       "png":"image/png","svg":"image/svg+xml","webmanifest":"application/manifest+json","ico":"image/x-icon"][ext] ?? "application/octet-stream"
             let cc = name == "index.html" ? "no-cache" : "public, max-age=604800"
-            let etag = "\"\(Gzip.fnv1aHex("\(name):\(raw.count):\(raw.prefix(64).base64EncodedString())"))\""
+            var h: UInt64 = 14695981039346656037
+            raw.withUnsafeBytes { buf in
+                for b in buf { h ^= UInt64(b); h = h &* 1099511628211 }
+            }
+            let etag = "\"\(String(format: "%016llx", h))\""
             let gz = ["html","js","css","svg","webmanifest"].contains(ext) && raw.count > 512 ? Gzip.compressBest(raw) : nil
             fileCache[name] = CachedAsset(raw: raw, gzip: gz, etag: etag, contentType: ct, cacheControl: cc)
         }
@@ -138,7 +142,10 @@ final class RelayServer: @unchecked Sendable {
                                profileID: (o["preset"] as? String) ?? (o["profileId"] as? String), autoEQ: (o["autoEQ"] as? NSNumber)?.boolValue,
                                fallbackID: o["fallback"] as? String, outputTarget: o["outputTarget"] as? String,
                                deviceID: (o["deviceId"] as? String) ?? deviceID, deviceTarget: o["deviceTarget"] as? String,
-                               action: o["action"] as? String)
+                               action: o["action"] as? String, eqMode: o["eqMode"] as? String,
+                               parametric: o["parametric"] as? [[String: Any]])
+        case "dj":
+            await core.updateDJ(o)
         case "automix":
             _ = await core.setAutoMix(mode: o["mode"] as? String, seconds: (o["seconds"] as? NSNumber)?.intValue)
         case "theme":
@@ -273,10 +280,32 @@ final class RelayServer: @unchecked Sendable {
                 "automationOK": await core.automationOK,
                 "musicRunning": await core.musicRunning,
                 "dacpPaired": DACPClient.shared.isPaired,
-                "dacpConnected": DACPClient.shared.isConnected
+                "dacpConnected": DACPClient.shared.isConnected,
+                "dspLive": CoreAudioTap.shared.isLive
             ]
             let d: [String: Any] = ["appleScript": PerfMetrics.shared.snapshotDict(), "audioStream": AudioStreamer.shared.stats(), "permissions": perm]
             return jsonRes((try? JSONSerialization.data(withJSONObject: d)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}", req: req)
+        case "/api/dj":
+            if req.method == .POST, let o = try? JSONSerialization.jsonObject(with: await req.bodyData) as? [String: Any] {
+                await core.updateDJ(o)
+            }
+            return jsonRes(await core.djJSON(), req: req)
+        case "/api/dj/freeze":
+            let o = (try? JSONSerialization.jsonObject(with: await req.bodyData) as? [String: Any]) ?? [:]
+            let beats = (o["beats"] as? NSNumber)?.intValue ?? 4
+            return jsonRes(await core.freezeDJLoop(beats: beats), req: req)
+        case "/api/dj/upload":
+            let data = try await req.bodyData
+            guard !data.isEmpty, data.count <= 40_000_000 else {
+                return HTTPResponse(statusCode: .badRequest, headers: [.contentType: "application/json"], body: Data("{\"ok\":false,\"error\":\"invalid_size\"}".utf8))
+            }
+            let name = req.query["name"] ?? "Track.m4a"
+            let pad = req.query["pad"].flatMap(Int.init)
+            return jsonRes(await core.loadDJAudio(data: data, filename: name, pad: pad), req: req)
+        case "/api/dj/pad-clear":
+            let o = (try? JSONSerialization.jsonObject(with: await req.bodyData) as? [String: Any]) ?? [:]
+            let pad = (o["pad"] as? NSNumber)?.intValue ?? -1
+            return jsonRes(await core.clearDJPad(pad), req: req)
         case "/api/dacp/status":
             let pin = await core.dacpPairingPIN
             var d: [String: Any] = ["paired": DACPClient.shared.isPaired, "connected": DACPClient.shared.isConnected]
@@ -328,6 +357,7 @@ struct RelayWSHandler: WSMessageHandler {
         let id = UUID()
         Task { [server, core, deviceID, ua, ip, pwa] in
             await core.hub.add(id, deviceID: deviceID, cont)
+            await core.syncClientCount()
             if let d = deviceID, !d.isEmpty { await core.touchDevice(id: d, name: nil, userAgent: ua, ip: ip, pwa: pwa, online: true) }
             await core.wakePoll()
             // Single-frame initial hydration eliminates 4 startup HTTP round trips over WAN
@@ -348,8 +378,8 @@ struct RelayWSHandler: WSMessageHandler {
                 }
             }
             let removed = await core.hub.remove(id)
+            await core.syncClientCount()
             let online = await core.hub.activeDeviceIDs
-            await core.syncOnlineDevices(online)
             if let d = removed { await core.touchDevice(id: d, name: nil, userAgent: nil, ip: nil, pwa: nil, online: online.contains(d)) }
             cont.finish()
         }

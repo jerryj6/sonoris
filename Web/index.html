@@ -41,6 +41,8 @@
     <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.6M20 4v5h-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
     <symbol id="i-person" viewBox="0 0 24 24"><circle cx="12" cy="8.2" r="3.6" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M5 19.5c.8-3.4 3.6-5.3 7-5.3s6.2 1.9 7 5.3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
     <symbol id="i-lyrics" viewBox="0 0 24 24"><path d="M5 5.5h14a2.5 2.5 0 0 1 2.5 2.5v8a2.5 2.5 0 0 1-2.5 2.5h-6.2l-3.6 2.8c-.6.45-1.45.02-1.45-.72V18.5H5A2.5 2.5 0 0 1 2.5 16V8A2.5 2.5 0 0 1 5 5.5Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M8.7 13.4c.75 0 1.3-.55 1.3-1.35 0-.7-.45-1.2-1.15-1.2-.2 0-.4.04-.55.12.12-.72.52-1.22 1.2-1.52l-.45-.85c-1.22.5-1.85 1.55-1.85 2.9 0 1.15.6 1.9 1.5 1.9Zm5.5 0c.75 0 1.3-.55 1.3-1.35 0-.7-.45-1.2-1.15-1.2-.2 0-.4.04-.55.12.12-.72.52-1.22 1.2-1.52l-.45-.85c-1.22.5-1.85 1.55-1.85 2.9 0 1.15.6 1.9 1.5 1.9Z" fill="currentColor"/></symbol>
+    <symbol id="i-dj" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="12" cy="12" r="2.6" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12 6.8a5.2 5.2 0 0 1 4.5 2.6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M19.5 6.5v6.5l-2.4 2.2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M9.6 9.4a2.5 2.5 0 0 1 4.8.9c0 1.6-2.4 2-2.4 3.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="12" cy="16.8" r="1" fill="currentColor"/></symbol>
     <symbol id="i-close" viewBox="0 0 24 24"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/></symbol>
   </defs>
 </svg>
@@ -72,6 +74,7 @@
               <button type="button" id="npairplay" class="glass-pill-btn now-out-btn" aria-label="Playback output"><svg width="15" height="15"><use href="#i-ap"/></svg><span id="npoutlabel">Mac</span></button>
               <button type="button" id="npeqpill" class="glass-pill-btn" hidden><span id="npeqlabel"></span></button>
               <div class="now-bar-right">
+                <button type="button" id="npdjbtn" class="glass-circle" aria-label="DJ Deck" title="DJ Deck"><svg width="17" height="17"><use href="#i-dj"/></svg></button>
                 <button type="button" id="nplyricsbtn" class="glass-circle" aria-label="Live lyrics" title="Live lyrics"><svg width="17" height="17"><use href="#i-lyrics"/></svg></button>
                 <button type="button" id="npfav" class="glass-circle" aria-label="Favorite" style="visibility:hidden"><svg viewBox="0 0 24 24" width="18" height="18"><use href="#i-heart" fill="none"/></svg></button>
               </div>
@@ -157,6 +160,134 @@
               </div>
             </div>
           </section>
+
+          <section class="now-dj" id="djlayer" hidden aria-label="DJ Deck">
+            <header class="dj-top">
+              <div class="dj-top-left">
+                <span class="dj-track" id="djtrack">No track playing</span>
+                <div class="dj-bpm-box">
+                  <button type="button" class="dj-pill" id="djbpmminus" aria-label="Decrease BPM">−</button>
+                  <span class="dj-bpm-val" id="djbpmval">124 BPM</span>
+                  <button type="button" class="dj-pill" id="djbpmplus" aria-label="Increase BPM">+</button>
+                  <button type="button" class="dj-pill" id="djtap">Tap</button>
+                </div>
+                <div class="dj-vu" aria-hidden="true"><span class="dj-vu-bar"><i id="djvul"></i></span><span class="dj-vu-bar"><i id="djvur"></i></span></div>
+              </div>
+              <div class="dj-top-right">
+                <button type="button" class="dj-pill" id="djresetfx">Reset FX</button>
+                <button type="button" class="dj-pill" id="djtutbtn" aria-label="DJ guide"><svg width="14" height="14"><use href="#i-help"/></svg><span>Guide</span></button>
+                <button type="button" class="dj-close" id="djclose" aria-label="Exit DJ Deck"><svg width="16" height="16"><use href="#i-close"/></svg></button>
+              </div>
+            </header>
+
+            <div class="dj-grid">
+              <div class="dj-col dj-deck-a" id="djcol-a">
+                <div class="dj-col-head"><span>Deck A · Music</span><div class="dj-mini-trans"><button type="button" class="dj-ico-btn" id="djprev" aria-label="Previous"><svg width="14" height="14"><use href="#i-prev"/></svg></button><button type="button" class="dj-ico-btn" id="djpp" aria-label="Play or pause"><svg width="14" height="14" id="djppicon"><use href="#i-play"/></svg></button><button type="button" class="dj-ico-btn" id="djnext" aria-label="Next"><svg width="14" height="14"><use href="#i-next"/></svg></button></div></div>
+                <div class="dj-jog-wrap">
+                  <div class="dj-jog" id="djjog" role="application" aria-label="Deck A performance wheel">
+                    <img id="djart" alt="" hidden>
+                    <div class="dj-jog-ring"></div>
+                    <div class="dj-jog-center"><span id="djjogstate">LIVE</span></div>
+                  </div>
+                  <div class="dj-iso-col">
+                    <button type="button" class="dj-kill" data-kill="High">HI</button>
+                    <button type="button" class="dj-kill" data-kill="Mid">MID</button>
+                    <button type="button" class="dj-kill" data-kill="Low">LOW</button>
+                  </div>
+                </div>
+                <div class="dj-perf-row">
+                  <button type="button" class="dj-btn" id="djrev">Reverse</button>
+                  <button type="button" class="dj-btn" id="djbrake">Brake</button>
+                  <button type="button" class="dj-btn" data-stut="2">1/2</button>
+                  <button type="button" class="dj-btn" data-stut="4">1/4</button>
+                  <button type="button" class="dj-btn" data-stut="8">1/8</button>
+                </div>
+              </div>
+
+              <div class="dj-col dj-mixer" id="djcol-mix">
+                <div class="dj-col-head"><span>Filter &amp; FX</span><div class="dj-mix-togs"><button type="button" class="dj-pill" id="djfilterlatch">Latch</button><button type="button" class="dj-pill accent" id="djwash">Wash out</button></div></div>
+                <div class="dj-xy-wrap">
+                  <canvas id="djxy" width="320" height="160" aria-label="XY resonant filter pad"></canvas>
+                  <span class="dj-xy-lab l">LPF</span>
+                  <span class="dj-xy-lab r">HPF</span>
+                  <span class="dj-xy-lab t">RES</span>
+                </div>
+                <div class="dj-fx-grid">
+                  <label class="dj-fx-sl"><span>Echo</span><input type="range" id="djfx-echo" min="0" max="1" step="0.02" value="0"></label>
+                  <label class="dj-fx-sl"><span>Reverb</span><input type="range" id="djfx-rev" min="0" max="1" step="0.02" value="0"></label>
+                  <label class="dj-fx-sl"><span>Crush</span><input type="range" id="djfx-crush" min="0" max="1" step="0.02" value="0"></label>
+                  <label class="dj-fx-sl"><span>Flange</span><input type="range" id="djfx-flange" min="0" max="1" step="0.02" value="0"></label>
+                </div>
+                <div class="dj-xf-row">
+                  <span class="dj-xf-end">A</span>
+                  <input type="range" class="eq-bipolar" id="djxf" min="-1" max="1" step="0.01" value="-1" aria-label="Crossfader">
+                  <span class="dj-xf-end">B</span>
+                </div>
+              </div>
+
+              <div class="dj-col dj-deck-b" id="djcol-b">
+                <div class="dj-col-head">
+                  <div class="dj-subtabs" role="tablist">
+                    <button type="button" class="dj-subtab on" data-djtab="deckb">Deck B</button>
+                    <button type="button" class="dj-subtab" data-djtab="beats">Beats</button>
+                  </div>
+                  <div class="dj-b-head-acts" id="djdeckb-acts">
+                    <button type="button" class="dj-pill accent" id="djfreeze4">4B Loop</button>
+                    <label class="dj-pill dj-upload-lab">Load<input type="file" id="djfilein" accept="audio/*" hidden></label>
+                  </div>
+                  <div class="dj-b-head-acts" id="djbeats-acts" hidden>
+                    <button type="button" class="dj-pill accent" id="djseqplay">Play beat</button>
+                  </div>
+                </div>
+
+                <div class="dj-pane" id="djpane-deckb">
+                  <div class="dj-deckb-meta"><span id="djdeckb-name">Tap Freeze 4B to loop Deck A, or Load a local track</span><span id="djdeckb-dur"></span></div>
+                  <canvas id="djwave" width="320" height="72" aria-label="Deck B waveform"></canvas>
+                  <div class="dj-deckb-ctrls">
+                    <button type="button" class="dj-btn" id="djdeckb-pp">Play</button>
+                    <button type="button" class="dj-btn on" id="djdeckb-loop">Loop</button>
+                    <button type="button" class="dj-btn" id="djdeckb-rev">Rev</button>
+                    <button type="button" class="dj-btn" id="djfreeze8">8B</button>
+                    <button type="button" class="dj-btn" id="djdeckb-clr">Clear</button>
+                  </div>
+                  <label class="dj-fx-sl dj-pitch-row"><span>Speed <b id="djrateval">1.00x</b></span><input type="range" id="djdeckb-rate" min="0.5" max="1.5" step="0.01" value="1"></label>
+                </div>
+
+                <div class="dj-pane" id="djpane-beats" hidden>
+                  <div class="dj-pads" id="djpads">
+                    <button type="button" class="dj-pad" data-pad="0">Kick</button>
+                    <button type="button" class="dj-pad" data-pad="1">Snare</button>
+                    <button type="button" class="dj-pad" data-pad="2">Hat</button>
+                    <button type="button" class="dj-pad" data-pad="3">Open</button>
+                    <button type="button" class="dj-pad" data-pad="4">Clap</button>
+                    <button type="button" class="dj-pad" data-pad="5">Bass</button>
+                    <button type="button" class="dj-pad" data-pad="6">Riser</button>
+                    <button type="button" class="dj-pad" data-pad="7">FX</button>
+                  </div>
+                  <div class="dj-seq" id="djseq" aria-label="16-step beat sequencer"></div>
+                  <div class="dj-seq-bar" id="djseqpresets">
+                    <button type="button" class="dj-pill" data-seqp="house">House</button>
+                    <button type="button" class="dj-pill" data-seqp="trap">Trap</button>
+                    <button type="button" class="dj-pill" data-seqp="dnb">DnB</button>
+                    <button type="button" class="dj-pill" data-seqp="clear">Clear</button>
+                    <input type="file" id="djpadfilein" accept="audio/*" hidden>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="dj-tut" id="djtut" hidden>
+              <div class="dj-tut-card">
+                <div class="dj-tut-step" id="djtutstep">1 of 5</div>
+                <h3 id="djtuttitle">Filter Pad &amp; EQ Kills</h3>
+                <p id="djtutbody"></p>
+                <div class="dj-tut-acts">
+                  <button type="button" class="dj-pill" id="djtutskip">Close</button>
+                  <button type="button" class="dj-pill accent" id="djtutnext">Next</button>
+                </div>
+              </div>
+            </div>
+          </section>
         </div>
       </section>
 
@@ -237,12 +368,35 @@
           </div>
           <div class="flat-list eq-card eq-curve-sec">
             <div class="eq-toolbar">
-              <span class="eq-panel-lab">10-band curve</span>
+              <div class="seg eq-mode-seg" id="eqmodeseg" role="radiogroup" aria-label="Equalizer mode"><canvas class="liquid-gl seg-gl" aria-hidden="true"></canvas><div class="seg-thumb"></div><button type="button" role="radio" aria-checked="true" data-eqmode="10band" class="on">10-Band</button><button type="button" role="radio" aria-checked="false" data-eqmode="parametric">Parametric</button></div>
               <div class="eq-tool-btns"><button type="button" class="pill-btn sm" id="eqflatten">Flatten</button><button type="button" class="pill-btn sm tinted" id="eqrematch">Match track</button></div>
             </div>
             <svg id="eqgraph" viewBox="0 0 360 104" aria-label="Equalizer frequency curve"></svg>
             <div class="eq-pre"><span class="eq-pre-lab">Preamp</span><div class="liquid-slider-shell" id="eqpreamp-shell"><canvas class="liquid-gl" aria-hidden="true"></canvas><input type="range" class="eq-bipolar" id="eqpreamp" min="-12" max="12" step="0.5" value="0" aria-label="Preamp"></div><span class="eq-pre-val" id="eqpreampv">0.0 dB</span></div>
-            <div class="eq-bands-wrap"><div class="eq-bands" id="eqbands"></div></div>
+            <div class="eq-bands-wrap" id="eq10wrap"><div class="eq-bands" id="eqbands"></div></div>
+            <div class="eq-param-box" id="eqparambox" hidden>
+              <div class="eq-param-pills" id="eqparampills"></div>
+              <div class="eq-param-editor" id="eqparameditor">
+                <div class="eq-param-row">
+                  <span class="eq-pre-lab">Type</span>
+                  <div class="eq-param-types" id="eqparamtypes">
+                    <button type="button" class="nq-chip" data-bt="peak">Peak</button>
+                    <button type="button" class="nq-chip" data-bt="lowShelf">Low</button>
+                    <button type="button" class="nq-chip" data-bt="highShelf">High</button>
+                    <button type="button" class="nq-chip" data-bt="highPass">HPF</button>
+                    <button type="button" class="nq-chip" data-bt="lowPass">LPF</button>
+                  </div>
+                </div>
+                <div class="eq-param-row"><span class="eq-pre-lab">Freq</span><input type="range" id="eqpfreq" min="0" max="1000" step="1" value="500" aria-label="Band frequency"><span class="eq-pre-val" id="eqpfreqv">1.0 kHz</span></div>
+                <div class="eq-param-row"><span class="eq-pre-lab">Gain</span><input type="range" class="eq-bipolar" id="eqpgain" min="-15" max="15" step="0.5" value="0" aria-label="Band gain"><span class="eq-pre-val" id="eqpgainv">0.0 dB</span></div>
+                <div class="eq-param-row"><span class="eq-pre-lab">Q</span><input type="range" id="eqpq" min="0.3" max="12" step="0.1" value="1.4" aria-label="Band Q width"><span class="eq-pre-val" id="eqpqv">1.4</span></div>
+                <div class="eq-param-foot">
+                  <button type="button" class="pill-btn sm" id="eqpadd">+ Add band</button>
+                  <button type="button" class="pill-btn sm" id="eqptoggle">Enabled</button>
+                  <button type="button" class="pill-btn sm destructive" id="eqprem">Remove</button>
+                </div>
+              </div>
+            </div>
           </div>
           <div class="sechead">Profiles <span class="sec-count" id="eqcount">42</span></div>
           <div class="eq-cats" id="eqcats"></div>
@@ -282,6 +436,7 @@
           <div class="flat-list settings-list" id="deviceslist"></div>
           <div class="sechead">Connection</div>
           <div class="flat-list settings-list">
+            <div class="set-row" id="dacprow"><div><div class="set-lab">Apple Music Remote</div><div class="set-sub" id="dacpsub">Checking…</div></div><button type="button" class="pill-btn sm tinted" id="dacpbtn" hidden>Pair</button></div>
             <div class="set-row"><div><div class="set-lab">Library sync</div><div class="set-sub" id="libstat">—</div></div><button type="button" class="pill-btn sm" id="setrefreshlib">Sync</button></div>
             <div class="set-row"><div><div class="set-lab">Addresses</div><div class="set-sub" id="endpointslist">Checking…</div></div></div>
             <div class="set-row"><div><div class="set-lab">Unpair this browser</div><div class="set-sub">Removes the saved token from this device</div></div><button type="button" class="pill-btn sm destructive" id="unpairbtn">Unpair</button></div>
@@ -342,7 +497,7 @@
         <button type="button" class="pill-btn sheet-btn" data-act="fav"><span id="sheetfavlab">Favorite</span><svg width="19" height="19" fill="none"><use href="#i-heart"/></svg></button>
         <button type="button" class="pill-btn sheet-btn" data-act="play"><span>Play now</span><svg width="19" height="19"><use href="#i-play"/></svg></button>
         <button type="button" class="pill-btn sheet-btn" data-act="next"><span>Play next</span><svg width="19" height="19"><use href="#i-next"/></svg></button>
-        <button type="button" class="pill-btn sheet-btn" data-act="later"><span>Play last</span><svg width="19" height="19"><use href="#i-queue"/></svg></button>
+        <button type="button" class="pill-btn sheet-btn" data-act="later"><span>Add to queue</span><svg width="19" height="19"><use href="#i-queue"/></svg></button>
         <button type="button" class="pill-btn sheet-btn" id="sheetgotoalb" data-act="album" hidden><span>Go to album</span><svg width="17" height="17"><use href="#i-chev"/></svg></button>
         <button type="button" class="pill-btn sheet-btn" id="sheetgotoart" data-act="artist" hidden><span>Go to artist</span><svg width="17" height="17"><use href="#i-chev"/></svg></button>
         <button type="button" class="pill-btn sheet-btn" id="sheetaddlib" data-act="addlib" hidden><span>Add to library</span><span>+</span></button>

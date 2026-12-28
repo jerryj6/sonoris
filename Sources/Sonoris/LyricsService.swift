@@ -96,22 +96,23 @@ actor LyricsService {
     private func resolve(trackID: String, storeID: String?, title: String, artist: String, album: String, duration: Double) async -> LyricsPayload {
         let cleanTitle = Self.cleanTitle(title)
         let cleanArtist = Self.cleanArtist(artist)
-        // Race Tier 1 (Apple Music syllable/line using direct Adam ID when known) and Tier 2 (LRCLIB line-synced) in parallel
-        async let tier1: LyricsPayload? = {
-            let directID = (storeID?.isEmpty == false) ? storeID : nil
-            if let directID, let am = await self.fetchAppleMusicLyrics(adamID: directID, trackID: trackID), !am.lines.isEmpty {
-                return am
-            }
-            guard let adamID = await self.resolveAdamID(title: cleanTitle, artist: cleanArtist, album: album, duration: duration) else { return nil }
-            if adamID == directID { return nil }
-            return await self.fetchAppleMusicLyrics(adamID: adamID, trackID: trackID)
-        }()
-        async let tier2: LyricsPayload? = self.fetchLRCLib(trackID: trackID, title: cleanTitle, artist: cleanArtist, album: album, duration: duration)
-
-        let amRes = await tier1
-        let lrcRes = await tier2
-        // Prefer synced lyrics over unsynced plain lyrics across tiers!
-        if let am = amRes, !am.lines.isEmpty, am.sync == "syllable" || am.sync == "line" { return am }
+        // Start Tier 1 (Apple Music syllable/line) and Tier 2 (LRCLIB line-synced) concurrently,
+        // but return immediately if Tier 1 succeeds with synced lyrics (never block on slow Tier 2!).
+        let t2Task = Task<LyricsPayload?, Never> {
+            await self.fetchLRCLib(trackID: trackID, title: cleanTitle, artist: cleanArtist, album: album, duration: duration)
+        }
+        let directID = (storeID?.isEmpty == false) ? storeID : nil
+        var amRes: LyricsPayload?
+        if let directID, let am = await self.fetchAppleMusicLyrics(adamID: directID, trackID: trackID), !am.lines.isEmpty {
+            amRes = am
+        } else if let adamID = await self.resolveAdamID(title: cleanTitle, artist: cleanArtist, album: album, duration: duration), adamID != directID {
+            amRes = await self.fetchAppleMusicLyrics(adamID: adamID, trackID: trackID)
+        }
+        if let am = amRes, !am.lines.isEmpty, am.sync == "syllable" || am.sync == "line" {
+            t2Task.cancel()
+            return am
+        }
+        let lrcRes = await t2Task.value
         if let lrc = lrcRes, !lrc.lines.isEmpty, lrc.sync == "line" { return lrc }
         if let am = amRes, !am.lines.isEmpty { return am }
         if let lrc = lrcRes, !lrc.lines.isEmpty { return lrc }

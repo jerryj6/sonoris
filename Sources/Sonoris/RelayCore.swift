@@ -127,6 +127,7 @@ final class RelayCore: ObservableObject {
     @Published var dacpPaired = DACPClient.shared.isPaired
     @Published var dacpConnected = DACPClient.shared.isConnected
     @Published var dacpPairingPIN: String? = nil
+    @Published var dspEngineLive = false
     @Published var libraryCount = 0
     @Published var playlistCount = 0
     @Published var endpoints: [NetworkEndpoint] = []
@@ -220,6 +221,23 @@ final class RelayCore: ObservableObject {
         get { UserDefaults.standard.string(forKey: "sonorisAutoMixMode") ?? "off" }
         set { UserDefaults.standard.set(newValue, forKey: "sonorisAutoMixMode") }
     }
+    var lastTransitionMode: String {
+        get {
+            let v = UserDefaults.standard.string(forKey: "sonorisLastTransitionMode") ?? "automix"
+            return (v == "crossfade" || v == "automix") ? v : "automix"
+        }
+        set {
+            if newValue == "crossfade" || newValue == "automix" {
+                UserDefaults.standard.set(newValue, forKey: "sonorisLastTransitionMode")
+            }
+        }
+    }
+    var eqMode: String {
+        get { UserDefaults.standard.string(forKey: "sonorisEQMode") ?? "10band" }
+        set { UserDefaults.standard.set(newValue, forKey: "sonorisEQMode") }
+    }
+    private var parametricBands: [ParametricBand] = ParametricBand.from10Bands(Array(repeating: 0, count: 10))
+    private var musicEQSilencedForDSP = false
     var crossfadeSec: Int {
         get { let v = UserDefaults.standard.integer(forKey: "sonorisCrossfadeSec"); return (2...12).contains(v) ? v : 6 }
         set { UserDefaults.standard.set(max(2, min(12, newValue)), forKey: "sonorisCrossfadeSec") }
@@ -345,8 +363,24 @@ final class RelayCore: ObservableObject {
             }
         }
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in
+            CoreAudioTap.shared.stop()
             DACPClient.shared.logout()
         }
+        CoreAudioTap.shared.onActiveChanged = { [weak self] live in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.dspEngineLive = live
+                if live && !self.musicEQSilencedForDSP {
+                    self.musicEQSilencedForDSP = true
+                    Task.detached { [music = self.music] in try? music.setEQEnabled(false, ensureManual: false) }
+                } else if !live {
+                    self.musicEQSilencedForDSP = false
+                }
+                self.pushEQ()
+            }
+        }
+        loadSavedParametricBands()
+        syncDSPEngine()
         startLibraryWatcher()
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
@@ -504,6 +538,12 @@ final class RelayCore: ObservableObject {
             }
         }
         scheduleSaveDevices()
+    }
+
+    func syncClientCount() async {
+        let online = await hub.activeDeviceIDs
+        syncOnlineDevices(online)
+        clientCount = await hub.count
     }
 
     func syncOnlineDevices(_ activeIDs: Set<String>) {
@@ -1063,13 +1103,16 @@ final class RelayCore: ObservableObject {
     nonisolated func helloJSON(libVer: String) -> String { "{\"t\":\"hello\",\"libVer\":\"\(libVer)\"}" }
     func currentLibVer() -> String { libVer }
 
-    /// Single-frame WS boot bundle: state + queue + libVer + cached AirPlay + stream permission + EQ + live lyrics.
+    /// Single-frame WS boot bundle: state + queue + libVer + cached AirPlay + stream permission + EQ + DJ + live lyrics.
     func initJSON() -> String {
-        let permOK = AudioStreamer.hasPermission() || isDemoMode
+        let permOK = AudioStreamer.hasPermission() || CoreAudioTap.shared.isLive || isDemoMode
         let st = stateJSON(includeQueue: true)
         let ap = airPlayJSON()
         let eqMeta = eqJSON(includeProfiles: false)
-        return "{\"t\":\"init\",\"libVer\":\"\(libVer)\",\"eqVer\":\"v42\",\"state\":\(st),\"airplay\":\(ap),\"stream\":{\"permissionOK\":\(permOK ? "true" : "false"),\"lossless\":true},\"eq\":\(eqMeta),\"lyrics\":\(currentLyricsJSON)}"
+        let dj = djJSON()
+        let pinPart = dacpPairingPIN.map { ",\"pin\":\"\($0)\"" } ?? ""
+        let dacpInfo = "{\"paired\":\(dacpPaired ? "true" : "false"),\"connected\":\(dacpConnected ? "true" : "false")\(pinPart)}"
+        return "{\"t\":\"init\",\"libVer\":\"\(libVer)\",\"eqVer\":\"v42\",\"state\":\(st),\"airplay\":\(ap),\"stream\":{\"permissionOK\":\(permOK ? "true" : "false"),\"lossless\":true},\"eq\":\(eqMeta),\"dj\":\(dj),\"dacp\":\(dacpInfo),\"lyrics\":\(currentLyricsJSON)}"
     }
 
     func currentLyricsPayload() async -> String {
@@ -1146,7 +1189,8 @@ final class RelayCore: ObservableObject {
                 "posTs": posTimestampMs > 0 ? Int64(posTimestampMs) : nowMs, "rate": rate,
                 "vol": s.volume, "mute": s.mute, "shuffle": s.shuffle, "repeat": s.repeat.rawValue,
                 "eq": eq.enabled, "autoEQ": eqAutoEnabled, "eqProfile": eq.preset, "eqProfileName": eq.profileName,
-                "eqReason": eq.autoReason, "autoMix": autoMixMode, "crossfadeSec": crossfadeSec
+                "eqReason": eq.autoReason, "autoMix": autoMixMode, "lastTransition": lastTransitionMode, "crossfadeSec": crossfadeSec,
+                "dspLive": dspEngineLive, "dacpPaired": dacpPaired, "dacpConnected": dacpConnected
             ]
         ]
         if let t = s.track {
@@ -1171,6 +1215,7 @@ final class RelayCore: ObservableObject {
         if !force && id == lastBroadcastTrackID && snapshot.state == lastBroadcastState && qVer == lastBroadcastQVer { return }
         lastBroadcastTrackID = id; lastBroadcastState = snapshot.state
         if includeQueue { lastBroadcastQVer = qVer }
+        guard clientCount > 0 else { return }
         let msg = stateJSON(includeQueue: includeQueue)
         Task { await hub.broadcast(msg) }
     }
@@ -1240,14 +1285,28 @@ final class RelayCore: ObservableObject {
         if finalIDs.isEmpty { finalIDs = [key] }
 
         if isDemoMode {
-            let demoIDs = isShufflePl ? finalIDs.shuffled() : finalIDs
-            let startKey = isShufflePl ? (demoIDs.first ?? key) : key
-            let idx = max(0, demoIDs.firstIndex(of: startKey) ?? 0)
-            queue = PlayQueue(label: label, ids: demoIDs, cids: demoIDs, index: idx, active: true)
+            let demoIDs: [String]
+            let startKey: String
+            let idx: Int
+            if finalIDs.count == 1 && !isShufflePl && cleanCtx == nil, let existing = queue, existing.active {
+                // Single track play: preserve remaining queue after playing this track!
+                let preserved = Array(existing.ids.dropFirst(existing.index + 1)).filter { $0 != key }
+                demoIDs = [key] + preserved
+                startKey = key
+                idx = 0
+            } else {
+                demoIDs = isShufflePl ? finalIDs.shuffled() : finalIDs
+                startKey = isShufflePl ? (demoIDs.first ?? key) : key
+                idx = max(0, demoIDs.firstIndex(of: startKey) ?? 0)
+            }
+            let up = Array(demoIDs.dropFirst(idx + 1))
+            let tr = trackFromKey(startKey)
+            let vLabel = computeQueueLabel(upcomingIDs: up, currentTrack: tr, explicitContext: label)
+            queue = PlayQueue(label: vLabel, ids: demoIDs, cids: demoIDs, index: idx, active: true)
             qVer &+= 1
             snapshot.state = .playing; snapshot.position = 0; snapshot.shuffle = isShufflePl
             posTimestampMs = Date().timeIntervalSince1970 * 1000.0; playbackRate = 1.0
-            if let tr = trackFromKey(startKey) { snapshot.track = tr; prefetchLyrics(for: tr) }
+            if let tr { snapshot.track = tr; prefetchLyrics(for: tr) }
             pushState(force: true, includeQueue: true)
             return
         }
@@ -1367,12 +1426,26 @@ final class RelayCore: ObservableObject {
             return
         }
 
-        // Single track: native playback, clear stale queue silently.
-        queueConducting = false
-        conductorExpectedTrackID = ""
+        // Single track (e.g. Search or standalone pick): NEVER clear or replace the user's queue!
+        // Plays this song immediately via `once: true` and seamlessly continues right into the preserved queue.
+        let preserved = queue.map { Array($0.ids.dropFirst($0.index + 1)).filter { $0 != key } } ?? []
+        let ordered = [key] + preserved
+        let startTrack = trackFromKey(key)
+        let verifiedLabel = computeQueueLabel(upcomingIDs: preserved, currentTrack: startTrack, explicitContext: queue?.label ?? "")
+        queueConducting = !preserved.isEmpty
+        conductorWasPlaying = true
         preShuffleUpcoming = nil
+        queue = PlayQueue(label: verifiedLabel, ids: ordered, cids: ordered, index: 0, active: true)
+        qVer &+= 1
+        snapshot.state = .playing; snapshot.position = 0
+        posTimestampMs = now.timeIntervalSince1970 * 1000.0; playbackRate = 1.0
+        if let tr = startTrack {
+            snapshot.track = tr; optTrack = tr; trackGrace = now.addingTimeInterval(2.4)
+            conductorExpectedTrackID = tr.id; conductorTransitionGrace = now.addingTimeInterval(3.5)
+            prefetchLyrics(for: tr)
+        }
+        pushState(force: true, includeQueue: true)
         let (pl, id) = splitKey(key)
-        let useAXOpen = !dacp.isConnected
         Task { [weak self] in
             guard let self else { return }
             await Task.detached { [music = self.music, dacp = self.dacp, op = self.queueOp] in
@@ -1380,13 +1453,12 @@ final class RelayCore: ObservableObject {
                 guard op.isCurrent(myGen) else { return }
                 if !dacp.clearUpcoming() { _ = music.clearNativeQueue() }
                 try? music.setShuffle(false)
-                try? music.playTrack(id: id, inPlaylist: pl, once: false)
+                try? music.playTrack(id: id, inPlaylist: pl, once: true)
             }.value
             guard self.queueOp.isCurrent(myGen) else { return }
             self.needsFullPoll = true
             self.wakePoll(full: true)
             self.schedulePosCalibration()
-            self.scheduleQueueSync(ensureOpen: useAXOpen, delaysMs: [250, 850])
         }
     }
 
@@ -1704,10 +1776,11 @@ final class RelayCore: ObservableObject {
         pushState(force: true, includeQueue: true)
     }
 
-    func autoMixJSON() -> String { "{\"mode\":\"\(autoMixMode)\",\"seconds\":\(crossfadeSec)}" }
+    func autoMixJSON() -> String { "{\"mode\":\"\(autoMixMode)\",\"lastTransition\":\"\(lastTransitionMode)\",\"seconds\":\(crossfadeSec)}" }
     func setAutoMix(mode: String?, seconds: Int?) -> String {
         if let mode, ["off","crossfade","automix"].contains(mode) {
             autoMixMode = mode
+            if mode == "crossfade" || mode == "automix" { lastTransitionMode = mode }
             if !isDemoMode {
                 let sec = seconds ?? crossfadeSec
                 Task.detached { [music] in music.setNativeSongTransition(mode: mode, seconds: sec) }
@@ -1876,14 +1949,46 @@ final class RelayCore: ObservableObject {
         return .airpods
     }
 
+    private func loadSavedParametricBands() {
+        if let data = UserDefaults.standard.data(forKey: "sonorisParametricBands"),
+           let decoded = try? JSONDecoder().decode([ParametricBand].self, from: data), !decoded.isEmpty {
+            parametricBands = Array(decoded.prefix(16))
+        } else {
+            parametricBands = ParametricBand.from10Bands(eq.bands)
+        }
+    }
+
+    private func saveParametricBands() {
+        if let data = try? JSONEncoder().encode(parametricBands) {
+            UserDefaults.standard.set(data, forKey: "sonorisParametricBands")
+        }
+    }
+
+    /// Syncs current Master EQ (10-band or full Parametric) directly into the native 32-bit float AudioDSPEngine (< 0.1 ms).
+    private func syncDSPEngine() {
+        let activeBands = (eqMode == "parametric") ? parametricBands : ParametricBand.from10Bands(eq.bands)
+        AudioDSPEngine.shared.setEQ(enabled: eq.enabled, preampDB: eq.preamp, bands: activeBands)
+        if !isDemoMode && musicRunning && AudioDSPEngine.shared.needsDSPProcessing {
+            Task.detached(priority: .userInitiated) {
+                _ = CoreAudioTap.shared.ensureStarted()
+            }
+        }
+    }
+
     func eqJSON(includeProfiles: Bool = true) -> String {
         let res = resolvedEQTarget()
+        let paramArr: [[String: Any]] = parametricBands.map { b in
+            ["freq": b.freq, "gain": b.gain, "q": b.q, "type": b.type.rawValue, "enabled": b.enabled]
+        }
         var d: [String: Any] = [
             "enabled": eq.enabled, "preamp": eq.preamp, "bands": eq.bands,
             "preset": eq.preset, "profileName": eq.profileName,
             "autoEQ": eqAutoEnabled, "autoReason": eq.autoReason,
             "outputTarget": eqOutputTarget.rawValue, "resolvedTarget": res.rawValue,
-            "deviceTargets": deviceEQTargets
+            "deviceTargets": deviceEQTargets,
+            "eqMode": eqMode,
+            "parametric": paramArr,
+            "dspEngine": dspEngineLive ? "native" : "music"
         ]
         if includeProfiles { d["profiles"] = cachedProfilesObj }
         return (try? JSONSerialization.data(withJSONObject: d)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
@@ -1896,14 +2001,44 @@ final class RelayCore: ObservableObject {
 
     func refreshEQ() async {
         guard !isDemoMode else { return }
+        if CoreAudioTap.shared.isLive {
+            dspEngineLive = true
+            syncDSPEngine()
+            return
+        }
         if let r = await Task.detached(operation: { self.music.readEQ() }).value {
             eq.enabled = r.enabled; eq.preamp = r.preamp; eq.bands = r.bands
             if let m = EQCatalog.matchingProfile(preamp: r.preamp, bands: r.bands, target: resolvedEQTarget()) { eq.preset = m.id; eq.profileName = m.name }
+            if eqMode != "parametric" { parametricBands = ParametricBand.from10Bands(eq.bands) }
             eqPrimed = true
+            syncDSPEngine()
         }
     }
 
-    func applyEQ(enabled: Bool? = nil, preamp: Double? = nil, band: (Int, Double)? = nil, profileID: String? = nil, autoEQ: Bool? = nil, fallbackID: String? = nil, outputTarget: String? = nil, deviceID: String? = nil, deviceTarget: String? = nil, action: String? = nil) async {
+    func applyEQ(enabled: Bool? = nil, preamp: Double? = nil, band: (Int, Double)? = nil, profileID: String? = nil, autoEQ: Bool? = nil, fallbackID: String? = nil, outputTarget: String? = nil, deviceID: String? = nil, deviceTarget: String? = nil, action: String? = nil, eqMode newMode: String? = nil, parametric: [[String: Any]]? = nil) async {
+        if let newMode, ["10band", "parametric"].contains(newMode) {
+            eqMode = newMode
+            if newMode == "parametric" && parametricBands.isEmpty {
+                parametricBands = ParametricBand.from10Bands(eq.bands)
+            }
+        }
+        if let parametric {
+            let parsed: [ParametricBand] = parametric.prefix(16).compactMap { m in
+                guard let f = (m["freq"] as? NSNumber)?.doubleValue,
+                      let g = (m["gain"] as? NSNumber)?.doubleValue else { return nil }
+                let q = (m["q"] as? NSNumber)?.doubleValue ?? 1.41
+                let t = EQBandType(rawValue: (m["type"] as? String) ?? "peak") ?? .peak
+                let en = (m["enabled"] as? NSNumber)?.boolValue ?? true
+                return ParametricBand(freq: max(20, min(20_000, f)), gain: max(-15, min(15, g)), q: max(0.3, min(12, q)), type: t, enabled: en)
+            }
+            if !parsed.isEmpty {
+                parametricBands = parsed
+                saveParametricBands()
+                eqMode = "parametric"
+                eq.preset = "custom"; eq.profileName = "Parametric"
+                eq.enabled = true
+            }
+        }
         if let autoEQ { eqAutoEnabled = autoEQ; eq.autoEQ = autoEQ }
         if let fallbackID { eqFallbackID = fallbackID }
         var recomputeProfile = false
@@ -1917,9 +2052,11 @@ final class RelayCore: ObservableObject {
             deviceEQTargets = map
             recomputeProfile = true
         }
+        let nativeLive = CoreAudioTap.shared.isLive
         if action == "flatten" {
             eq.preset = "reference-flat"; eq.profileName = "Reference Flat"; eq.preamp = 0; eq.bands = Array(repeating: 0, count: 10); eq.autoReason = "Flattened"
-            if !isDemoMode { Task.detached { [music] in try? music.writeManual(preamp: 0, bands: Array(repeating: 0, count: 10)) } }
+            parametricBands = ParametricBand.from10Bands(eq.bands); saveParametricBands()
+            if !isDemoMode && !nativeLive { Task.detached { [music] in try? music.writeManual(preamp: 0, bands: Array(repeating: 0, count: 10)) } }
         } else if action == "rematch", let t = snapshot.track {
             eqManualOverrideID = ""; await runSmartAutoEQ(for: t); return
         }
@@ -1927,6 +2064,7 @@ final class RelayCore: ObservableObject {
         if let pid = profileID ?? (recomputeProfile && eq.preset != "custom" ? eq.preset : nil), let p = EQCatalog.profile(id: pid) {
             let comp = EQCatalog.composed(profile: p, target: target)
             eq.preset = p.id; eq.profileName = p.name; eq.preamp = comp.preamp; eq.bands = comp.bands; eqActiveProfileID = p.id
+            parametricBands = ParametricBand.from10Bands(comp.bands); saveParametricBands()
             if profileID != nil {
                 eq.enabled = true
                 eqManualOverrideID = snapshot.track?.id ?? ""
@@ -1935,15 +2073,58 @@ final class RelayCore: ObservableObject {
                 let base = eq.autoReason.components(separatedBy: " · ").first ?? p.name
                 eq.autoReason = "\(base) · \(target.shortLabel)"
             }
-            if !isDemoMode && eq.enabled {
+            if !isDemoMode && eq.enabled && !nativeLive {
                 let pr = comp.preamp, bs = comp.bands
                 Task.detached { [music] in try? music.writeManual(preamp: pr, bands: bs); try? music.setEQEnabled(true, ensureManual: true) }
             }
         }
-        if let pr = preamp { eq.preamp = pr; eq.preset = "custom"; eq.profileName = "Custom"; if !isDemoMode { Task.detached { [music] in try? music.setEQBand(index: 0, value: pr) } } }
-        if let (idx, v) = band, (1...10).contains(idx) { eq.bands[idx - 1] = v; eq.preset = "custom"; eq.profileName = "Custom"; if !isDemoMode { Task.detached { [music] in try? music.setEQBand(index: idx, value: v) } } }
-        if let en = enabled { eq.enabled = en; if !isDemoMode { let ensure = en && !eqPrimed; Task.detached { [music] in try? music.setEQEnabled(en, ensureManual: ensure) } } }
+        if let pr = preamp { eq.preamp = pr; eq.preset = "custom"; eq.profileName = "Custom"; if !isDemoMode && !nativeLive { Task.detached { [music] in try? music.setEQBand(index: 0, value: pr) } } }
+        if let (idx, v) = band, (1...10).contains(idx) {
+            eq.bands[idx - 1] = v; eq.preset = "custom"; eq.profileName = "Custom"
+            if parametricBands.count >= idx { parametricBands[idx - 1].gain = v; saveParametricBands() }
+            if !isDemoMode && !nativeLive { Task.detached { [music] in try? music.setEQBand(index: idx, value: v) } }
+        }
+        if let en = enabled {
+            eq.enabled = en
+            if !isDemoMode && !nativeLive { let ensure = en && !eqPrimed; Task.detached { [music] in try? music.setEQEnabled(en, ensureManual: ensure) } }
+        }
+        syncDSPEngine()
         pushEQ(); pushState(force: true)
+    }
+
+    // MARK: - Live DJ Station & Beat Synth Controls
+
+    func djJSON() -> String {
+        let d = AudioDSPEngine.shared.djStateDict()
+        return (try? JSONSerialization.data(withJSONObject: d)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+    }
+
+    func updateDJ(_ o: [String: Any]) {
+        AudioDSPEngine.shared.updateDJ(o)
+        if !isDemoMode && musicRunning && AudioDSPEngine.shared.needsDSPProcessing {
+            Task.detached(priority: .userInitiated) { _ = CoreAudioTap.shared.ensureStarted() }
+        }
+    }
+
+    func freezeDJLoop(beats: Int) -> String {
+        let label = snapshot.track?.name ?? "Live Loop"
+        let res = AudioDSPEngine.shared.freezeLoopToDeckB(beats: beats, label: label)
+        return (try? JSONSerialization.data(withJSONObject: res)).flatMap { String(data: $0, encoding: .utf8) } ?? "{\"ok\":false}"
+    }
+
+    func loadDJAudio(data: Data, filename: String, pad: Int?) async -> String {
+        if !isDemoMode && musicRunning {
+            Task.detached(priority: .userInitiated) { _ = CoreAudioTap.shared.ensureStarted() }
+        }
+        let res = await Task.detached(priority: .userInitiated) {
+            AudioDSPEngine.shared.loadAudioFile(data: data, filename: filename, targetPad: pad)
+        }.value
+        return (try? JSONSerialization.data(withJSONObject: res)).flatMap { String(data: $0, encoding: .utf8) } ?? "{\"ok\":false}"
+    }
+
+    func clearDJPad(_ pad: Int) -> String {
+        AudioDSPEngine.shared.clearPadSample(pad)
+        return "{\"ok\":true}"
     }
 
     private func runSmartAutoEQ(for t: Track) async {
@@ -1961,7 +2142,9 @@ final class RelayCore: ObservableObject {
         let comp = EQCatalog.composed(profile: res.profile, target: target)
         eq.preset = res.profile.id; eq.profileName = res.profile.name; eq.preamp = comp.preamp
         eq.bands = comp.bands; eq.autoReason = "\(res.reason) · \(target.shortLabel)"; eq.enabled = true; eqActiveProfileID = res.profile.id
-        if !isDemoMode {
+        if eqMode != "parametric" { parametricBands = ParametricBand.from10Bands(comp.bands) }
+        syncDSPEngine()
+        if !isDemoMode && !CoreAudioTap.shared.isLive {
             let pr = comp.preamp, bs = comp.bands
             Task.detached { [music] in try? music.writeManual(preamp: pr, bands: bs); try? music.setEQEnabled(true, ensureManual: true) }
         }
@@ -2017,7 +2200,9 @@ final class RelayCore: ObservableObject {
             if mode == "play" {
                 let tr = Track(id: meta.id, playlistID: "cat", name: meta.n, artist: meta.a, album: meta.al, albumArtist: meta.a, genre: meta.genre ?? "", duration: meta.d, trackNumber: 1, discNumber: 1, favorited: false)
                 snapshot.track = tr; snapshot.state = .playing; snapshot.position = 0
-                queue = PlayQueue(label: meta.al, ids: [key], cids: [key], index: 0, active: true); qVer &+= 1; pushState(force: true, includeQueue: true)
+                let preserved = queue.map { Array($0.ids.dropFirst($0.index + 1)).filter { $0 != key } } ?? []
+                let ids = [key] + preserved
+                queue = PlayQueue(label: computeQueueLabel(upcomingIDs: preserved, currentTrack: tr, explicitContext: queue?.label ?? ""), ids: ids, cids: ids, index: 0, active: true); qVer &+= 1; pushState(force: true, includeQueue: true)
             } else { queueInsert(key, next: mode == "next", catalog: meta) }
             return (true, nil)
         }
@@ -2028,19 +2213,33 @@ final class RelayCore: ObservableObject {
             }
             return (false, "accessibility_required")
         }
-        let act: CatalogAction = mode == "next" ? .playNext : (mode == "later" ? .addToQueue : (mode == "add" ? .addToLibrary : .play))
+        let hasUpcoming = (queue.map { $0.ids.count > $0.index + 1 } ?? false) && snapshot.track != nil
+        let usePlayNextThenSkip = (mode == "play" && hasUpcoming && !queueConducting)
+        let act: CatalogAction = (mode == "next" || usePlayNextThenSkip) ? .playNext : (mode == "later" ? .addToQueue : (mode == "add" ? .addToLibrary : .play))
         if mode == "play" {
-            queueContextLabel = meta.al
             let tr = Track(id: meta.id, playlistID: "cat", name: meta.n, artist: meta.a, album: meta.al, albumArtist: meta.a, genre: meta.genre ?? "", duration: meta.d, trackNumber: 1, discNumber: 1, favorited: false)
             snapshot.track = tr; optTrack = tr; trackGrace = Date().addingTimeInterval(3.5)
             snapshot.state = .playing; optState = .playing; stateGrace = Date().addingTimeInterval(2.5)
             snapshot.position = 0; optPos = 0; seekGrace = Date().addingTimeInterval(2.0)
             currentStoreID = meta.id
             prefetchLyrics(for: tr)
-            pushState(force: true, includeQueue: false)
+            if queueConducting, var q = queue {
+                let preserved = Array(q.ids.dropFirst(q.index + 1)).filter { $0 != key }
+                q.ids = [key] + preserved; q.cids = q.ids; q.index = 0
+                queue = q; qVer &+= 1
+                conductorExpectedTrackID = ""
+                conductorTransitionGrace = Date().addingTimeInterval(4.5)
+            }
+            pushState(force: true, includeQueue: queueConducting)
         }
-        Task.detached { [music] in _ = music.performCatalogAction(url: meta.url, trackName: meta.n, action: act) }
-        if mode != "add" { scheduleQueueSync(ensureOpen: true, delaysMs: [900, 1900]) }
+        Task.detached { [music] in
+            let ok = music.performCatalogAction(url: meta.url, trackName: meta.n, action: act)
+            if usePlayNextThenSkip && ok {
+                Thread.sleep(forTimeInterval: 0.42)
+                try? music.next()
+            }
+        }
+        if mode != "add" && !queueConducting { scheduleQueueSync(ensureOpen: !dacp.isConnected, delaysMs: [900, 1900]) }
         return (true, nil)
     }
 
@@ -2069,14 +2268,20 @@ final class RelayCore: ObservableObject {
         let nsKey = cacheKey as NSString
         if let hit = artCache.object(forKey: nsKey) { return hit as Data }
         let file = artDir.appendingPathComponent("\(Gzip.fnv1aHex(cacheKey)).jpg")
-        if let d = try? Data(contentsOf: file) { artCache.setObject(d as NSData, forKey: nsKey); return d }
+        if let d = await Task.detached(priority: .userInitiated, operation: { try? Data(contentsOf: file) }).value {
+            artCache.setObject(d as NSData, forKey: nsKey); return d
+        }
 
         if isDemoMode {
             let tid = trackID == "__playlist__" ? (playlists.first { $0.i == playlist }?.t.first ?? trackID) : trackID
             if let s = Self.demoArtURLs[tid]?.replacingOccurrences(of: "600x600bb", with: "\(min(w, 600))x\(min(w, 600))bb"),
                let u = URL(string: s), let (bytes, _) = try? await URLSession.shared.data(from: u),
-               let jpg = Self.jpegThumbnail(from: bytes, maxDim: w) {
-                artCache.setObject(jpg as NSData, forKey: nsKey); try? jpg.write(to: file, options: .atomic); return jpg
+               let jpg = await Task.detached(priority: .userInitiated, operation: {
+                   guard let j = Self.jpegThumbnail(from: bytes, maxDim: w) else { return nil as Data? }
+                   try? j.write(to: file, options: .atomic)
+                   return j
+               }).value {
+                artCache.setObject(jpg as NSData, forKey: nsKey); return jpg
             }
             return Self.demoArt(seed: tid, size: min(600, max(96, w)))
         }
@@ -2108,12 +2313,16 @@ final class RelayCore: ObservableObject {
                let (d, _) = try? await URLSession.shared.data(from: url), !d.isEmpty { raw = d }
             if raw == nil { raw = await Task.detached { self.music.artwork(forTrackID: trackID, inPlaylist: playlist)?.0 }.value }
         }
-        guard let bytes = raw, let jpg = Self.jpegThumbnail(from: bytes, maxDim: w) else {
+        guard let bytes = raw,
+              let jpg = await Task.detached(priority: .userInitiated, operation: { () -> Data? in
+                  guard let j = Self.jpegThumbnail(from: bytes, maxDim: w) else { return nil }
+                  try? j.write(to: file, options: .atomic)
+                  return j
+              }).value else {
             if !tracks.isEmpty || isDemoMode { negArtKeys.insert(cacheKey) }
             return nil
         }
         artCache.setObject(jpg as NSData, forKey: nsKey)
-        try? jpg.write(to: file, options: .atomic)
         return jpg
     }
 

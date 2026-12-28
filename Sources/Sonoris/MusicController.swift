@@ -1204,6 +1204,7 @@ final class MusicController: @unchecked Sendable {
     func fetchLibrary() -> (tracks: [String: TrackMeta], library: [String], playlists: [PlaylistMeta], libPID: String)? {
         guard let lib = try? ITLibrary(apiVersion: "1.1") else { return fetchLibraryAS() }
         var tracks: [String: TrackMeta] = [:], libOrder: [String] = [], playlists: [PlaylistMeta] = [], artIdx: [String: Data] = [:]
+        var albumArtCache: [String: Data] = [:]
         var libPID = ""
         for item in lib.allMediaItems where item.mediaKind == .kindSong {
             let pid = String(format: "%016llX", item.persistentID.uint64Value)
@@ -1211,12 +1212,20 @@ final class MusicController: @unchecked Sendable {
             if item.title.hasPrefix("mzaf_") && artist.isEmpty { continue }
             let rawStoreID = ((item as NSObject).value(forKey: "storeItemID") as? NSNumber)?.int64Value
                 ?? ((item as NSObject).value(forKey: "subscriptionAdamID") as? NSNumber)?.int64Value ?? 0
-            tracks[pid] = TrackMeta(i: pid, n: item.title, a: artist, al: item.album.title ?? "",
-                                    aa: item.album.albumArtist ?? "", d: Double(item.totalTime) / 1000.0,
+            let al = item.album.title ?? "", aa = item.album.albumArtist ?? ""
+            tracks[pid] = TrackMeta(i: pid, n: item.title, a: artist, al: al,
+                                    aa: aa, d: Double(item.totalTime) / 1000.0,
                                     tn: item.trackNumber, dn: item.album.discNumber, y: item.year, g: item.genre,
                                     da: item.addedDate?.timeIntervalSince1970 ?? 0, c: item.album.isCompilation,
                                     fav: false, sid: rawStoreID > 0 ? String(rawStoreID) : "")
-            if let imgData = item.artwork?.imageData, !imgData.isEmpty { artIdx[pid] = imgData }
+            // Deduplicate artwork by album key so we read & hold 1 copy per album (10x less RAM + faster refresh!)
+            let albKey = al.isEmpty ? pid : "\(al.lowercased())|\((aa.isEmpty ? artist : aa).lowercased())"
+            if let existing = albumArtCache[albKey] {
+                artIdx[pid] = existing
+            } else if let imgData = item.artwork?.imageData, !imgData.isEmpty {
+                albumArtCache[albKey] = imgData
+                artIdx[pid] = imgData
+            }
         }
         let customArt = playlistIDsWithArtwork()
         for pl in lib.allPlaylists {

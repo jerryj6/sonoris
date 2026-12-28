@@ -133,15 +133,17 @@ final class LosslessFMP4Encoder: @unchecked Sendable {
         init(_ data: Data) { self.data = data }
     }
 
+    private var scratchOutBuf = Data()
+
     private func encodeOnePacket(conv: AudioConverterRef, pcm24Chunk: Data) -> Data? {
         let box = FeedBox(pcm24Chunk)
         let outCap = Int(maxPacketSize)
-        var outBuf = Data(count: outCap)
+        if scratchOutBuf.count < outCap { scratchOutBuf = Data(count: outCap) }
         var packetCount: UInt32 = 1
         var outDesc = AudioStreamPacketDescription()
 
         let needMoreErr: OSStatus = 1836019570 // 'more' — signals streaming boundary without triggering converter EOF
-        let status: OSStatus = outBuf.withUnsafeMutableBytes { outRaw in
+        let status: OSStatus = scratchOutBuf.withUnsafeMutableBytes { outRaw in
             var abl = AudioBufferList(
                 mNumberBuffers: 1,
                 mBuffers: AudioBuffer(mNumberChannels: channels, mDataByteSize: UInt32(outCap), mData: outRaw.baseAddress)
@@ -168,8 +170,8 @@ final class LosslessFMP4Encoder: @unchecked Sendable {
         guard (status == noErr || status == needMoreErr), packetCount == 1, outDesc.mDataByteSize > 0 else { return nil }
         let start = Int(outDesc.mStartOffset)
         let len = Int(outDesc.mDataByteSize)
-        guard start >= 0, start + len <= outBuf.count else { return nil }
-        return outBuf.subdata(in: start..<(start + len))
+        guard start >= 0, start + len <= scratchOutBuf.count else { return nil }
+        return scratchOutBuf.subdata(in: start..<(start + len))
     }
 
     // MARK: - ISO BMFF fMP4 Muxer (alac + ALACSpecificConfig / fLaC + dfLa)
@@ -268,26 +270,42 @@ final class LosslessFMP4Encoder: @unchecked Sendable {
         return ftyp + moov
     }
 
+    /// Single-allocation 112-byte ISO BMFF moof + mdat fragment builder (replaces ~22 Data concat allocs/fragment).
     private static func buildMediaFragment(seqNum: UInt32, baseDecodeTime: UInt64, sampleDuration: UInt32, packet: Data) -> Data {
-        let mfhd = fullBox("mfhd", be32(seqNum))
-        var tfhdP = Data(); tfhdP.append(be32(1)); tfhdP.append(be32(sampleDuration))
-        let tfhd = fullBox("tfhd", flags: 0x020008, tfhdP)
-        let tfdt = fullBox("tfdt", version: 1, be64(baseDecodeTime))
-
-        let trunPayloadSize = 4 + 4 + 4 + 4
-        let trafSize = 8 + tfhd.count + tfdt.count + (8 + trunPayloadSize)
-        let moofSize = 8 + mfhd.count + trafSize
-        let dataOffset = UInt32(moofSize + 8)
-
-        var trunP = Data()
-        trunP.append(be32(1))
-        trunP.append(be32(dataOffset))
-        trunP.append(be32(UInt32(packet.count)))
-        let trun = fullBox("trun", flags: 0x000201, trunP)
-
-        let traf = box("traf", tfhd + tfdt + trun)
-        let moof = box("moof", mfhd + traf)
-        let mdat = box("mdat", packet)
-        return moof + mdat
+        // Sizes: mfhd=16, tfhd=20, tfdt=20, trun=24 => traf=8+64=72 => moof=8+16+72=96 => dataOffset=104, mdatHdr=8 => total hdr=104
+        let moofSize: UInt32 = 96
+        let trafSize: UInt32 = 72
+        let dataOffset: UInt32 = moofSize + 8
+        let mdatSize = UInt32(8 + packet.count)
+        var out = Data(count: Int(dataOffset) + packet.count)
+        out.withUnsafeMutableBytes { raw in
+            guard let p = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
+            @inline(__always) func w32(_ off: Int, _ v: UInt32) {
+                p[off] = UInt8(truncatingIfNeeded: v >> 24); p[off + 1] = UInt8(truncatingIfNeeded: v >> 16)
+                p[off + 2] = UInt8(truncatingIfNeeded: v >> 8); p[off + 3] = UInt8(truncatingIfNeeded: v)
+            }
+            @inline(__always) func w64(_ off: Int, _ v: UInt64) {
+                w32(off, UInt32(truncatingIfNeeded: v >> 32)); w32(off + 4, UInt32(truncatingIfNeeded: v))
+            }
+            @inline(__always) func wTag(_ off: Int, _ a: UInt8, _ b: UInt8, _ c: UInt8, _ d: UInt8) {
+                p[off] = a; p[off + 1] = b; p[off + 2] = c; p[off + 3] = d
+            }
+            // moof (0..96)
+            w32(0, moofSize); wTag(4, 0x6D, 0x6F, 0x6F, 0x66)
+            // mfhd (8..24)
+            w32(8, 16); wTag(12, 0x6D, 0x66, 0x68, 0x64); w32(16, 0); w32(20, seqNum)
+            // traf (24..96)
+            w32(24, trafSize); wTag(28, 0x74, 0x72, 0x61, 0x66)
+            // tfhd (32..52)
+            w32(32, 20); wTag(36, 0x74, 0x66, 0x68, 0x64); w32(40, 0x020008); w32(44, 1); w32(48, sampleDuration)
+            // tfdt v1 (52..72)
+            w32(52, 20); wTag(56, 0x74, 0x66, 0x64, 0x74); w32(60, 0x0100_0000); w64(64, baseDecodeTime)
+            // trun (72..96)
+            w32(72, 24); wTag(76, 0x74, 0x72, 0x75, 0x6E); w32(80, 0x000201); w32(84, 1); w32(88, dataOffset); w32(92, UInt32(packet.count))
+            // mdat (96..104+N)
+            w32(96, mdatSize); wTag(100, 0x6D, 0x64, 0x61, 0x74)
+            packet.copyBytes(to: p.advanced(by: 104), count: packet.count)
+        }
+        return out
     }
 }

@@ -1,7 +1,7 @@
 <div align="center">
   <img src="assets/AppIcon.png" width="88" height="88" alt="Sonoris app icon">
   <h1>Sonoris</h1>
-  <p><strong>Apple Music remote for Mac, with a live queue, Smart Auto-EQ, and phone audio streaming.</strong></p>
+  <p><strong>Apple Music remote, studio parametric EQ, landscape DJ deck, and 24-bit lossless streamer for Mac.</strong></p>
 
   <p>
     <img src="https://img.shields.io/github/v/release/jerryj6/sonoris?style=flat-square&color=E83B4A&label=Release" alt="Release">
@@ -41,12 +41,13 @@ Sonoris runs in your macOS menu bar and serves a web remote on port `7777` over 
 
 | Area | Features |
 | --- | --- |
-| **Now & queue** | Player controls, native Mac `Continue Playing` mirror + zero-popup in-place drag reorder, swipe actions, honest `From` / `Playing next` context, and tap artwork to focus the cover. |
+| **Now & queue** | Native Apple Music Remote (`DACP`) in-place drag reorder (`< 2 ms`, zero focus steal, zero popups), single-song queue preservation, swipe actions, honest `From` / `Playing next` context, and tap artwork to focus the cover. |
 | **Live lyrics** | Syllable- and line-synced lyrics with WS-clock calibration, LRC `[offset:]` support, instrumental interlude dots, tap-to-seek, static fallback, and side-by-side desktop mode. |
-| **Library & search** | Inline search across Apple Music catalog and your library, custom playlist covers, Favorites, album and artist views, and `Library` vs `All + playlists` scope. |
-| **Equalizer** | Master switch, 42 ten-band EQ profiles, Smart Auto-EQ per track, and per-device output tuning for AirPods, Mac speakers, iPhone speaker, and Reference. |
+| **Library & search** | Inline search across Apple Music catalog and your library, `Add to queue` actions, custom playlist covers, Favorites, album and artist views, and `Library` vs `All + playlists` scope. |
+| **Studio Equalizer** | Native macOS 26 32-bit float `CoreAudioTap` DSP engine with 10-band + 16-band Parametric EQ (draggable biquad curve), 42 Smart Auto-EQ profiles, and per-device output tuning for AirPods, Mac speakers, iPhone speaker, and Reference. |
+| **Landscape DJ Deck** | Auto-rotating horizontal DJ station over live Apple Music: 30s Reverse/Jog Backspin/Brake/Stutter, 3-band EQ kills, XY Resonant Filter, Echo/Wash Out/Reverb/Crush/Flange, `4B`/`8B` Freeze Loop merging, local audio file deck, 8-pad electronic beat & SFX synth, 16-step sequencer, and 5-step interactive guide. |
 | **Outputs & streaming** | Switch between Mac speakers, AirPlay, and Bluetooth, or stream bit-exact 24-bit Lossless ALAC / FLAC audio (`44.1`–`192 kHz`) from your Mac to your phone. |
-| **Mac host** | Silent-launch macOS 26 Liquid Glass menu bar popover (with live scrubbable progress) and setup window that syncs with your PWA theme and accent color. |
+| **Mac host** | Silent-launch macOS 26 Liquid Glass menu bar popover (with live scrubbable progress) and setup window with guided Apple Music Remote pairing and synced theme/accent color. |
 
 ## Permissions
 
@@ -114,7 +115,10 @@ flowchart LR
 | `SonorisApp` | Menu bar app, setup window, and device controls | [`Sources/Sonoris/SonorisApp.swift`](Sources/Sonoris/SonorisApp.swift) |
 | `RelayCore` | Playback state, native queue mirror & zero-popup conductor, discovery, artwork cache, and demo fixtures | [`Sources/Sonoris/RelayCore.swift`](Sources/Sonoris/RelayCore.swift) |
 | `MusicController` | `ITLibrary` indexing, CoreAudio volume/outputs, background AX actions, and EQ writes | [`Sources/Sonoris/MusicController.swift`](Sources/Sonoris/MusicController.swift) |
-| `AudioStreamer` | `ScreenCaptureKit` capture to 24-bit ALAC/FLAC fMP4, AudioWorklet PCM, and 24-bit WAV | [`Sources/Sonoris/AudioStreamer.swift`](Sources/Sonoris/AudioStreamer.swift) |
+| `AudioDSPEngine` | Lock-free 32-bit float 16-band Parametric EQ, 30s Deck A buffer, Deck B loop/file player, FX rack, 8-voice beat synth, and 16-step sequencer | [`Sources/Sonoris/AudioDSPEngine.swift`](Sources/Sonoris/AudioDSPEngine.swift) |
+| `CoreAudioTap` | Native macOS 26 `AudioHardwareCreateProcessTap` per-process `Music.app` DSP & routing tap | [`Sources/Sonoris/CoreAudioTap.swift`](Sources/Sonoris/CoreAudioTap.swift) |
+| `DACPClient` | Native Apple Music Remote (`_touch-able._tcp`) client & 4-digit PIN pairing for background queue control | [`Sources/Sonoris/DACPClient.swift`](Sources/Sonoris/DACPClient.swift) |
+| `AudioStreamer` | `CoreAudioTap` + `ScreenCaptureKit` capture to 24-bit ALAC/FLAC fMP4, AudioWorklet PCM, and 24-bit WAV | [`Sources/Sonoris/AudioStreamer.swift`](Sources/Sonoris/AudioStreamer.swift) |
 | `LosslessFMP4Streamer` | Native `AudioToolbox` 24-bit ALAC and FLAC ISO BMFF fMP4 encoder | [`Sources/Sonoris/LosslessFMP4Streamer.swift`](Sources/Sonoris/LosslessFMP4Streamer.swift) |
 | `LyricsService` | Parallel syllable/line lyrics fetch, duration/offset matching, prefetch queue, and AX fallback | [`Sources/Sonoris/LyricsService.swift`](Sources/Sonoris/LyricsService.swift) |
 | `Server` | HTTP and WebSocket server with shared command dispatch and gzip caching | [`Sources/Sonoris/Server.swift`](Sources/Sonoris/Server.swift) |

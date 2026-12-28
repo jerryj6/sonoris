@@ -144,10 +144,37 @@ final class AudioStreamer: NSObject, @unchecked Sendable, SCStreamOutput, SCStre
     }
 
     func recordClientLogs(_ events: [[String: Any]]) {
+        guard !events.isEmpty else { return }
+        let tsNow = Int64(Date().timeIntervalSince1970 * 1000)
+        var rows: [[String: Any]] = []
+        var lines = Data()
         for e in events.prefix(60) {
-            var copy = e
-            let ev = (copy.removeValue(forKey: "ev") as? String) ?? (copy.removeValue(forKey: "type") as? String) ?? "client"
-            logDebugEvent("client", ev, extra: copy)
+            var row = e
+            let ev = (row.removeValue(forKey: "ev") as? String) ?? (row.removeValue(forKey: "type") as? String) ?? "client"
+            row["ts"] = row["ts"] ?? tsNow
+            row["src"] = "client"
+            row["ev"] = ev
+            rows.append(row)
+            if let d = try? JSONSerialization.data(withJSONObject: row) {
+                lines.append(d); lines.append(0x0A)
+            }
+        }
+        withLock {
+            debugEvents.append(contentsOf: rows)
+            if debugEvents.count > 250 { debugEvents.removeFirst(debugEvents.count - 250) }
+        }
+        guard !lines.isEmpty else { return }
+        let url = debugLogURL
+        guardQueue.async {
+            if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+               let sz = attrs[.size] as? UInt64, sz > 512_000 {
+                try? FileManager.default.removeItem(at: url)
+            }
+            if let fh = try? FileHandle(forWritingTo: url) {
+                _ = try? fh.seekToEnd(); fh.write(lines); try? fh.close()
+            } else {
+                try? lines.write(to: url, options: .atomic)
+            }
         }
     }
 
@@ -415,16 +442,101 @@ final class AudioStreamer: NSObject, @unchecked Sendable, SCStreamOutput, SCStre
         for ch in chunks { emitPCM16(ch[...]) }
     }
 
+    private var usingCoreAudioTap = false
+
+    /// Receives already-DSP-processed stereo interleaved float32 samples directly from CoreAudioTap's real-time IOProc
+    /// and dispatches them asynchronously onto the encoding queue (zero blocking in HAL audio thread!).
+    func ingestProcessedFloat32(_ ptr: UnsafePointer<Float>, frameCount: Int, sampleRate: Double) {
+        guard frameCount > 0 else { return }
+        let sampleCount = frameCount * 2
+        let copy = Array(UnsafeBufferPointer(start: ptr, count: sampleCount))
+        queue.async { [weak self] in
+            self?.emitProcessedBlock(copy, frameCount: frameCount, sampleRate: sampleRate)
+        }
+    }
+
+    private func emitProcessedBlock(_ interleaved: [Float], frameCount: Int, sampleRate: Double) {
+        let nowSC = CFAbsoluteTimeGetCurrent()
+        let snap = withLock { () -> (Bool, Bool, Bool, Bool, LosslessFMP4Encoder?, LosslessFMP4Encoder?) in
+            lastSCAt = nowSC; lastAudioAt = nowSC; scSampleRate = sampleRate
+            return (!wavClients.isEmpty, !pcmClients.isEmpty, !alacClients.isEmpty, !flacClients.isEmpty, alacEncoder, flacEncoder)
+        }
+        guard snap.0 || snap.1 || snap.2 || snap.3 else { return }
+
+        if snap.0 || snap.2 || snap.3 {
+            var d = Data(count: frameCount * 6)
+            d.withUnsafeMutableBytes { out in
+                guard let dst = out.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
+                let scale24: Float = 8_388_607.0
+                for i in 0..<frameCount {
+                    let lf = max(-1.0 as Float, min(1.0 as Float, interleaved[i * 2]))
+                    let rf = max(-1.0 as Float, min(1.0 as Float, interleaved[i * 2 + 1]))
+                    let ul = UInt32(bitPattern: Int32((lf * scale24).rounded()))
+                    let ur = UInt32(bitPattern: Int32((rf * scale24).rounded()))
+                    let base = i * 6
+                    dst[base]     = UInt8(truncatingIfNeeded: ul)
+                    dst[base + 1] = UInt8(truncatingIfNeeded: ul >> 8)
+                    dst[base + 2] = UInt8(truncatingIfNeeded: ul >> 16)
+                    dst[base + 3] = UInt8(truncatingIfNeeded: ur)
+                    dst[base + 4] = UInt8(truncatingIfNeeded: ur >> 8)
+                    dst[base + 5] = UInt8(truncatingIfNeeded: ur >> 16)
+                }
+            }
+            if snap.0 { broadcastWAV(d) }
+            if snap.2, let enc = snap.4 {
+                let frags = enc.encode(pcm24: d)
+                if !frags.isEmpty { broadcastALAC(frags) }
+            }
+            if snap.3, let enc = snap.5 {
+                let frags = enc.encode(pcm24: d)
+                if !frags.isEmpty { broadcastFLAC(frags) }
+            }
+        }
+        if snap.1 {
+            let srcRate = sampleRate > 1000 ? sampleRate : 48_000
+            let s16: [Int16]
+            if abs(srcRate - 48_000) < 10 {
+                var arr = [Int16](repeating: 0, count: frameCount * 2)
+                for i in 0..<(frameCount * 2) {
+                    arr[i] = Int16((Double(max(-1, min(1, interleaved[i]))) * 32_767).rounded())
+                }
+                s16 = arr
+            } else {
+                let ratio = srcRate / 48_000
+                let outFrames = max(1, Int((Double(frameCount) / ratio).rounded()))
+                var arr = [Int16](repeating: 0, count: outFrames * 2)
+                for i in 0..<outFrames {
+                    let pos = Double(i) * ratio
+                    let i0 = min(frameCount - 1, Int(pos)), i1 = min(frameCount - 1, i0 + 1)
+                    let frac = Float(pos - Double(i0))
+                    let l = interleaved[i0 * 2] + (interleaved[i1 * 2] - interleaved[i0 * 2]) * frac
+                    let r = interleaved[i0 * 2 + 1] + (interleaved[i1 * 2 + 1] - interleaved[i0 * 2 + 1]) * frac
+                    arr[i * 2] = Int16((Double(max(-1, min(1, l))) * 32_767).rounded())
+                    arr[i * 2 + 1] = Int16((Double(max(-1, min(1, r))) * 32_767).rounded())
+                }
+                s16 = arr
+            }
+            pushPCM16(s16)
+        }
+    }
+
     private func startCapture(demoMode: Bool) async {
+        let tapLive = !demoMode && CoreAudioTap.shared.isLive
         let (already, shouldLockMac, sampleRate) = withLock { () -> (Bool, Bool, Int) in
             if isCapturing { return (true, false, activeSampleRate) }
-            isCapturing = true; isDemoCapture = demoMode
+            isCapturing = true; isDemoCapture = demoMode; usingCoreAudioTap = tapLive
             lastAudioAt = CFAbsoluteTimeGetCurrent(); lastSCAt = 0; scGapsOver45ms = 0; scMaxGapMs = 0
             pcmAccum.removeAll(keepingCapacity: true)
             alacEncoder?.reset(); flacEncoder?.reset()
-            return (false, !demoMode && preStreamMacVolume == nil, activeSampleRate)
+            return (false, !demoMode && !tapLive && preStreamMacVolume == nil, activeSampleRate)
         }
         if already { return }
+        if tapLive {
+            // CoreAudioTap already mutes Music.app cleanly via .mutedWhenTapped and feeds ingestProcessedFloat32!
+            startTimers(demo: false)
+            logDebugEvent("server", "stream_via_coreaudio_tap", extra: ["sr": sampleRate])
+            return
+        }
         if shouldLockMac {
             let snap = await Task.detached(priority: .userInitiated) { () -> (Int, Bool) in
                 let prev = MusicController.shared.systemVolume() ?? (50, false)
@@ -573,59 +685,19 @@ final class AudioStreamer: NSObject, @unchecked Sendable, SCStreamOutput, SCStre
             return (0, 0)
         }
 
-        if snap.2 || snap.4 || snap.5 {
-            var d = Data(count: frames * 6)
-            d.withUnsafeMutableBytes { out in
-                guard let dst = out.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
-                for i in 0..<frames {
-                    let (lf, rf) = samplePair(i)
-                    for (off, f) in [(0, lf), (3, rf)] {
-                        let u = UInt32(bitPattern: Int32((Double(max(-1, min(1, f))) * 8_388_607).rounded()))
-                        dst[i * 6 + off] = UInt8(truncatingIfNeeded: u)
-                        dst[i * 6 + off + 1] = UInt8(truncatingIfNeeded: u >> 8)
-                        dst[i * 6 + off + 2] = UInt8(truncatingIfNeeded: u >> 16)
-                    }
-                }
-            }
-            if snap.2 { broadcastWAV(d) }
-            if snap.4, let enc = snap.6 {
-                let frags = enc.encode(pcm24: d)
-                if !frags.isEmpty { broadcastALAC(frags) }
-            }
-            if snap.5, let enc = snap.7 {
-                let frags = enc.encode(pcm24: d)
-                if !frags.isEmpty { broadcastFLAC(frags) }
+        // Run ScreenCaptureKit stereo frames through AudioDSPEngine so Parametric EQ & DJ FX work identically on fallback path!
+        var interleaved = [Float](repeating: 0, count: frames * 2)
+        for i in 0..<frames {
+            let (lf, rf) = samplePair(i)
+            interleaved[i * 2] = lf
+            interleaved[i * 2 + 1] = rf
+        }
+        interleaved.withUnsafeMutableBufferPointer { buf in
+            if let base = buf.baseAddress {
+                AudioDSPEngine.shared.processInterleaved(base, frameCount: frames, sampleRate: asbd.mSampleRate)
             }
         }
-        if snap.3 {
-            let srcRate = asbd.mSampleRate > 1000 ? asbd.mSampleRate : 48_000
-            let f32: [Float]
-            if abs(srcRate - 48_000) < 10 {
-                var arr = [Float](repeating: 0, count: frames * 2)
-                for i in 0..<frames {
-                    let (lf, rf) = samplePair(i)
-                    arr[i * 2] = max(-1, min(1, lf))
-                    arr[i * 2 + 1] = max(-1, min(1, rf))
-                }
-                f32 = arr
-            } else {
-                let ratio = srcRate / 48_000
-                let outFrames = max(1, Int((Double(frames) / ratio).rounded()))
-                var arr = [Float](repeating: 0, count: outFrames * 2)
-                for i in 0..<outFrames {
-                    let pos = Double(i) * ratio
-                    let i0 = min(frames - 1, Int(pos)), i1 = min(frames - 1, i0 + 1)
-                    let frac = Float(pos - Double(i0))
-                    let (l0, r0) = samplePair(i0), (l1, r1) = samplePair(i1)
-                    arr[i * 2] = max(-1, min(1, l0 + (l1 - l0) * frac))
-                    arr[i * 2 + 1] = max(-1, min(1, r0 + (r1 - r0) * frac))
-                }
-                f32 = arr
-            }
-            var s16 = [Int16](repeating: 0, count: f32.count)
-            for i in 0..<f32.count { s16[i] = Int16((Double(f32[i]) * 32_767).rounded()) }
-            pushPCM16(s16)
-        }
+        emitProcessedBlock(interleaved, frameCount: frames, sampleRate: asbd.mSampleRate)
     }
 
     func stream(_ stream: SCStream, didStopWithError error: any Error) {
